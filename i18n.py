@@ -4264,6 +4264,44 @@ EN = {
     # score_row - never scored at all, or NOT RATED (_render_near_
     # cutoff_tab()'s own replacement for silently skipping these).
     "top100.near_cutoff_compact_not_rated": "not yet rated",
+    # TASK 85 (Director-directed, 1 Dec 2026) - "Risk vs reward" tab:
+    # x = Business Risk (0-100), y = % upside to intrinsic value, a
+    # diagonal hurdle line. Owner-only until TOP200_RISK_REWARD_LIVE
+    # is on (top100_engine.top200_risk_reward_live()).
+    "top100.tab_risk_reward": "Risk vs reward",
+    "top100.risk_reward_slope_label": "Hurdle line slope (required upside per point of risk)",
+    "top100.risk_reward_tile_above": "Above the line",
+    "top100.risk_reward_tile_below": "Below the line",
+    "top100.risk_reward_tile_not_plotted": "Not plotted",
+    "top100.risk_reward_empty": "No companies could be plotted today.",
+    "top100.risk_reward_description": (
+        "Scatter chart: each dot is a Top 200 company. The x-axis is "
+        "Business Risk (0-100, higher is riskier), built from a "
+        "weighted blend of several of Claude's existing 1-5 ratings. "
+        "The y-axis is percent upside to intrinsic value. A dashed "
+        "diagonal hurdle line marks the required upside for a given "
+        "risk level; a green circle on or above the line has enough "
+        "upside for its risk, a red triangle below it does not. "
+        "Companies above 200% upside are drawn at that cap, marked "
+        "with a white outline, so one extreme outlier can't squash "
+        "the rest of the chart."
+    ),
+    "top100.risk_reward_excluded_heading": "Not plotted ({n})",
+    "top100.risk_reward_x_axis": "Business Risk (0-100, higher = riskier)",
+    "top100.risk_reward_y_axis": "% upside to intrinsic value",
+    "top100.risk_reward_legend_above": "Above hurdle (OK)",
+    "top100.risk_reward_legend_below": "Below hurdle (not enough upside for the risk)",
+    "top100.risk_reward_hurdle_label": "Hurdle line",
+    "top100.risk_reward_reason_missing_data": "missing price or intrinsic value",
+    "top100.risk_reward_reason_dcf_unreliable": "DCF-unreliable valuation",
+    "top100.risk_reward_reason_not_scored": "no rating yet",
+    "top100.risk_reward_reason_not_rated": "Not rated (no dimension scores)",
+    "top100.risk_reward_capped_suffix": "(actual {pct}%, shown capped at 200%)",
+    "top100.col_ticker": "Ticker",
+    "top100.col_company": "Company",
+    "top100.col_reason": "Reason",
+    "top100.col_price": "Price",
+    "top100.col_intrinsic_value": "Intrinsic Value",
     # TASK 50 (Director-directed, 12 Nov 2026): owner-only Excel export
     # button, one per Top 200 tab.
     "top100.export_button": "Download (Excel)",
@@ -8287,6 +8325,43 @@ ES = {
     "top100.near_cutoff_empty": "Hoy no hay empresas a menos de 2 puntos del corte.",
     "top100.near_cutoff_gap_chip": "-{gap} por debajo del corte",
     "top100.near_cutoff_compact_not_rated": "aún sin calificar",
+    # TASK 85 (Director-directed, 1 Dec 2026) - ver la nota de la clave EN.
+    "top100.tab_risk_reward": "Riesgo vs retorno",
+    "top100.risk_reward_slope_label": "Pendiente del umbral (retorno requerido por punto de riesgo)",
+    "top100.risk_reward_tile_above": "Por encima de la línea",
+    "top100.risk_reward_tile_below": "Por debajo de la línea",
+    "top100.risk_reward_tile_not_plotted": "No graficadas",
+    "top100.risk_reward_empty": "Hoy no se pudo graficar ninguna empresa.",
+    "top100.risk_reward_description": (
+        "Gráfico de dispersión: cada punto es una empresa del Top 200. "
+        "El eje x es el Riesgo del Negocio (0-100, más alto es más "
+        "riesgoso), construido con una mezcla ponderada de varias de "
+        "las calificaciones 1-5 que Claude ya asignó. El eje y es el "
+        "porcentaje de retorno hasta el valor intrínseco. Una línea "
+        "diagonal punteada marca el retorno requerido para un nivel "
+        "de riesgo dado; un círculo verde en o por encima de la línea "
+        "tiene suficiente retorno para su riesgo, un triángulo rojo "
+        "por debajo no lo tiene. Las empresas con más de 200% de "
+        "retorno se dibujan en ese límite, marcadas con un contorno "
+        "blanco, para que un valor extremo no aplaste el resto del "
+        "gráfico."
+    ),
+    "top100.risk_reward_excluded_heading": "No graficadas ({n})",
+    "top100.risk_reward_x_axis": "Riesgo del Negocio (0-100, más alto = más riesgoso)",
+    "top100.risk_reward_y_axis": "% de retorno hasta el valor intrínseco",
+    "top100.risk_reward_legend_above": "Por encima del umbral (OK)",
+    "top100.risk_reward_legend_below": "Por debajo del umbral (retorno insuficiente para el riesgo)",
+    "top100.risk_reward_hurdle_label": "Línea de umbral",
+    "top100.risk_reward_reason_missing_data": "falta precio o valor intrínseco",
+    "top100.risk_reward_reason_dcf_unreliable": "valoración DCF poco confiable",
+    "top100.risk_reward_reason_not_scored": "aún sin calificar",
+    "top100.risk_reward_reason_not_rated": "No evaluada (sin puntuaciones por dimensión)",
+    "top100.risk_reward_capped_suffix": "(real {pct}%, mostrado limitado a 200%)",
+    "top100.col_ticker": "Ticker",
+    "top100.col_company": "Empresa",
+    "top100.col_reason": "Motivo",
+    "top100.col_price": "Precio",
+    "top100.col_intrinsic_value": "Valor intrínseco",
     "top100.export_button": "Descargar (Excel)",
     "top100.tab_quality_on_sale": "Calidad en oferta",
     "top100.quality_on_sale_show_all_button": "Mostrar todo ({count})",

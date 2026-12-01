@@ -177,6 +177,217 @@ def top200_sticky_buffer_live():
     return raw in ("1", "on")
 
 
+# -----------------------------------------------------------------
+# TASK 85 (Director-directed, 1 Dec 2026) - "Risk vs reward" tab.
+# Display/analytics only: every field this reads (price, intrinsic_
+# value, a score_row's own already-stored 1-5 dimension ratings) is
+# already on disk from the ordinary nightly scan/scoring pass - no new
+# Claude API call, no scoring/selection/rubric change. Behind TOP200_
+# RISK_REWARD_LIVE (default off, same unset/""/0/off=OFF, 1/on=ON
+# pattern as top200_sticky_buffer_live() above) - owner-only (via
+# top100_render._is_owner_for_refresh()) until the owner turns it on.
+# -----------------------------------------------------------------
+
+# Business Risk's own 7 inputs, each Claude's existing 1-5 rating on a
+# score_row already stored for Top 200 scoring - weights sum to
+# exactly 1.0 (asserted below), in ONE place so the owner can retune
+# them later without touching the formula itself. "inversion_severity"
+# is a top-level score_row field (not inside "dims" - see save_score()/
+# _parse_score_response()'s own inversion_scenario/inversion_severity
+# handling), already on a 1-5 scale where 5 is the WORST (most severe
+# identified headwind) - the opposite direction from every other key
+# here, where 5 is the model's BEST rating. _risk_reward_dim_risk()
+# below is the one place that distinction is ever applied.
+RISK_REWARD_WEIGHTS = {
+    "balance_sheet_fixed_charges": 0.25,
+    "inversion_severity": 0.20,
+    "competitive_position": 0.15,
+    "customer_concentration": 0.10,
+    "pricing_power": 0.10,
+    "accounting_quality": 0.10,
+    "regulatory_legal": 0.10,
+}
+assert abs(sum(RISK_REWARD_WEIGHTS.values()) - 1.0) < 1e-9
+
+# The chart's own y-axis (% upside to intrinsic value) cap - a value
+# above this is still correctly classified above/below the hurdle line
+# (risk_reward_points()'s own "above_line" always uses the REAL,
+# uncapped upside), only its PLOTTED position is clamped, so one
+# extreme outlier can never squash every other company's dot onto a
+# single pixel row.
+RISK_REWARD_UPSIDE_CAP_PCT = 200.0
+
+
+def top200_risk_reward_live():
+    """The switch - same unset/""/0/off=OFF, 1/on=ON pattern as every
+    other TOP200_*_LIVE gate in this module. Re-read on every call,
+    never cached. Claude Code never sets this - the owner does, on
+    Railway, only after the Director's review and the owner's own
+    approval of the preview this task adds."""
+    raw = (os.environ.get("TOP200_RISK_REWARD_LIVE") or "").strip().lower()
+    return raw in ("1", "on")
+
+
+def _risk_reward_dim_raw(score_row, key):
+    """The RAW 1-5 rating behind one of RISK_REWARD_WEIGHTS' own keys -
+    None if the model never rated it (score_row is missing the key
+    entirely, or its own "score" is null). Used for the chart's own
+    hover text (the task's own "each of the 7 risk inputs (1-5)") -
+    never the 0-100 risk conversion, which is _risk_reward_dim_risk()
+    below."""
+    if key == "inversion_severity":
+        return score_row.get("inversion_severity")
+    dim = (score_row.get("dims") or {}).get(key) or {}
+    return dim.get("score")
+
+
+def _risk_reward_dim_risk(score_row, key):
+    """0-100 RISK reading for one of RISK_REWARD_WEIGHTS' own keys -
+    None if the model never rated it. Every key except "inversion_
+    severity" is a normal "5=best" dimension, so its risk reading
+    INVERTS the raw rating: (5 - score) / 4 * 100 (a worst rating of 1
+    -> 100 risk, a best rating of 5 -> 0 risk - the exact mirror of
+    composite_score()'s own (score - 1) / 4 reward mapping).
+    "inversion_severity" is already "5=worst" on its own 1-5 scale (an
+    identified headwind's own severity), so it maps DIRECTLY, never
+    inverted: (severity - 1) / 4 * 100 (severity 1 -> 0 risk, severity
+    5 -> 100 risk) - the task's own exact two formulas."""
+    raw = _risk_reward_dim_raw(score_row, key)
+    if raw is None:
+        return None
+    if key == "inversion_severity":
+        return (raw - 1) / 4.0 * 100.0
+    return (5 - raw) / 4.0 * 100.0
+
+
+def business_risk(score_row):
+    """0-100 Business Risk score (TASK 85) - a weighted blend of
+    RISK_REWARD_WEIGHTS' own 7 dimension risk readings (_risk_reward_
+    dim_risk() above). Same leave-out-and-rescale convention composite_
+    score()/_composite_score_from_dims() already use for a partially-
+    scored row: a dimension with no rating at all (None - including
+    "inversion_severity" when no headwind was ever identified, which
+    is the common case, not an error) is excluded from BOTH the
+    weighted sum and the total weight, then the result is rescaled by
+    100/available_weight so every INCLUDED dimension keeps its exact
+    relative proportion of the total. None only when score_row is None
+    or EVERY one of the 7 inputs is missing (nothing at all to compute
+    a risk reading from) - the caller (risk_reward_points() below)
+    treats that the same as a NOT RATED row: excluded from the chart,
+    never plotted at a fabricated risk of 0."""
+    if score_row is None:
+        return None
+    available_weight = 0.0
+    risk_component = 0.0
+    for key, weight in RISK_REWARD_WEIGHTS.items():
+        risk = _risk_reward_dim_risk(score_row, key)
+        if risk is None:
+            continue
+        available_weight += weight
+        risk_component += weight * risk
+    if available_weight <= 0:
+        return None
+    return round(risk_component * (1.0 / available_weight), 2)
+
+
+def risk_reward_upside_pct(row):
+    """(intrinsic_value / price - 1) x 100 - the task's own reward-axis
+    formula, read straight off a pool row's own already-stored "price"/
+    "intrinsic_value" fields (never refetched/recomputed). None when
+    either is missing, or price isn't a usable positive number."""
+    price = row.get("price")
+    iv = row.get("intrinsic_value")
+    if not price or price <= 0 or iv is None:
+        return None
+    return (iv / price - 1.0) * 100.0
+
+
+def risk_reward_points(enriched, slope=1.0):
+    """TASK 85 (Director-directed, 1 Dec 2026) - "Risk vs reward" tab's
+    own data. `enriched` is top100_render._enriched_pool()'s own list
+    (current_pool() only - the ASX extension is never included, per
+    the task's own instruction) or an equivalent test fixture; `slope`
+    is the hurdle line's own required-upside-per-point-of-risk (the
+    tab's own live st.slider, default 1.0).
+
+    Returns {"plotted": [...], "excluded": [...]}.
+
+    Each plotted point: {"ticker", "company_name", "risk" (business_
+    risk()), "upside_pct" (risk_reward_upside_pct(), the REAL,
+    uncapped value), "upside_pct_capped" (min(upside_pct, RISK_REWARD_
+    UPSIDE_CAP_PCT) - what the chart actually plots on the y-axis),
+    "capped" (True when upside_pct exceeds the cap - the chart's own
+    "shown at the cap with a marker" case), "price", "intrinsic_
+    value", "currency", "composite" (the row's own already-computed
+    Research Score), "above_line" (upside_pct >= slope * risk - ALWAYS computed
+    from the real, uncapped upside, so a company is never wrongly
+    misclassified purely because its marker is drawn at the cap),
+    "dims" ({key: raw 1-5 rating or None}, one entry per RISK_REWARD_
+    WEIGHTS key, for the chart's own hover text)}.
+
+    Each excluded row: {"ticker", "company_name", "reason_kind"} - one
+    of "missing_data" (no usable price/intrinsic_value to compute
+    EITHER axis from at all), "dcf_unreliable" (resolver_engine.
+    dcf_looks_unreliable(intrinsic_value, price) - the EXACT SAME >3x
+    sanity check select_top100_pool() itself already uses to keep a
+    stale valuation out of the pool in the first place; also covers a
+    quality_exception_admitted row the selection pass let in despite
+    that same flag, and a row that's become unreliable by TODAY's
+    price since last night's selection - the task's own single
+    "DCF-unreliable or quality-exception" bucket), "not_scored" (score_
+    row is None - never scored under the current rubric at all) or
+    "not_rated" (score_row exists but the model declined to score it -
+    >= NOT_RATED_MIN_NULLS null dimensions - OR, the rare case, it HAS
+    a real score_row but happens to carry no rating at all on any of
+    the 7 risk inputs specifically). Checked in this order, first
+    match wins - missing data (can't plot either axis) before DCF-
+    unreliable (a valuation sanity problem, not a rating-availability
+    one) before rating status.
+
+    No new Claude API call, no scoring/selection/rubric/cache-key
+    change - every field read here is already stored on `enriched`'s
+    own rows (top100_render._enriched_pool()'s own enrichment, which
+    every other Top 200 tab already reads from)."""
+    plotted, excluded = [], []
+    for row in enriched:
+        ticker = row["ticker"]
+        company_name = row.get("company_name")
+        price = row.get("price")
+        iv = row.get("intrinsic_value")
+        if not price or price <= 0 or iv is None:
+            excluded.append({"ticker": ticker, "company_name": company_name, "reason_kind": "missing_data"})
+            continue
+        if resolver_engine.dcf_looks_unreliable(iv, price):
+            excluded.append({"ticker": ticker, "company_name": company_name, "reason_kind": "dcf_unreliable"})
+            continue
+        score_row = row.get("score_row")
+        if score_row is None:
+            excluded.append({"ticker": ticker, "company_name": company_name, "reason_kind": "not_scored"})
+            continue
+        if score_row.get("not_rated"):
+            excluded.append({"ticker": ticker, "company_name": company_name, "reason_kind": "not_rated"})
+            continue
+        risk = business_risk(score_row)
+        if risk is None:
+            excluded.append({"ticker": ticker, "company_name": company_name, "reason_kind": "not_rated"})
+            continue
+        upside_pct = risk_reward_upside_pct(row)
+        if upside_pct is None:
+            excluded.append({"ticker": ticker, "company_name": company_name, "reason_kind": "missing_data"})
+            continue
+        plotted.append({
+            "ticker": ticker, "company_name": company_name,
+            "risk": risk, "upside_pct": upside_pct,
+            "upside_pct_capped": min(upside_pct, RISK_REWARD_UPSIDE_CAP_PCT),
+            "capped": upside_pct > RISK_REWARD_UPSIDE_CAP_PCT,
+            "price": price, "intrinsic_value": iv, "currency": row.get("currency"),
+            "composite": row.get("composite"),
+            "above_line": upside_pct >= slope * risk,
+            "dims": {key: _risk_reward_dim_raw(score_row, key) for key in RISK_REWARD_WEIGHTS},
+        })
+    return {"plotted": plotted, "excluded": excluded}
+
+
 def _apply_sticky_buffer(merit_ordered, n, incumbent_tickers, score_key=None, log=print):
     """TASK 48 (Director-directed, 12 Nov 2026) - the shared sticky-
     buffer cut, used by BOTH select_top100_pool()'s real main-200/ASX-

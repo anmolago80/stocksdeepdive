@@ -14,6 +14,7 @@ import datetime as _dt
 import html
 import os
 
+import plotly.graph_objects as go
 import streamlit as st
 
 import ai_auth_state
@@ -2238,6 +2239,180 @@ def _render_near_cutoff_tab(lang, finer_industry, sort_mode, recent_badge_map=No
                     near_cutoff_gap_html=_near_cutoff_gap_chip_html(cand["gap_to_cutoff"], lang))
 
 
+# TASK 85 (Director-directed, 1 Dec 2026) - "Risk vs reward" tab.
+# {risk_reward_points() key: the i18n key that labels its RAW 1-5
+# rating in the chart's own hover text} - "inversion_severity" reuses
+# the existing "col_severity" label ("Inversion severity"/"Severidad
+# de inversión", already shown elsewhere on this page); every other
+# key reuses its own existing "dim_<key>" label (the SAME label the
+# methodology panel already shows for that dimension) - no duplicate
+# label text maintained in two places.
+_RISK_REWARD_DIM_LABEL_KEYS = {
+    "balance_sheet_fixed_charges": "dim_balance_sheet_fixed_charges",
+    "inversion_severity": "col_severity",
+    "competitive_position": "dim_competitive_position",
+    "customer_concentration": "dim_customer_concentration",
+    "pricing_power": "dim_pricing_power",
+    "accounting_quality": "dim_accounting_quality",
+    "regulatory_legal": "dim_regulatory_legal",
+}
+
+_RISK_REWARD_REASON_I18N_KEYS = {
+    "missing_data": "risk_reward_reason_missing_data",
+    "dcf_unreliable": "risk_reward_reason_dcf_unreliable",
+    "not_scored": "risk_reward_reason_not_scored",
+    "not_rated": "risk_reward_reason_not_rated",
+}
+
+
+def _risk_reward_excluded_reason_text(reason_kind, lang):
+    key = _RISK_REWARD_REASON_I18N_KEYS.get(reason_kind)
+    return _t(key, lang) if key else (reason_kind or "")
+
+
+def _risk_reward_hover_text(point, lang):
+    """One point's own multi-line hover string - ticker, name, risk,
+    upside % (with the real, uncapped number even when the marker
+    itself is drawn at the cap), price, intrinsic value, Research
+    Score, then each of the 7 risk inputs' own raw 1-5 rating (the
+    task's own exact hover spec) - "–" for any the model never rated
+    (business_risk()'s own leave-out convention already lets a point
+    plot with some of the 7 missing)."""
+    lines = [f"<b>{html.escape(point['ticker'])}</b>"]
+    if point.get("company_name"):
+        lines.append(html.escape(point["company_name"]))
+    lines.append(f"{html.escape(_t('risk_reward_x_axis', lang))}: {point['risk']:.1f}")
+    _upside_line = f"{html.escape(_t('risk_reward_y_axis', lang))}: {point['upside_pct']:.1f}%"
+    if point.get("capped"):
+        _upside_line += " " + html.escape(
+            _t("risk_reward_capped_suffix", lang, pct=f"{point['upside_pct']:.0f}"))
+    lines.append(_upside_line)
+    _currency = (point.get("currency") or "").strip()
+    _cur_prefix = f"{html.escape(_currency)} " if _currency else ""
+    lines.append(f"{html.escape(_t('col_price', lang))}: {_cur_prefix}{point['price']:.2f}")
+    lines.append(f"{html.escape(_t('col_intrinsic_value', lang))}: {_cur_prefix}{point['intrinsic_value']:.2f}")
+    if point.get("composite") is not None:
+        lines.append(f"{html.escape(_t('col_research_score', lang))}: {point['composite']:.1f}")
+    for key, label_key in _RISK_REWARD_DIM_LABEL_KEYS.items():
+        raw = (point.get("dims") or {}).get(key)
+        lines.append(f"{html.escape(_t(label_key, lang))}: {raw if raw is not None else '–'}")
+    return "<br>".join(lines)
+
+
+def _risk_reward_figure(plotted, slope, lang):
+    """Plotly scatter - x = Business Risk (0-100), y = % upside to
+    intrinsic value (capped for display at top100_engine.RISK_REWARD_
+    UPSIDE_CAP_PCT - see risk_reward_points()'s own docstring), a
+    dashed diagonal hurdle line (required upside = slope x risk).
+    Shape AND colour both carry the above/below split (never colour
+    alone) per the task's own instruction: green circle on/above the
+    line, red triangle below. A capped point keeps its group's own
+    shape/colour, with a white marker outline as the "shown at the cap
+    with a marker" cue its own hover text spells out in words too."""
+    fig = go.Figure()
+    _groups = (
+        ("above", True, "circle", "#34d399", "risk_reward_legend_above"),
+        ("below", False, "triangle-up", "#f87171", "risk_reward_legend_below"),
+    )
+    for _key, _is_above, _symbol, _color, _label_key in _groups:
+        _pts = [p for p in plotted if p["above_line"] == _is_above]
+        if not _pts:
+            continue
+        _any_capped = any(p["capped"] for p in _pts)
+        fig.add_trace(go.Scatter(
+            x=[p["risk"] for p in _pts],
+            y=[p["upside_pct_capped"] for p in _pts],
+            mode="markers",
+            marker=dict(
+                symbol=_symbol, color=_color, size=11,
+                line=dict(width=2, color="white") if _any_capped else dict(width=0),
+            ),
+            text=[_risk_reward_hover_text(p, lang) for p in _pts],
+            hovertemplate="%{text}<extra></extra>",
+            name=_t(_label_key, lang),
+        ))
+    _cap = top100_engine.RISK_REWARD_UPSIDE_CAP_PCT
+    _hurdle_y_at_100 = min(slope * 100.0, _cap * 1.1)
+    fig.add_trace(go.Scatter(
+        x=[0, 100], y=[0, _hurdle_y_at_100], mode="lines",
+        line=dict(dash="dash", color="#7f95b3", width=2),
+        name=_t("risk_reward_hurdle_label", lang), hoverinfo="skip",
+    ))
+    fig.update_layout(
+        xaxis=dict(title=_t("risk_reward_x_axis", lang), range=[0, 100]),
+        yaxis=dict(title=_t("risk_reward_y_axis", lang), range=[-20, _cap + 20]),
+        margin=dict(t=30, b=10),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        height=480,
+    )
+    return fig
+
+
+def _risk_reward_excluded_table_html(excluded_rows, lang):
+    """A small HTML table under the chart (the task's own wording) -
+    ticker, company name, plain-language reason - never a silent
+    drop. Sorted by ticker so repeated renders are stable."""
+    _rows_html = "".join(
+        "<tr>"
+        f"<td style='padding:4px 10px;font-weight:700;'>{html.escape(r['ticker'])}</td>"
+        f"<td style='padding:4px 10px;color:#8aa0b8;'>{html.escape(r.get('company_name') or '')}</td>"
+        f"<td style='padding:4px 10px;'>{html.escape(_risk_reward_excluded_reason_text(r['reason_kind'], lang))}</td>"
+        "</tr>"
+        for r in sorted(excluded_rows, key=lambda r: r["ticker"])
+    )
+    return (
+        "<table style='width:100%;border-collapse:collapse;font-size:12.5px;color:#e6edf5;'>"
+        "<thead><tr>"
+        f"<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('col_ticker', lang))}</th>"
+        f"<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('col_company', lang))}</th>"
+        f"<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('col_reason', lang))}</th>"
+        "</tr></thead>"
+        f"<tbody>{_rows_html}</tbody>"
+        "</table>"
+    )
+
+
+def _render_risk_reward_tab(enriched, lang):
+    """TASK 85 (Director-directed, 1 Dec 2026) - "Risk vs reward":
+    one scatter chart, x = Business Risk (0-100), y = % upside to
+    intrinsic value, a diagonal hurdle line - dots on/above the line
+    are OK, below is not enough upside for the risk. `enriched` is
+    render_top100_page()'s own current_pool()-only enrichment (the
+    ASX extension is never included, matching top100_engine.
+    risk_reward_points()'s own contract). Owner-only until top100_
+    engine.top200_risk_reward_live() is on (render_top100_page()'s own
+    _show_risk_reward_tab gate, same shape as every other preview tab
+    on this page - see that function's own comment). No new Claude API
+    call, no scoring/selection/rubric change - risk_reward_points()
+    reads only fields already stored on `enriched`'s own rows."""
+    slope = st.slider(
+        _t("risk_reward_slope_label", lang), min_value=0.5, max_value=2.0,
+        value=1.0, step=0.1, key="rr_slope",
+    )
+    result = top100_engine.risk_reward_points(enriched, slope=slope)
+    plotted, excluded_rows = result["plotted"], result["excluded"]
+    above_count = sum(1 for p in plotted if p["above_line"])
+    below_count = len(plotted) - above_count
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric(_t("risk_reward_tile_above", lang), above_count)
+    c2.metric(_t("risk_reward_tile_below", lang), below_count)
+    c3.metric(_t("risk_reward_tile_not_plotted", lang), len(excluded_rows))
+
+    if not plotted:
+        st.caption(_t("risk_reward_empty", lang))
+    else:
+        fig = _risk_reward_figure(plotted, slope, lang)
+        compounder_ui.sdd_plotly_chart(
+            fig, config={"displayModeBar": False},
+            text_description=_t("risk_reward_description", lang),
+        )
+
+    if excluded_rows:
+        with st.expander(_t("risk_reward_excluded_heading", lang, n=len(excluded_rows)), expanded=False):
+            st.markdown(_risk_reward_excluded_table_html(excluded_rows, lang), unsafe_allow_html=True)
+
+
 def _render_top20_australia_tab(enriched, lang, finer_industry, sort_mode, filters=None, recent_badge_map=None,
                                  quality_on_sale_rank_map=None):
     """Top 20 · Australia guaranteed-twenty (25 Sep 2026, owner-
@@ -3417,6 +3592,16 @@ def render_top100_page(lang="en"):
         except Exception as e:
             print(f"[near_cutoff] render_top100_page: candidate lookup failed: {e}")
 
+    # TASK 85 (Director-directed, 1 Dec 2026) - "Risk vs reward" tab:
+    # same TOP200_*_LIVE/owner-override gate shape as every other
+    # preview tab on this page (_show_near_cutoff_tab just above,
+    # _show_quality_on_sale_tab/_show_foreign_tab further up) - a
+    # logged-out visitor sees it only once the owner turns TOP200_
+    # RISK_REWARD_LIVE on; until then it's owner-only via _is_owner_
+    # for_refresh(), the same fail-closed check every other owner-only
+    # control on this page already uses.
+    _show_risk_reward_tab = top100_engine.top200_risk_reward_live() or _is_owner_for_refresh()
+
     # TASK 50 (Director-directed, 12 Nov 2026) - owner-only Top 200
     # Excel export: the per-render context every tab's export button
     # needs, computed ONCE and ONLY for the owner (an ordinary visitor
@@ -3562,6 +3747,16 @@ def render_top100_page(lang="en"):
             lambda: _render_near_cutoff_tab(
                 lang, finer_industry, sort_mode, recent_badge_map=_recent_badges,
                 quality_on_sale_rank_map=_qos_rank_map, candidates_result=_ncu_result),
+        ))
+
+    if _show_risk_reward_tab:
+        # TASK 85 - no Excel export for this tab (not asked for); the
+        # tuple's export slot is a no-op so the shared (label,
+        # export_fn, render_fn) loop below needs no special-casing.
+        _tab_specs.append((
+            _t("tab_risk_reward", lang),
+            lambda: None,
+            lambda: _render_risk_reward_tab(enriched, lang),
         ))
 
     tabs = st.tabs([label for label, _export_fn, _render_fn in _tab_specs])

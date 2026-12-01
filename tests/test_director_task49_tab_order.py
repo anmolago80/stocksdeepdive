@@ -228,13 +228,20 @@ print("[task49_c5_near_cutoff_only] gated-off tabs' relative order preserved OK"
 # CHECK 6: owner override - every gate unset still shows every optional
 # tab to the owner, in the same full order as CHECK 2 (same gate-shape
 # precedent as TASK 24/42/48's own "owner sees it regardless" tests).
+#
+# TASK 85 (Director-directed, 1 Dec 2026): "Risk vs reward" is the
+# SAME owner-override gate shape as every tab above (top100_engine.
+# top200_risk_reward_live() OR _is_owner_for_refresh()) - with every
+# env var unset, the owner still sees it too, appended last (after
+# "Near the cut-off", where top100_render.render_top100_page() itself
+# registers it).
 # ======================================================================
 _at_owner_off = _run_page(email=OWNER_EMAIL)
 _labels_owner_off = [tab.proto.label for tab in _at_owner_off.tabs]
 check("OWNER, every gate unset: owner still sees every optional tab, same full order",
       _labels_owner_off == ["Top 20 · Mixed", "Quality on sale", "Top 20 · Australia",
                              "Top 20 · USA", "Top 20 · Foreign US-listed", "Top 20 · Canada",
-                             "Full 200", "Near the cut-off"])
+                             "Full 200", "Near the cut-off", "Risk vs reward"])
 print("[task49_c6_owner_override] owner sees every optional tab with every gate unset OK")
 
 # ======================================================================
