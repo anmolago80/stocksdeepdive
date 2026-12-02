@@ -4221,6 +4221,17 @@ EN = {
     "top100.changes_strip_reason_cutoff": (
         "Value Score {score} — below tonight's top 200 cut-off of {cutoff}"
     ),
+    # TASK 89 (Director-directed, Director-verified, 2 Dec 2026): the
+    # new-chip mirror of changes_strip_reason_cutoff above - same
+    # {score}/{cutoff} placeholders, plus {gap} (value_score - cutoff,
+    # always shown with its sign).
+    "top100.changes_strip_reason_new": (
+        "Value Score {score} — above tonight's cut-off of {cutoff} ({gap})"
+    ),
+    # Fallback for a "new" ticker pool_changes() has no value_score/
+    # cutoff for (e.g. a test fixture or an older row from before
+    # TASK 83 added those fields) - no numbers, never a fabricated gap.
+    "top100.changes_strip_reason_new_unknown": "Entered the Top 200 tonight",
     # Fallback for a dropped ticker pool_changes() knows is still
     # scanned and not excluded by a known rule, but has no diagnostic
     # score/cutoff data to name a number for (e.g. no selection_diag
@@ -8315,6 +8326,10 @@ ES = {
     "top100.changes_strip_reason_cutoff": (
         "Value Score {score} — por debajo del corte del top 200 de esta noche ({cutoff})"
     ),
+    "top100.changes_strip_reason_new": (
+        "Value Score {score} — por encima del corte de esta noche de {cutoff} ({gap})"
+    ),
+    "top100.changes_strip_reason_new_unknown": "Entró al Top 200 esta noche",
     "top100.changes_strip_reason_cutoff_unknown": (
         "sigue escaneada, pero su Value Score quedó fuera del top 200"
     ),

@@ -3396,10 +3396,22 @@ def _fill_missing_sectors(rows, log=print):
 
 
 def pool_changes(current=None, previous=None, excluded=None, candidates=None):
-    """{"new": [ticker, ...], "dropped": [{"ticker", "reason_kind", ...},
-    ...]} - the page's own "changes strip". `current`/`previous`
-    default to top100_store.current_pool()/previous_pool() when
-    omitted (tests pass their own fixtures instead).
+    """{"new": [{"ticker", "value_score", "cutoff"}, ...], "dropped":
+    [{"ticker", "reason_kind", ...}, ...]} - the page's own "changes
+    strip". `current`/`previous` default to top100_store.current_
+    pool()/previous_pool() when omitted (tests pass their own
+    fixtures instead).
+
+    TASK 89 (Director-directed, Director-verified, 2 Dec 2026): "new"
+    used to be a bare list of ticker strings, so _changes_strip()
+    could give a dropped chip a reason (TASK 83) but never a new chip
+    any tooltip at all. Each entry is now {"ticker", "value_score",
+    "cutoff"} read straight off that ticker's OWN row in `current`
+    (every real pool row already carries both "value_score" and
+    "cutoff_value_score" - TASK 83 item 1's own denormalized-
+    selection-fact convention) - "value_score"/"cutoff" are both None
+    when either is missing on that row (a test fixture that only sets
+    one, or neither), never fabricated.
 
     TASK 83 (Director-directed, 28 Nov 2026 - CIG case, CONFIRMED
     BUG): every dropped ticker used to get the SAME generic text
@@ -3452,8 +3464,16 @@ def pool_changes(current=None, previous=None, excluded=None, candidates=None):
 
     current_tickers = {r["ticker"] for r in current}
     previous_tickers = {r["ticker"] for r in previous}
+    current_by_ticker = {r["ticker"]: r for r in current}
 
-    new = sorted(current_tickers - previous_tickers)
+    new = [
+        {
+            "ticker": ticker,
+            "value_score": current_by_ticker[ticker].get("value_score"),
+            "cutoff": current_by_ticker[ticker].get("cutoff_value_score"),
+        }
+        for ticker in sorted(current_tickers - previous_tickers)
+    ]
 
     current_universe_tickers = set()
     for universe in scan_store.list_saved_universes():

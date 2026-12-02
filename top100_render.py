@@ -3123,6 +3123,24 @@ def _dropped_reason_text(d, lang):
     return _t(key, lang)
 
 
+def _new_chip_reason_text(d, lang):
+    """TASK 89 (Director-directed, Director-verified, 2 Dec 2026):
+    give a "new" chip the same score/cut-off tooltip a dropped chip
+    has had since TASK 83, instead of none at all. `d` is one of
+    pool_changes()["new"]'s own {"ticker", "value_score", "cutoff"}
+    dicts. Same number formatting as _dropped_reason_text()'s own
+    "below_cutoff" text (1 decimal). Falls back to a plain "entered
+    tonight" line - no numbers - whenever either value is missing,
+    rather than ever showing a blank or a fabricated gap."""
+    if d.get("value_score") is None or d.get("cutoff") is None:
+        return _t("changes_strip_reason_new_unknown", lang)
+    gap = d["value_score"] - d["cutoff"]
+    return _t(
+        "changes_strip_reason_new", lang,
+        score=f"{d['value_score']:.1f}", cutoff=f"{d['cutoff']:.1f}", gap=f"{gap:+.1f}",
+    )
+
+
 def _changes_chip_html(text, variant, tooltip=None):
     """One ticker chip for the compact changes strip - variant is
     "new"/"drop"/"wait"/"not_rated" (TASK 81, Director-directed,
@@ -3207,7 +3225,12 @@ def _changes_strip(enriched, lang):
     failure / not rated), never one generic line shared by every
     chip. `enriched` must carry "score_failure"/"presence_nights" per
     row (its only real caller, page_top100()'s own _enriched_pool(),
-    already does - see that function's own docstring)."""
+    already does - see that function's own docstring).
+
+    TASK 89 (Director-directed, Director-verified, 2 Dec 2026): a
+    "new" chip now gets a tooltip too (_new_chip_reason_text()) - the
+    same score/cut-off story a dropped chip has had since TASK 83,
+    instead of none at all."""
     previous = top100_store.previous_pool()
     if previous and enriched:
         current_rule = enriched[0].get("pool_selection_rule")
@@ -3249,7 +3272,10 @@ def _changes_strip(enriched, lang):
 
     rows = []
     if new:
-        chips = "".join(_changes_chip_html(t, "new") for t in new)
+        chips = "".join(
+            _changes_chip_html(d["ticker"], "new", tooltip=_new_chip_reason_text(d, lang))
+            for d in new
+        )
         rows.append((_t("changes_strip_new_label", lang, n=len(new)), "new", chips))
     if dropped:
         chips = "".join(
