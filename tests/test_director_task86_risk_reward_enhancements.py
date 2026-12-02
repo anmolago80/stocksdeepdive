@@ -10,8 +10,9 @@ or the risk/upside formulas.
 Covers:
   1. Hurdle = floor + slope x risk (top100_engine.risk_reward_points()'s
      new `floor` param) at floor 0/20/40 and slope 0.5/1/2.
-  2. The ranked table (top100_render._risk_reward_table_html()) -
-     order by above-by descending, exact column values on a fixture.
+  2. The ranked table (top100_render._risk_reward_dataframe(), TASK 87
+     replaced the HTML table with an st.dataframe) - order by above-by
+     descending, exact column values on a fixture.
   3. Jitter (_risk_reward_jitter()) - deterministic, within +/-1.5,
      hover/table still show the real "risk" field.
   4. Holdings/watchlist membership + marker/tag for a logged-in
@@ -116,31 +117,46 @@ check("[1b] floor=0.0 (TASK 85's own default) reproduces the exact pre-TASK-86 h
 
 
 # ======================================================================
-# PART 2 (item 2): the ranked table - order + exact column values.
+# PART 2 (item 2, TASK 87): the ranked table - now a pandas DataFrame
+# (st.dataframe), order + exact column values + numeric dtypes.
 # ======================================================================
+import pandas as pd
+
 _points_for_table = [
     {"ticker": "HIGH", "company_name": "High Co", "risk": 20.0, "upside_pct": 60.0,
-     "hurdle": 20.0, "above_by": 40.0, "above_line": True},
+     "hurdle": 20.0, "above_by": 40.0, "above_line": True, "value_score": 90.0, "composite": 70.0},
     {"ticker": "LOW", "company_name": "Low Co", "risk": 80.0, "upside_pct": 10.0,
-     "hurdle": 80.0, "above_by": -70.0, "above_line": False},
+     "hurdle": 80.0, "above_by": -70.0, "above_line": False, "value_score": 40.0, "composite": 30.0},
     {"ticker": "MID", "company_name": "Mid Co", "risk": 50.0, "upside_pct": 55.0,
-     "hurdle": 50.0, "above_by": 5.0, "above_line": True},
+     "hurdle": 50.0, "above_by": 5.0, "above_line": True, "value_score": None, "composite": 55.0},
 ]
 _ranked = sorted(_points_for_table, key=lambda p: p["above_by"], reverse=True)
 check("[2a] ranked order is HIGH, MID, LOW (above-by descending: 40, 5, -70)",
       [p["ticker"] for p in _ranked] == ["HIGH", "MID", "LOW"])
-_table_html = tr._risk_reward_table_html(_ranked, "en")
-check("[2b] table contains HIGH's exact risk (20.0), upside (60.0%), hurdle (20.0%), above-by (+40.0)",
-      "20.0" in _table_html and "60.0%" in _table_html and "+40.0" in _table_html)
-check("[2c] table contains LOW's exact negative above-by (-70.0)", "-70.0" in _table_html)
-check("[2d] rank numbers 1, 2, 3 appear in that order (start_rank default 1)",
-      _table_html.index(">1<") < _table_html.index(">2<") < _table_html.index(">3<"))
-_table_html_offset = tr._risk_reward_table_html(_ranked, "en", start_rank=21)
-check("[2e] start_rank=21 (the 'rest in an expander' continuation) numbers from 21",
-      ">21<" in _table_html_offset and ">1<" not in _table_html_offset)
-_membership_header_text = i18n.t("top100.risk_reward_col_membership", "en")
-check("[2f] with no holdings/watchlist sets given, no membership/tag column header is rendered",
-      _membership_header_text not in _table_html)
+_table_df = tr._risk_reward_dataframe(_ranked, "en")
+check("[2b] the dataframe holds exactly one row per plotted point (3)", len(_table_df) == 3)
+check("[2c] default row order matches the caller's own above-by-descending order",
+      list(_table_df["ticker"]) == ["HIGH", "MID", "LOW"])
+check("[2d] rank is a fixed 1/2/3 position (TASK 87 - never renumbered by a later re-sort)",
+      list(_table_df["rank"]) == [1, 2, 3])
+_high_row = _table_df.iloc[0]
+check("[2e] HIGH's exact risk (20.0), upside (60.0), hurdle (20.0), above-by (40.0)",
+      _high_row["risk"] == 20.0 and _high_row["upside_pct"] == 60.0
+      and _high_row["hurdle"] == 20.0 and _high_row["above_by"] == 40.0)
+check("[2f] LOW's exact negative above-by (-70.0)", _table_df.iloc[2]["above_by"] == -70.0)
+check("[2g] HIGH's Value Score (90.0) and Research Score/composite (70.0) match the source point",
+      _high_row["value_score"] == 90.0 and _high_row["composite"] == 70.0)
+check("[2h] MID's missing value_score shows blank (NaN), never 0",
+      pd.isna(_table_df.iloc[1]["value_score"]))
+check("[2i] every numeric column has a numeric dtype (so Streamlit's native sort is numeric)",
+      all(pd.api.types.is_numeric_dtype(_table_df[c])
+          for c in ("rank", "risk", "upside_pct", "hurdle", "above_by", "value_score", "composite")))
+check("[2j] with show_tag=False (default), no 'tag' column is present at all",
+      "tag" not in _table_df.columns)
+_cfg_no_tag = tr._risk_reward_column_config("en")
+check("[2k] column_config has no 'tag' entry when show_tag is False", "tag" not in _cfg_no_tag)
+_cfg_tag = tr._risk_reward_column_config("en", show_tag=True)
+check("[2l] column_config includes a 'tag' entry when show_tag is True", "tag" in _cfg_tag)
 
 
 # ======================================================================
@@ -168,10 +184,10 @@ check("[3e] the chart's own x-position is risk + jitter, NOT the bare risk (42.0
       _jitter_trace.x[0] != 42.0 and abs(_jitter_trace.x[0] - 42.0) <= 1.5)
 check("[3f] the hover text still shows the real, un-jittered risk (42.0)",
       "42.0" in _jitter_trace.hovertext[0])
-_table_for_jitter = tr._risk_reward_table_html(
+_table_for_jitter = tr._risk_reward_dataframe(
     [dict(_point_for_jitter, hurdle=42.0, above_by=8.0)], "en")
 check("[3g] the ranked table also shows the real, un-jittered risk (42.0), never a jittered one",
-      "42.0" in _table_for_jitter)
+      _table_for_jitter.iloc[0]["risk"] == 42.0)
 
 
 # ======================================================================
@@ -216,13 +232,13 @@ check("[4j] with highlight=False, no 'My holdings/watchlist' trace exists at all
       "ordinary above/below shape applies even to a real holding",
       "My holdings/watchlist" not in {t.name for t in _no_highlight_fig.data})
 
-_table_with_membership = tr._risk_reward_table_html(
-    [_holding_point], "en", holdings_set=_holdings, watchlist_set=_watchlist)
-check("[4k] the ranked table shows AAPL's 'Holding' tag when membership sets are given",
-      "Holding" in _table_with_membership)
-_table_no_membership = tr._risk_reward_table_html([_holding_point], "en")
-check("[4l] the ranked table has NO tag column at all when no membership sets are given "
-      "(logged-out convention)", "Holding" not in _table_no_membership)
+_table_with_membership = tr._risk_reward_dataframe(
+    [_holding_point], "en", show_tag=True, holdings_set=_holdings, watchlist_set=_watchlist)
+check("[4k] the ranked table shows AAPL's 'Holding' tag when show_tag=True",
+      _table_with_membership.iloc[0]["tag"] == "Holding")
+_table_no_membership = tr._risk_reward_dataframe([_holding_point], "en")
+check("[4l] the ranked table has NO tag column at all when show_tag is False "
+      "(logged-out convention)", "tag" not in _table_no_membership.columns)
 
 
 # ======================================================================
@@ -424,7 +440,7 @@ import anthropic
 with mock.patch.object(anthropic, "Anthropic") as _mock_anthropic:
     _ = te.risk_reward_points(_label_enriched, slope=1.0, floor=20.0)
     _ = tr._risk_reward_membership(HOLDER_EMAIL)
-    _ = tr._risk_reward_table_html(_ranked_many[:5], "en")
+    _ = tr._risk_reward_dataframe(_ranked_many[:5], "en")
     with mock.patch.object(tr, "st") as _fake_st9:
         _fake_st9.slider.return_value = 1.0
         _fake_st9.columns.side_effect = lambda n: tuple(mock.MagicMock() for _ in range(n))

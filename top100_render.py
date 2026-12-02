@@ -15,6 +15,7 @@ import hashlib
 import html
 import os
 
+import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -2499,56 +2500,74 @@ def _risk_reward_passes_filters(ticker, by_ticker, selected_markets, selected_se
     return sector is None or sector in selected_sectors
 
 
-def _risk_reward_table_html(points, lang, holdings_set=None, watchlist_set=None, start_rank=1):
-    """TASK 86 item 2 - the ranked table under the chart (already
-    sorted by the caller, upside-above-hurdle descending). Columns:
-    #, ticker, name, risk, upside %, hurdle %, above-by (pts) - plus a
-    holding/watchlist tag column, only when the caller is logged in
-    (holdings_set/watchlist_set given and non-empty for at least one
-    ticker on the page - never a column that's always empty for a
-    logged-out viewer)."""
+def _risk_reward_dataframe(points, lang, show_tag=False, holdings_set=None, watchlist_set=None):
+    """TASK 87 - a pandas DataFrame, one row per point in `points`
+    (already sorted by the caller, upside-above-hurdle descending -
+    that order is this function's own default row order, but Rank
+    itself is a plain 1-based position in that list, baked in as a
+    column value rather than the frame's index, so clicking any other
+    column header to sort (Streamlit's own native st.dataframe
+    behaviour) never renumbers it).
+
+    Value Score/Research Score are the point's own already-computed
+    `value_score`/`composite` - None (never 0) when either is
+    missing on this row, so pandas/Streamlit show a blank cell and
+    sort it last, matching TASK 87 item 4.
+
+    The Tag column (holding/watchlist membership) is included only
+    when `show_tag` is True - the caller's own "is this viewer logged
+    in" signal, independent of whether any ticker on THIS particular
+    page happens to be held/watchlisted, so a logged-in viewer with no
+    holdings still gets the column (empty for every row) and a
+    logged-out viewer never gets it at all."""
     holdings_set = holdings_set or set()
     watchlist_set = watchlist_set or set()
-    show_membership = bool(holdings_set or watchlist_set)
-    _rows_html = []
-    for i, p in enumerate(points, start=start_rank):
-        _tag_cell = ""
-        if show_membership:
-            _tag = _risk_reward_membership_text(p["ticker"], holdings_set, watchlist_set, lang)
-            _tag_cell = f"<td style='padding:4px 10px;color:#a78bfa;'>{html.escape(_tag)}</td>"
-        _above_color = "#34d399" if p["above_by"] >= 0 else "#f87171"
-        _rows_html.append(
-            "<tr>"
-            f"<td style='padding:4px 10px;color:#7f95b3;'>{i}</td>"
-            f"<td style='padding:4px 10px;font-weight:700;'>{html.escape(p['ticker'])}</td>"
-            f"<td style='padding:4px 10px;color:#8aa0b8;'>{html.escape(p.get('company_name') or '')}</td>"
-            f"<td style='padding:4px 10px;text-align:right;'>{p['risk']:.1f}</td>"
-            f"<td style='padding:4px 10px;text-align:right;'>{p['upside_pct']:.1f}%</td>"
-            f"<td style='padding:4px 10px;text-align:right;'>{p['hurdle']:.1f}%</td>"
-            f"<td style='padding:4px 10px;text-align:right;color:{_above_color};'>{p['above_by']:+.1f}</td>"
-            f"{_tag_cell}"
-            "</tr>"
-        )
-    _tag_header = (
-        f"<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>"
-        f"{html.escape(_t('risk_reward_col_membership', lang))}</th>"
-        if show_membership else ""
-    )
-    return (
-        "<table style='width:100%;border-collapse:collapse;font-size:12.5px;color:#e6edf5;'>"
-        "<thead><tr>"
-        "<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>#</th>"
-        f"<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('col_ticker', lang))}</th>"
-        f"<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('col_company', lang))}</th>"
-        f"<th style='text-align:right;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('risk_reward_x_axis_short', lang))}</th>"
-        f"<th style='text-align:right;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('risk_reward_col_upside', lang))}</th>"
-        f"<th style='text-align:right;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('risk_reward_col_hurdle', lang))}</th>"
-        f"<th style='text-align:right;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('risk_reward_col_above_by', lang))}</th>"
-        f"{_tag_header}"
-        "</tr></thead>"
-        f"<tbody>{''.join(_rows_html)}</tbody>"
-        "</table>"
-    )
+    _rows = []
+    for i, p in enumerate(points, start=1):
+        _row = {
+            "rank": i,
+            "ticker": p["ticker"],
+            "company_name": p.get("company_name") or "",
+            "value_score": p.get("value_score"),
+            "composite": p.get("composite"),
+            "risk": p["risk"],
+            "upside_pct": p["upside_pct"],
+            "hurdle": p["hurdle"],
+            "above_by": p["above_by"],
+        }
+        if show_tag:
+            _row["tag"] = _risk_reward_membership_text(p["ticker"], holdings_set, watchlist_set, lang)
+        _rows.append(_row)
+    _columns = ["rank", "ticker", "company_name", "value_score", "composite",
+                "risk", "upside_pct", "hurdle", "above_by"]
+    if show_tag:
+        _columns.append("tag")
+    return pd.DataFrame(_rows, columns=_columns)
+
+
+def _risk_reward_column_config(lang, show_tag=False):
+    """TASK 87 item 3 - st.column_config entries for _risk_reward_
+    dataframe()'s own raw column keys, so every number column sorts
+    numerically (never as text) and each header shows its own EN/ES
+    label via `label=` rather than the raw dict key. Rank is itself a
+    plain number column (left unformatted, no decimals) so it keeps
+    sorting numerically if a viewer clicks its header, even though its
+    VALUES stay fixed to the above-by-descending position computed at
+    render time (TASK 87 item 2)."""
+    _cfg = {
+        "rank": st.column_config.NumberColumn(_t("risk_reward_col_rank", lang), format="%d"),
+        "ticker": st.column_config.TextColumn(_t("col_ticker", lang)),
+        "company_name": st.column_config.TextColumn(_t("col_company", lang)),
+        "value_score": st.column_config.NumberColumn(_t("col_value_score", lang), format="%.1f"),
+        "composite": st.column_config.NumberColumn(_t("col_research_score", lang), format="%.1f"),
+        "risk": st.column_config.NumberColumn(_t("risk_reward_x_axis_short", lang), format="%.1f"),
+        "upside_pct": st.column_config.NumberColumn(_t("risk_reward_col_upside", lang), format="%.0f%%"),
+        "hurdle": st.column_config.NumberColumn(_t("risk_reward_col_hurdle", lang), format="%.0f%%"),
+        "above_by": st.column_config.NumberColumn(_t("risk_reward_col_above_by", lang), format="%+.1f"),
+    }
+    if show_tag:
+        _cfg["tag"] = st.column_config.TextColumn(_t("risk_reward_col_membership", lang))
+    return _cfg
 
 
 def _render_risk_reward_tab(enriched, lang):
@@ -2653,24 +2672,18 @@ def _render_risk_reward_tab(enriched, lang):
         )
 
         st.markdown(f"**{_t('risk_reward_table_heading', lang)}**")
-        _table_membership_holdings = holdings_set if email else None
-        _table_membership_watchlist = watchlist_set if email else None
-        st.markdown(
-            _risk_reward_table_html(
-                _ranked[:20], lang, holdings_set=_table_membership_holdings,
-                watchlist_set=_table_membership_watchlist,
-            ),
-            unsafe_allow_html=True,
+        _show_tag = bool(email)
+        _table_df = _risk_reward_dataframe(
+            _ranked, lang, show_tag=_show_tag,
+            holdings_set=holdings_set if _show_tag else None,
+            watchlist_set=watchlist_set if _show_tag else None,
         )
-        if len(_ranked) > 20:
-            with st.expander(_t("risk_reward_table_more", lang, n=len(_ranked) - 20), expanded=False):
-                st.markdown(
-                    _risk_reward_table_html(
-                        _ranked[20:], lang, holdings_set=_table_membership_holdings,
-                        watchlist_set=_table_membership_watchlist, start_rank=21,
-                    ),
-                    unsafe_allow_html=True,
-                )
+        st.dataframe(
+            _table_df,
+            column_config=_risk_reward_column_config(lang, show_tag=_show_tag),
+            hide_index=True,
+            height=38 * 21,
+        )
 
     if excluded_rows:
         with st.expander(_t("risk_reward_excluded_heading", lang, n=len(excluded_rows)), expanded=False):

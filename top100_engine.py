@@ -325,7 +325,9 @@ def risk_reward_points(enriched, slope=1.0, floor=0.0):
     "capped" (True when upside_pct exceeds the cap - the chart's own
     "shown at the cap with a marker" case), "price", "intrinsic_
     value", "currency", "composite" (the row's own already-computed
-    Research Score), "hurdle" (floor + slope * risk - this exact
+    Research Score), "value_score" (the row's own already-computed
+    Value Score - TASK 87's own ranked-table column, never recomputed
+    here), "hurdle" (floor + slope * risk - this exact
     point's own required upside), "above_by" (upside_pct - hurdle,
     the ranked table's own sort key - positive means above the line,
     negative means short of it by that many points), "above_line"
@@ -395,7 +397,7 @@ def risk_reward_points(enriched, slope=1.0, floor=0.0):
             "upside_pct_capped": min(upside_pct, RISK_REWARD_UPSIDE_CAP_PCT),
             "capped": upside_pct > RISK_REWARD_UPSIDE_CAP_PCT,
             "price": price, "intrinsic_value": iv, "currency": row.get("currency"),
-            "composite": row.get("composite"),
+            "composite": row.get("composite"), "value_score": row.get("value_score"),
             "hurdle": hurdle, "above_by": above_by,
             "above_line": above_by >= 0,
             "dims": {key: _risk_reward_dim_raw(score_row, key) for key in RISK_REWARD_WEIGHTS},
