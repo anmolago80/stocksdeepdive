@@ -2241,24 +2241,6 @@ def _render_near_cutoff_tab(lang, finer_industry, sort_mode, recent_badge_map=No
                     near_cutoff_gap_html=_near_cutoff_gap_chip_html(cand["gap_to_cutoff"], lang))
 
 
-# TASK 85 (Director-directed, 1 Dec 2026) - "Risk vs reward" tab.
-# {risk_reward_points() key: the i18n key that labels its RAW 1-5
-# rating in the chart's own hover text} - "inversion_severity" reuses
-# the existing "col_severity" label ("Inversion severity"/"Severidad
-# de inversión", already shown elsewhere on this page); every other
-# key reuses its own existing "dim_<key>" label (the SAME label the
-# methodology panel already shows for that dimension) - no duplicate
-# label text maintained in two places.
-_RISK_REWARD_DIM_LABEL_KEYS = {
-    "balance_sheet_fixed_charges": "dim_balance_sheet_fixed_charges",
-    "inversion_severity": "col_severity",
-    "competitive_position": "dim_competitive_position",
-    "customer_concentration": "dim_customer_concentration",
-    "pricing_power": "dim_pricing_power",
-    "accounting_quality": "dim_accounting_quality",
-    "regulatory_legal": "dim_regulatory_legal",
-}
-
 _RISK_REWARD_REASON_I18N_KEYS = {
     "missing_data": "risk_reward_reason_missing_data",
     "dcf_unreliable": "risk_reward_reason_dcf_unreliable",
@@ -2285,21 +2267,24 @@ def _risk_reward_membership_text(ticker, holdings_set, watchlist_set, lang):
     return " / ".join(tags)
 
 
-def _risk_reward_hover_text(point, lang, holdings_set=None, watchlist_set=None):
-    """One point's own multi-line hover string - ticker, name, risk,
-    upside % (with the real, uncapped number even when the marker
-    itself is drawn at the cap), price, intrinsic value, Research
-    Score, then each of the 7 risk inputs' own raw 1-5 rating (the
-    task's own exact hover spec) - "–" for any the model never rated
-    (business_risk()'s own leave-out convention already lets a point
-    plot with some of the 7 missing).
+def _risk_reward_hover_text(point, lang):
+    """TASK 88 (Director-directed, owner feedback on a screen
+    recording, 2 Dec 2026) - "the hover box is too big and covers
+    other dots": trimmed to exactly 7 lines, in this fixed order -
+    ticker (bold), company name, Business Risk, % upside to intrinsic
+    value (the real, uncapped number even when the marker itself is
+    drawn at the cap, plus the existing "capped" suffix when it
+    applies), Price, Intrinsic Value, Research Score. Company name
+    and Research Score are the only two lines ever omitted (when
+    absent on this point), so the hover can be 5-7 lines, never more.
 
-    TASK 86: adds "Headwind: <current_headwind>" ONLY when present
-    (item 5 - never an empty/placeholder line for a company with no
-    identified headwind), and a holding/watchlist tag line when this
-    ticker is in either of the caller's own membership sets (item 4) -
-    both None (every pre-TASK-86 call site, and every logged-out
-    viewer) adds neither line, byte-identical to the TASK 85 text."""
+    TASK 86 added three more lines here - the 7 risk-input ratings,
+    "Headwind: ...", and a holding/watchlist tag - all REMOVED by this
+    task: the risk inputs were never asked for in the task's own hover
+    spec, Headwind has no listed line either, and the tag already
+    shows in the ranked table (TASK 86/87) and the diamond marker
+    (TASK 86 item 4), so repeating it here only added bulk to the
+    exact box the owner asked to shrink."""
     lines = [f"<b>{html.escape(point['ticker'])}</b>"]
     if point.get("company_name"):
         lines.append(html.escape(point["company_name"]))
@@ -2315,16 +2300,6 @@ def _risk_reward_hover_text(point, lang, holdings_set=None, watchlist_set=None):
     lines.append(f"{html.escape(_t('col_intrinsic_value', lang))}: {_cur_prefix}{point['intrinsic_value']:.2f}")
     if point.get("composite") is not None:
         lines.append(f"{html.escape(_t('col_research_score', lang))}: {point['composite']:.1f}")
-    for key, label_key in _RISK_REWARD_DIM_LABEL_KEYS.items():
-        raw = (point.get("dims") or {}).get(key)
-        lines.append(f"{html.escape(_t(label_key, lang))}: {raw if raw is not None else '–'}")
-    if point.get("current_headwind"):
-        lines.append(f"{html.escape(_t('risk_reward_headwind_label', lang))}: "
-                      f"{html.escape(point['current_headwind'])}")
-    if holdings_set is not None and watchlist_set is not None:
-        _tag = _risk_reward_membership_text(point["ticker"], holdings_set, watchlist_set, lang)
-        if _tag:
-            lines.append(f"<i>{html.escape(_tag)}</i>")
     return "<br>".join(lines)
 
 
@@ -2382,6 +2357,16 @@ def _risk_reward_current_user_email():
         return None
 
 
+def _risk_reward_hex_to_rgba(hex_color, alpha):
+    """TASK 88 - "#rrggbb" -> "rgba(r,g,b,alpha)", so a trace's own
+    hoverlabel background/border can be a semi-transparent version of
+    that SAME trace's own marker colour (never one fixed, unrelated
+    colour for every group)."""
+    h = hex_color.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return f"rgba({r},{g},{b},{alpha})"
+
+
 def _risk_reward_figure(plotted, floor, slope, lang, holdings_set=None, watchlist_set=None,
                          highlight=False, labeled_tickers=None):
     """Plotly scatter - x = Business Risk (0-100, TASK 86 item 3:
@@ -2412,7 +2397,17 @@ def _risk_reward_figure(plotted, floor, slope, lang, holdings_set=None, watchlis
 
     A capped point keeps its group's own shape/colour, with a white
     marker outline as the "shown at the cap with a marker" cue its own
-    hover text spells out in words too."""
+    hover text spells out in words too.
+
+    TASK 88 (owner feedback on a screen recording, 2 Dec 2026): the
+    hover box was too big and covered other dots. Every trace (the
+    marker groups AND the hurdle line, even though the line's own
+    hoverinfo="skip" means it never actually shows one) now sets its
+    own `hoverlabel` - a semi-transparent background (~60% opacity of
+    that trace's own colour, via _risk_reward_hex_to_rgba()), a thin,
+    also semi-transparent border, 11px font, left-aligned - so the box
+    itself is both smaller (no more 7 risk-input lines/Headwind/tag,
+    see _risk_reward_hover_text()) and see-through."""
     fig = go.Figure()
     holdings_set = holdings_set or set()
     watchlist_set = watchlist_set or set()
@@ -2442,9 +2437,15 @@ def _risk_reward_figure(plotted, floor, slope, lang, holdings_set=None, watchlis
                 line=dict(width=2, color="white") if _any_capped else dict(width=0),
             ),
             text=_labels, textposition="top center", textfont=dict(size=9, color=_color),
-            hovertext=[_risk_reward_hover_text(p, lang, holdings_set, watchlist_set) for p in _pts],
+            hovertext=[_risk_reward_hover_text(p, lang) for p in _pts],
             hovertemplate="%{hovertext}<extra></extra>",
             name=_t(_label_key, lang),
+            hoverlabel=dict(
+                bgcolor=_risk_reward_hex_to_rgba(_color, 0.6),
+                bordercolor=_risk_reward_hex_to_rgba(_color, 0.6),
+                font=dict(size=11),
+                align="left",
+            ),
         ))
     _cap = top100_engine.RISK_REWARD_UPSIDE_CAP_PCT
     _hurdle_y0 = floor
@@ -2453,6 +2454,12 @@ def _risk_reward_figure(plotted, floor, slope, lang, holdings_set=None, watchlis
         x=[0, 100], y=[_hurdle_y0, _hurdle_y100], mode="lines",
         line=dict(dash="dash", color="#7f95b3", width=2),
         name=_t("risk_reward_hurdle_label", lang), hoverinfo="skip",
+        hoverlabel=dict(
+            bgcolor=_risk_reward_hex_to_rgba("#7f95b3", 0.6),
+            bordercolor=_risk_reward_hex_to_rgba("#7f95b3", 0.6),
+            font=dict(size=11),
+            align="left",
+        ),
     ))
     fig.update_layout(
         xaxis=dict(title=_t("risk_reward_x_axis", lang), range=[0, 100]),

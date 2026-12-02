@@ -242,20 +242,24 @@ check("[4l] the ranked table has NO tag column at all when show_tag is False "
 
 
 # ======================================================================
-# PART 5 (item 5): headwind hover line, shown only when present.
+# PART 5 (item 5) - SUPERSEDED by TASK 88 (2 Dec 2026, owner feedback:
+# hover box too big): the headwind hover line this part originally
+# tested for was itself REMOVED from the hover by TASK 88 (it stayed
+# available via the market/sector row data - never deleted - just no
+# longer repeated in the hover). This now checks the opposite of what
+# it originally did: a current_headwind on the point never appears in
+# the hover text at all, regardless of language, even though
+# _risk_reward_hover_text() itself still accepts (and ignores) that
+# field on the point dict.
 # ======================================================================
 _point_with_headwind = dict(_point_for_jitter, current_headwind="Rising input costs")
-_point_no_headwind = dict(_point_for_jitter, current_headwind=None)
 for _lang in ("en", "es"):
     _hover_with = tr._risk_reward_hover_text(_point_with_headwind, _lang)
-    _hover_without = tr._risk_reward_hover_text(_point_no_headwind, _lang)
-    check(f"[5a-{_lang}] a point WITH a current_headwind shows 'Rising input costs' in hover",
-          "Rising input costs" in _hover_with)
+    check(f"[5a-{_lang}] TASK 88: a current_headwind on the point never appears in the hover "
+          "text (removed to shrink the box)", "Rising input costs" not in _hover_with)
     _t_headwind = i18n.t("top100.risk_reward_headwind_label", _lang)
-    check(f"[5b-{_lang}] the headwind label itself appears in that hover",
-          _t_headwind in _hover_with)
-    check(f"[5c-{_lang}] a point with NO current_headwind never shows the headwind label at all",
-          i18n.t("top100.risk_reward_headwind_label", _lang) not in _hover_without)
+    check(f"[5b-{_lang}] TASK 88: the Headwind label itself never appears in the hover either",
+          _t_headwind not in _hover_with)
 
 
 # ======================================================================
