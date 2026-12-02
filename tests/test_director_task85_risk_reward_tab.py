@@ -229,22 +229,22 @@ for _lang in ("en", "es"):
     check(f"[4c-{_lang}] a non-capped point's hover carries no 'capped' note",
           i18n.t("top100.risk_reward_capped_suffix", _lang, pct="999") not in _hover_normal)
 
-_fig = tr._risk_reward_figure([_capped_point, _normal_point], slope=1.0, lang="en")
+_fig = tr._risk_reward_figure([_capped_point, _normal_point], 0.0, 1.0, "en")
 _trace_with_outline = next(t for t in _fig.data if t.name == "Above hurdle (OK)")
 check("[4d] a trace containing a capped point gets a white marker outline (the 'shown at the "
       "cap with a marker' visual cue)",
       _trace_with_outline.marker.line.width == 2 and _trace_with_outline.marker.line.color == "white")
 check("[4e] shape AND colour both carry the above/below split (never colour alone)",
-      {t.name for t in _fig.data if t.mode == "markers"} >= {"Above hurdle (OK)"}
+      {t.name for t in _fig.data if t.mode == "markers+text"} >= {"Above hurdle (OK)"}
       and _trace_with_outline.marker.symbol == "circle" and _trace_with_outline.marker.color == "#34d399")
 _below_fig = tr._risk_reward_figure(
     [{"ticker": "BELOWCO", "company_name": "Below Co", "risk": 80.0, "upside_pct": 10.0,
       "upside_pct_capped": 10.0, "capped": False, "price": 10.0, "intrinsic_value": 11.0,
       "currency": "USD", "composite": 40.0, "above_line": False,
       "dims": {k: 2 for k in te.RISK_REWARD_WEIGHTS}}],
-    slope=1.0, lang="en",
+    0.0, 1.0, "en",
 )
-_below_trace = next(t for t in _below_fig.data if t.mode == "markers")
+_below_trace = next(t for t in _below_fig.data if t.mode == "markers+text")
 check("[4f] a below-hurdle point gets the red triangle (shape AND colour, never just colour)",
       _below_trace.marker.symbol == "triangle-up" and _below_trace.marker.color == "#f87171")
 
@@ -296,11 +296,13 @@ import anthropic
 with mock.patch.object(anthropic, "Anthropic") as _mock_anthropic:
     _ = te.risk_reward_points(_enriched, slope=1.0)
     _ = te.business_risk(_mixed)
-    _fig2 = tr._risk_reward_figure(_result_1x["plotted"], 1.0, "en")
+    _fig2 = tr._risk_reward_figure(_result_1x["plotted"], 0.0, 1.0, "en")
     _html = tr._risk_reward_excluded_table_html(_result_1x["excluded"], "en")
     with mock.patch.object(tr, "st") as _fake_st:
         _fake_st.slider.return_value = 1.0
-        _fake_st.columns.return_value = (mock.Mock(), mock.Mock(), mock.Mock())
+        _fake_st.columns.side_effect = lambda n: tuple(mock.MagicMock() for _ in range(n))
+        _fake_st.multiselect.side_effect = lambda label, options=None, default=None, **kw: default
+        _fake_st.checkbox.side_effect = lambda label, value=False, **kw: value
         with mock.patch.object(tr.compounder_ui, "sdd_plotly_chart"):
             tr._render_risk_reward_tab(_enriched, "en")
     check("[6a] anthropic.Anthropic was never constructed while computing/rendering the "

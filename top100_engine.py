@@ -302,13 +302,19 @@ def risk_reward_upside_pct(row):
     return (iv / price - 1.0) * 100.0
 
 
-def risk_reward_points(enriched, slope=1.0):
-    """TASK 85 (Director-directed, 1 Dec 2026) - "Risk vs reward" tab's
-    own data. `enriched` is top100_render._enriched_pool()'s own list
-    (current_pool() only - the ASX extension is never included, per
-    the task's own instruction) or an equivalent test fixture; `slope`
-    is the hurdle line's own required-upside-per-point-of-risk (the
-    tab's own live st.slider, default 1.0).
+def risk_reward_points(enriched, slope=1.0, floor=0.0):
+    """TASK 85/86 (Director-directed, 1 Dec 2026) - "Risk vs reward"
+    tab's own data. `enriched` is top100_render._enriched_pool()'s own
+    list (current_pool() only - the ASX extension is never included,
+    per the task's own instruction) or an equivalent test fixture.
+
+    `slope`/`floor` (TASK 86 added `floor`, default 0.0 - every TASK
+    85 caller that never passes it keeps the exact old hurdle = slope
+    * risk formula unchanged): the hurdle line is hurdle = floor +
+    slope * risk - a flat MINIMUM required upside (the tab's own live
+    "Minimum upside" st.slider, 0-40%) PLUS a risk-proportional
+    component (the tab's own "slope" st.slider, unchanged from TASK
+    85) - both live sliders, defaults 20 and 1.0.
 
     Returns {"plotted": [...], "excluded": [...]}.
 
@@ -319,11 +325,17 @@ def risk_reward_points(enriched, slope=1.0):
     "capped" (True when upside_pct exceeds the cap - the chart's own
     "shown at the cap with a marker" case), "price", "intrinsic_
     value", "currency", "composite" (the row's own already-computed
-    Research Score), "above_line" (upside_pct >= slope * risk - ALWAYS computed
-    from the real, uncapped upside, so a company is never wrongly
+    Research Score), "hurdle" (floor + slope * risk - this exact
+    point's own required upside), "above_by" (upside_pct - hurdle,
+    the ranked table's own sort key - positive means above the line,
+    negative means short of it by that many points), "above_line"
+    (upside_pct >= hurdle, i.e. above_by >= 0 - ALWAYS computed from
+    the real, uncapped upside, so a company is never wrongly
     misclassified purely because its marker is drawn at the cap),
     "dims" ({key: raw 1-5 rating or None}, one entry per RISK_REWARD_
-    WEIGHTS key, for the chart's own hover text)}.
+    WEIGHTS key, for the chart's own hover text), "current_headwind"
+    (score_row's own one-line string, or None - TASK 86's own hover
+    addition, shown only when present)}.
 
     Each excluded row: {"ticker", "company_name", "reason_kind"} - one
     of "missing_data" (no usable price/intrinsic_value to compute
@@ -375,6 +387,8 @@ def risk_reward_points(enriched, slope=1.0):
         if upside_pct is None:
             excluded.append({"ticker": ticker, "company_name": company_name, "reason_kind": "missing_data"})
             continue
+        hurdle = floor + slope * risk
+        above_by = upside_pct - hurdle
         plotted.append({
             "ticker": ticker, "company_name": company_name,
             "risk": risk, "upside_pct": upside_pct,
@@ -382,8 +396,10 @@ def risk_reward_points(enriched, slope=1.0):
             "capped": upside_pct > RISK_REWARD_UPSIDE_CAP_PCT,
             "price": price, "intrinsic_value": iv, "currency": row.get("currency"),
             "composite": row.get("composite"),
-            "above_line": upside_pct >= slope * risk,
+            "hurdle": hurdle, "above_by": above_by,
+            "above_line": above_by >= 0,
             "dims": {key: _risk_reward_dim_raw(score_row, key) for key in RISK_REWARD_WEIGHTS},
+            "current_headwind": score_row.get("current_headwind"),
         })
     return {"plotted": plotted, "excluded": excluded}
 

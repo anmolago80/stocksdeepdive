@@ -11,6 +11,7 @@ that module) and top100_engine.py for the pure composite/changes math.
 
 import base64
 import datetime as _dt
+import hashlib
 import html
 import os
 
@@ -2270,14 +2271,34 @@ def _risk_reward_excluded_reason_text(reason_kind, lang):
     return _t(key, lang) if key else (reason_kind or "")
 
 
-def _risk_reward_hover_text(point, lang):
+def _risk_reward_membership_text(ticker, holdings_set, watchlist_set, lang):
+    """TASK 86 item 4 - "holding"/"watchlist" tag text for one ticker,
+    or "" when it's neither. Both can be true at once (a ticker can be
+    held AND watchlisted) - joined with a slash, same convention as
+    the task's own "holding"/"watchlist" wording."""
+    tags = []
+    if ticker in holdings_set:
+        tags.append(_t("risk_reward_tag_holding", lang))
+    if ticker in watchlist_set:
+        tags.append(_t("risk_reward_tag_watchlist", lang))
+    return " / ".join(tags)
+
+
+def _risk_reward_hover_text(point, lang, holdings_set=None, watchlist_set=None):
     """One point's own multi-line hover string - ticker, name, risk,
     upside % (with the real, uncapped number even when the marker
     itself is drawn at the cap), price, intrinsic value, Research
     Score, then each of the 7 risk inputs' own raw 1-5 rating (the
     task's own exact hover spec) - "–" for any the model never rated
     (business_risk()'s own leave-out convention already lets a point
-    plot with some of the 7 missing)."""
+    plot with some of the 7 missing).
+
+    TASK 86: adds "Headwind: <current_headwind>" ONLY when present
+    (item 5 - never an empty/placeholder line for a company with no
+    identified headwind), and a holding/watchlist tag line when this
+    ticker is in either of the caller's own membership sets (item 4) -
+    both None (every pre-TASK-86 call site, and every logged-out
+    viewer) adds neither line, byte-identical to the TASK 85 text."""
     lines = [f"<b>{html.escape(point['ticker'])}</b>"]
     if point.get("company_name"):
         lines.append(html.escape(point["company_name"]))
@@ -2296,45 +2317,139 @@ def _risk_reward_hover_text(point, lang):
     for key, label_key in _RISK_REWARD_DIM_LABEL_KEYS.items():
         raw = (point.get("dims") or {}).get(key)
         lines.append(f"{html.escape(_t(label_key, lang))}: {raw if raw is not None else '–'}")
+    if point.get("current_headwind"):
+        lines.append(f"{html.escape(_t('risk_reward_headwind_label', lang))}: "
+                      f"{html.escape(point['current_headwind'])}")
+    if holdings_set is not None and watchlist_set is not None:
+        _tag = _risk_reward_membership_text(point["ticker"], holdings_set, watchlist_set, lang)
+        if _tag:
+            lines.append(f"<i>{html.escape(_tag)}</i>")
     return "<br>".join(lines)
 
 
-def _risk_reward_figure(plotted, slope, lang):
-    """Plotly scatter - x = Business Risk (0-100), y = % upside to
-    intrinsic value (capped for display at top100_engine.RISK_REWARD_
-    UPSIDE_CAP_PCT - see risk_reward_points()'s own docstring), a
-    dashed diagonal hurdle line (required upside = slope x risk).
-    Shape AND colour both carry the above/below split (never colour
-    alone) per the task's own instruction: green circle on/above the
-    line, red triangle below. A capped point keeps its group's own
-    shape/colour, with a white marker outline as the "shown at the cap
-    with a marker" cue its own hover text spells out in words too."""
+def _risk_reward_market_group(ticker):
+    """TASK 86 item 6 - the SAME market grouping the Top 20 by market
+    tabs already use (_new_market_tab_plan() above): peer_context.
+    market_for()'s own country, with continental Europe collapsed into
+    one "Europe" bucket - USA/Australia keep their own names, matching
+    their own dedicated tabs. The market filter multiselect groups by
+    this, never a raw, ungrouped country list."""
+    market = peer_context.market_for(ticker)
+    return "Europe" if market in _EUROPE_COUNTRIES else market
+
+
+def _risk_reward_jitter(ticker):
+    """TASK 86 item 3 - deterministic +/-1.5 x-axis jitter, seeded by
+    the ticker's own text (hashlib.md5 - NEVER Python's built-in
+    hash(), which is salted per-process via PYTHONHASHSEED and would
+    move every dot on every rerun). Chart-position-only: hover and the
+    ranked table always show the real, un-jittered "risk" field -
+    this exists purely so two companies that land on the exact same
+    risk reading don't draw as one indistinguishable dot."""
+    digest = hashlib.md5(ticker.encode("utf-8")).hexdigest()
+    frac = (int(digest[:8], 16) % 10_000) / 10_000.0
+    return (frac * 2.0 - 1.0) * 1.5
+
+
+def _risk_reward_membership(email):
+    """TASK 86 item 4 - (holdings_set, watchlist_set) for a logged-in
+    user: every ticker in ANY of their portfolios (portfolio_store.
+    get_holdings_all()) or on their watchlist (watchlist_store.
+    get_watchlist()). Deferred imports, same reasoning as _is_owner_
+    for_refresh()'s own docstring (this module has no top-level
+    dependency on either store). (set(), set()) for no email - the
+    caller only reaches this at all for a signed-in viewer, but this
+    stays safe standalone too."""
+    if not email:
+        return set(), set()
+    import portfolio_store
+    import watchlist_store
+    holdings = {h["ticker"] for h in portfolio_store.get_holdings_all(email) if h.get("ticker")}
+    watchlist = set(watchlist_store.get_watchlist(email) or [])
+    return holdings, watchlist
+
+
+def _risk_reward_current_user_email():
+    """Deferred, fail-closed email lookup - same shape as _is_owner_
+    for_refresh() just above it in this module (an exception here -
+    import failure, no signed-in session - resolves to "logged out",
+    never the other way around)."""
+    try:
+        import paywall_engine
+        return paywall_engine.current_user_email()
+    except Exception:
+        return None
+
+
+def _risk_reward_figure(plotted, floor, slope, lang, holdings_set=None, watchlist_set=None,
+                         highlight=False, labeled_tickers=None):
+    """Plotly scatter - x = Business Risk (0-100, TASK 86 item 3:
+    jittered +/-1.5 per point, deterministic per ticker, so two
+    companies with the exact same risk reading don't draw as one dot -
+    hover/the ranked table always show the real, un-jittered number),
+    y = % upside to intrinsic value (capped for display at top100_
+    engine.RISK_REWARD_UPSIDE_CAP_PCT), a dashed diagonal hurdle line
+    (required upside = floor + slope x risk - TASK 86 added the flat
+    `floor`). Shape AND colour both carry the above/below split (never
+    colour alone): green circle on/above the line, red triangle below.
+
+    TASK 86 item 4: when `highlight` is True, any point whose ticker
+    is in `holdings_set`/`watchlist_set` gets its own third group - a
+    purple diamond - INSTEAD of the ordinary above/below shape, so a
+    holding stands out as itself first; with `highlight` False (every
+    pre-TASK-86 call, and the default for a logged-out viewer) every
+    point still follows the plain above/below rule, byte-identical to
+    TASK 85.
+
+    TASK 86 item 7: `labeled_tickers` (a set, or None/empty for no
+    labels - every pre-TASK-86 call) gets a small on-chart text label
+    next to its own dot (mode "markers+text") - the caller decides
+    which tickers qualify (top 20 by above-by + holdings/watchlist, or
+    every plotted ticker with "Show all tickers" on). The hover text
+    itself moves to Plotly's own separate `hovertext` channel so it
+    never collides with the visible on-chart label.
+
+    A capped point keeps its group's own shape/colour, with a white
+    marker outline as the "shown at the cap with a marker" cue its own
+    hover text spells out in words too."""
     fig = go.Figure()
-    _groups = (
-        ("above", True, "circle", "#34d399", "risk_reward_legend_above"),
-        ("below", False, "triangle-up", "#f87171", "risk_reward_legend_below"),
-    )
-    for _key, _is_above, _symbol, _color, _label_key in _groups:
-        _pts = [p for p in plotted if p["above_line"] == _is_above]
+    holdings_set = holdings_set or set()
+    watchlist_set = watchlist_set or set()
+    labeled_tickers = labeled_tickers or set()
+
+    def _is_member(p):
+        return highlight and (p["ticker"] in holdings_set or p["ticker"] in watchlist_set)
+
+    _groups = []
+    if highlight:
+        _groups.append((lambda p: _is_member(p), "diamond", "#a78bfa", "risk_reward_legend_member"))
+    _groups.append((lambda p: p["above_line"] and not _is_member(p), "circle", "#34d399", "risk_reward_legend_above"))
+    _groups.append((lambda p: not p["above_line"] and not _is_member(p), "triangle-up", "#f87171", "risk_reward_legend_below"))
+
+    for _pred, _symbol, _color, _label_key in _groups:
+        _pts = [p for p in plotted if _pred(p)]
         if not _pts:
             continue
         _any_capped = any(p["capped"] for p in _pts)
+        _xs = [max(0.0, min(100.0, p["risk"] + _risk_reward_jitter(p["ticker"]))) for p in _pts]
+        _labels = [p["ticker"] if p["ticker"] in labeled_tickers else "" for p in _pts]
         fig.add_trace(go.Scatter(
-            x=[p["risk"] for p in _pts],
-            y=[p["upside_pct_capped"] for p in _pts],
-            mode="markers",
+            x=_xs, y=[p["upside_pct_capped"] for p in _pts],
+            mode="markers+text",
             marker=dict(
                 symbol=_symbol, color=_color, size=11,
                 line=dict(width=2, color="white") if _any_capped else dict(width=0),
             ),
-            text=[_risk_reward_hover_text(p, lang) for p in _pts],
-            hovertemplate="%{text}<extra></extra>",
+            text=_labels, textposition="top center", textfont=dict(size=9, color=_color),
+            hovertext=[_risk_reward_hover_text(p, lang, holdings_set, watchlist_set) for p in _pts],
+            hovertemplate="%{hovertext}<extra></extra>",
             name=_t(_label_key, lang),
         ))
     _cap = top100_engine.RISK_REWARD_UPSIDE_CAP_PCT
-    _hurdle_y_at_100 = min(slope * 100.0, _cap * 1.1)
+    _hurdle_y0 = floor
+    _hurdle_y100 = min(floor + slope * 100.0, _cap * 1.1)
     fig.add_trace(go.Scatter(
-        x=[0, 100], y=[0, _hurdle_y_at_100], mode="lines",
+        x=[0, 100], y=[_hurdle_y0, _hurdle_y100], mode="lines",
         line=dict(dash="dash", color="#7f95b3", width=2),
         name=_t("risk_reward_hurdle_label", lang), hoverinfo="skip",
     ))
@@ -2372,25 +2487,136 @@ def _risk_reward_excluded_table_html(excluded_rows, lang):
     )
 
 
+def _risk_reward_passes_filters(ticker, by_ticker, selected_markets, selected_sectors):
+    """TASK 86 item 6 - True when `ticker` belongs to a selected market
+    group AND a selected sector. A ticker with no sector on file (rare
+    - nightly_scan.py fills this for almost every row) always passes
+    the sector half, rather than vanishing from every filter combo by
+    construction before the user ever touches the sector multiselect."""
+    if _risk_reward_market_group(ticker) not in selected_markets:
+        return False
+    sector = (by_ticker.get(ticker) or {}).get("sector")
+    return sector is None or sector in selected_sectors
+
+
+def _risk_reward_table_html(points, lang, holdings_set=None, watchlist_set=None, start_rank=1):
+    """TASK 86 item 2 - the ranked table under the chart (already
+    sorted by the caller, upside-above-hurdle descending). Columns:
+    #, ticker, name, risk, upside %, hurdle %, above-by (pts) - plus a
+    holding/watchlist tag column, only when the caller is logged in
+    (holdings_set/watchlist_set given and non-empty for at least one
+    ticker on the page - never a column that's always empty for a
+    logged-out viewer)."""
+    holdings_set = holdings_set or set()
+    watchlist_set = watchlist_set or set()
+    show_membership = bool(holdings_set or watchlist_set)
+    _rows_html = []
+    for i, p in enumerate(points, start=start_rank):
+        _tag_cell = ""
+        if show_membership:
+            _tag = _risk_reward_membership_text(p["ticker"], holdings_set, watchlist_set, lang)
+            _tag_cell = f"<td style='padding:4px 10px;color:#a78bfa;'>{html.escape(_tag)}</td>"
+        _above_color = "#34d399" if p["above_by"] >= 0 else "#f87171"
+        _rows_html.append(
+            "<tr>"
+            f"<td style='padding:4px 10px;color:#7f95b3;'>{i}</td>"
+            f"<td style='padding:4px 10px;font-weight:700;'>{html.escape(p['ticker'])}</td>"
+            f"<td style='padding:4px 10px;color:#8aa0b8;'>{html.escape(p.get('company_name') or '')}</td>"
+            f"<td style='padding:4px 10px;text-align:right;'>{p['risk']:.1f}</td>"
+            f"<td style='padding:4px 10px;text-align:right;'>{p['upside_pct']:.1f}%</td>"
+            f"<td style='padding:4px 10px;text-align:right;'>{p['hurdle']:.1f}%</td>"
+            f"<td style='padding:4px 10px;text-align:right;color:{_above_color};'>{p['above_by']:+.1f}</td>"
+            f"{_tag_cell}"
+            "</tr>"
+        )
+    _tag_header = (
+        f"<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>"
+        f"{html.escape(_t('risk_reward_col_membership', lang))}</th>"
+        if show_membership else ""
+    )
+    return (
+        "<table style='width:100%;border-collapse:collapse;font-size:12.5px;color:#e6edf5;'>"
+        "<thead><tr>"
+        "<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>#</th>"
+        f"<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('col_ticker', lang))}</th>"
+        f"<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('col_company', lang))}</th>"
+        f"<th style='text-align:right;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('risk_reward_x_axis_short', lang))}</th>"
+        f"<th style='text-align:right;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('risk_reward_col_upside', lang))}</th>"
+        f"<th style='text-align:right;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('risk_reward_col_hurdle', lang))}</th>"
+        f"<th style='text-align:right;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('risk_reward_col_above_by', lang))}</th>"
+        f"{_tag_header}"
+        "</tr></thead>"
+        f"<tbody>{''.join(_rows_html)}</tbody>"
+        "</table>"
+    )
+
+
 def _render_risk_reward_tab(enriched, lang):
-    """TASK 85 (Director-directed, 1 Dec 2026) - "Risk vs reward":
+    """TASK 85/86 (Director-directed, 1 Dec 2026) - "Risk vs reward":
     one scatter chart, x = Business Risk (0-100), y = % upside to
-    intrinsic value, a diagonal hurdle line - dots on/above the line
-    are OK, below is not enough upside for the risk. `enriched` is
-    render_top100_page()'s own current_pool()-only enrichment (the
-    ASX extension is never included, matching top100_engine.
-    risk_reward_points()'s own contract). Owner-only until top100_
-    engine.top200_risk_reward_live() is on (render_top100_page()'s own
-    _show_risk_reward_tab gate, same shape as every other preview tab
-    on this page - see that function's own comment). No new Claude API
-    call, no scoring/selection/rubric change - risk_reward_points()
-    reads only fields already stored on `enriched`'s own rows."""
+    intrinsic value, a diagonal hurdle line (floor + slope x risk,
+    TASK 86 added the flat `floor`) - dots on/above the line are OK,
+    below is not enough upside for the risk. `enriched` is render_
+    top100_page()'s own current_pool()-only enrichment (the ASX
+    extension is never included, matching top100_engine.risk_reward_
+    points()'s own contract). Owner-only until top100_engine.
+    top200_risk_reward_live() is on (render_top100_page()'s own _show_
+    risk_reward_tab gate, same shape as every other preview tab on
+    this page). No new Claude API call, no scoring/selection/rubric
+    change - risk_reward_points() reads only fields already stored on
+    `enriched`'s own rows; TASK 86's market/sector filters, jitter,
+    holdings/watchlist highlight and ticker labels are all display-
+    only on top of that same data."""
     slope = st.slider(
         _t("risk_reward_slope_label", lang), min_value=0.5, max_value=2.0,
         value=1.0, step=0.1, key="rr_slope",
     )
-    result = top100_engine.risk_reward_points(enriched, slope=slope)
-    plotted, excluded_rows = result["plotted"], result["excluded"]
+    floor = st.slider(
+        _t("risk_reward_floor_label", lang), min_value=0, max_value=40,
+        value=20, step=5, key="rr_floor",
+    )
+
+    by_ticker = {r["ticker"]: r for r in enriched}
+    _markets_present = sorted({_risk_reward_market_group(r["ticker"]) for r in enriched})
+    _sectors_present = sorted({r.get("sector") for r in enriched if r.get("sector")})
+    c_filt1, c_filt2 = st.columns(2)
+    with c_filt1:
+        selected_markets = set(st.multiselect(
+            _t("risk_reward_market_filter_label", lang), options=_markets_present,
+            default=_markets_present, format_func=lambda m: _market_display_name(m, lang),
+            key="rr_market_filter",
+        ))
+    with c_filt2:
+        selected_sectors = set(st.multiselect(
+            _t("risk_reward_sector_filter_label", lang), options=_sectors_present,
+            default=_sectors_present, key="rr_sector_filter",
+        ))
+
+    result = top100_engine.risk_reward_points(enriched, slope=slope, floor=float(floor))
+    plotted = [
+        p for p in result["plotted"]
+        if _risk_reward_passes_filters(p["ticker"], by_ticker, selected_markets, selected_sectors)
+    ]
+    excluded_rows = [
+        r for r in result["excluded"]
+        if _risk_reward_passes_filters(r["ticker"], by_ticker, selected_markets, selected_sectors)
+    ]
+
+    # TASK 86 item 4 - holdings/watchlist, logged-in viewers only; a
+    # logged-out visitor gets no checkbox and no behaviour change at
+    # all (holdings_set/watchlist_set stay empty, highlight stays
+    # False, every group/label computation below is a no-op for them).
+    email = _risk_reward_current_user_email()
+    holdings_set, watchlist_set = set(), set()
+    highlight = False
+    if email:
+        holdings_set, watchlist_set = _risk_reward_membership(email)
+        highlight = st.checkbox(
+            _t("risk_reward_highlight_label", lang), value=True, key="rr_highlight")
+
+    show_all_labels = st.checkbox(
+        _t("risk_reward_show_all_tickers_label", lang), value=False, key="rr_show_all_labels")
+
     above_count = sum(1 for p in plotted if p["above_line"])
     below_count = len(plotted) - above_count
 
@@ -2399,14 +2625,52 @@ def _render_risk_reward_tab(enriched, lang):
     c2.metric(_t("risk_reward_tile_below", lang), below_count)
     c3.metric(_t("risk_reward_tile_not_plotted", lang), len(excluded_rows))
 
+    _ranked = sorted(plotted, key=lambda p: p["above_by"], reverse=True)
+
+    # TASK 86 item 7 - default label set: top 20 by above-by, PLUS any
+    # holding/watchlist ticker regardless of rank (always labelled,
+    # independent of the "Highlight" checkbox above - a holding stays
+    # named even if its purple-diamond marker is switched off).
+    # "Show all tickers" overrides this to every plotted ticker.
+    if show_all_labels:
+        labeled_tickers = {p["ticker"] for p in plotted}
+    else:
+        labeled_tickers = {p["ticker"] for p in _ranked[:20]} | {
+            p["ticker"] for p in plotted
+            if p["ticker"] in holdings_set or p["ticker"] in watchlist_set
+        }
+
     if not plotted:
         st.caption(_t("risk_reward_empty", lang))
     else:
-        fig = _risk_reward_figure(plotted, slope, lang)
+        fig = _risk_reward_figure(
+            plotted, float(floor), slope, lang, holdings_set=holdings_set,
+            watchlist_set=watchlist_set, highlight=highlight, labeled_tickers=labeled_tickers,
+        )
         compounder_ui.sdd_plotly_chart(
             fig, config={"displayModeBar": False},
             text_description=_t("risk_reward_description", lang),
         )
+
+        st.markdown(f"**{_t('risk_reward_table_heading', lang)}**")
+        _table_membership_holdings = holdings_set if email else None
+        _table_membership_watchlist = watchlist_set if email else None
+        st.markdown(
+            _risk_reward_table_html(
+                _ranked[:20], lang, holdings_set=_table_membership_holdings,
+                watchlist_set=_table_membership_watchlist,
+            ),
+            unsafe_allow_html=True,
+        )
+        if len(_ranked) > 20:
+            with st.expander(_t("risk_reward_table_more", lang, n=len(_ranked) - 20), expanded=False):
+                st.markdown(
+                    _risk_reward_table_html(
+                        _ranked[20:], lang, holdings_set=_table_membership_holdings,
+                        watchlist_set=_table_membership_watchlist, start_rank=21,
+                    ),
+                    unsafe_allow_html=True,
+                )
 
     if excluded_rows:
         with st.expander(_t("risk_reward_excluded_heading", lang, n=len(excluded_rows)), expanded=False):
