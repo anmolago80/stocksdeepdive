@@ -1752,6 +1752,54 @@ def normalize_pence_quote(ticker, info, history_df=None, dividends=None, log=pri
     return info, history_df, dividends, meta
 
 
+# TASK 92b (Director-directed, 4 Dec 2026) - EPS row labels local to this
+# diagnostic only, mirroring auto_compounder_engine._ROW_ALIASES["basic_eps"]/
+# ["net_income"] exactly (never imported - auto_compounder_engine imports
+# THIS module, so the reverse import would be circular; same "mirror, don't
+# cross-import" convention every row-alias list in this codebase follows).
+_EPS_DIAG_EPS_LABELS = ("Basic EPS", "Diluted EPS")
+_EPS_DIAG_NET_INCOME_LABELS = (
+    "Net Income", "Net Income Common Stockholders", "Net Income Continuous Operations", "netIncome",
+)
+
+
+def _log_eps_diag(ticker, income, source, statement_years):
+    """ONE log line per ticker per process, called once get_bundle()'s own
+    bundle is finished being built (after the source - yfinance or EODHD -
+    is chosen) - see this module's TASK 92 report: Earnings Trends shows
+    only the TTM EPS bar for every company, and this sandbox cannot reach
+    Yahoo to confirm why live. This line answers it from a real production
+    page load: the live yfinance version, the actual annual column dates,
+    and whether the Basic/Diluted EPS row is present and non-empty.
+
+    NEVER changes behaviour - no change to _eps_series(), _ROW_ALIASES,
+    caching, or source selection; this function only reads `income` (the
+    SAME DataFrame already chosen for the bundle) and prints one line.
+    Wrapped in try/except by its own caller, so any failure here (an
+    unexpected income shape, a missing yfinance attribute) can never break
+    the page - the diagnostic itself must never become a new liability on
+    the read path it is trying to explain."""
+    idx = [] if income is None or income.empty else list(income.index)
+    cols = []
+    if income is not None and not income.empty:
+        for c in income.columns:
+            try:
+                cols.append(c.date().isoformat())
+            except Exception:
+                cols.append(str(c))
+    has_basic_eps = "Basic EPS" in idx
+    has_diluted_eps = "Diluted EPS" in idx
+    eps_row = next((lbl for lbl in _EPS_DIAG_EPS_LABELS if lbl in idx), None)
+    eps_nonnull = int(income.loc[eps_row].notna().sum()) if eps_row is not None else 0
+    has_net_income = any(lbl in idx for lbl in _EPS_DIAG_NET_INCOME_LABELS)
+    print(
+        f"[eps_diag] {ticker} source={source} statement_years={statement_years} "
+        f"yfinance={getattr(yf, '__version__', 'unknown')} annual_cols={cols} "
+        f"has_basic_eps={has_basic_eps} has_diluted_eps={has_diluted_eps} "
+        f"eps_nonnull={eps_nonnull} has_net_income={has_net_income} n_income_rows={len(idx)}"
+    )
+
+
 def get_bundle(ticker, force_refresh=False):
     """The statement/price/dividend bundle for one ticker - see the module
     docstring for the exact shape. Cached 24h on the persisted volume;
@@ -2182,5 +2230,9 @@ def get_bundle(ticker, force_refresh=False):
             "fx_unavailable_reason": fx_unavailable_reason,
         },
     }
+    try:
+        _log_eps_diag(ticker, income, source, statement_years)
+    except Exception:
+        pass
     _write_cache(ticker, bundle)
     return bundle
