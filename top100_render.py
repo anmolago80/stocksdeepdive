@@ -28,6 +28,8 @@ import i18n
 import peer_context
 import quote_snapshot_store
 import resolver_engine
+import rising_stars_engine
+import rising_stars_store
 import scan_store
 import snapshot_store
 import support_levels_store
@@ -3316,6 +3318,207 @@ def _changes_strip(enriched, lang):
     )
 
 
+_RISING_STARS_GATE_LABEL_KEYS = {
+    "revenue_growth": "rising_stars_gate_revenue_growth",
+    "gross_margin": "rising_stars_gate_gross_margin",
+    "owner_earnings_before_growth": "rising_stars_gate_owner_earnings",
+    "operating_margin_improvement": "rising_stars_gate_op_margin",
+    "cash_runway": "rising_stars_gate_cash_runway",
+    "dilution": "rising_stars_gate_dilution",
+    "no_data": "rising_stars_gate_no_data",
+}
+
+
+def _rising_stars_all_data():
+    """Merges rising_stars_store's own snapshot (every ticker ever
+    captured, free, nightly) with its income cache (only pre-filter
+    survivors the conditional job actually fetched) into one {ticker:
+    merged dict} - the exact shape rising_stars_engine.evaluate_
+    gates()/ranked_rising_stars() both expect. Pure read of already-
+    stored data - no live computation, no Yahoo call, no Claude call."""
+    snapshots = rising_stars_store.all_snapshots()
+    income_cache = rising_stars_store.all_income_cache()
+    out = {}
+    for ticker, snap in snapshots.items():
+        merged = dict(snap)
+        cache = income_cache.get(ticker)
+        if cache:
+            for k, v in cache.items():
+                if k != "ticker":
+                    merged[k] = v
+        out[ticker] = merged
+    return out
+
+
+def _rising_stars_runway_text(runway_gate_value, lang):
+    """"FCF+" when the gate's own value shows FCF>=0 (runway_years is
+    None in that case - never a fabricated year count for a company
+    that isn't burning cash at all), "<n>y" otherwise, blank when the
+    gate had no data at all."""
+    if not runway_gate_value:
+        return ""
+    if runway_gate_value.get("runway_years") is None:
+        return _t("rising_stars_runway_fcf_plus", lang)
+    return f"{runway_gate_value['runway_years']:.1f}y"
+
+
+def _rising_stars_op_margin_text(om_gate_value):
+    """"8.0% vs 5.0%" - one column, two numbers, per the task's own
+    "Op margin now vs 2y ago" column spec. Blank when the gate had no
+    data (never half a comparison)."""
+    if not om_gate_value:
+        return ""
+    return f"{om_gate_value['operating_margin_now'] * 100:.1f}% vs {om_gate_value['operating_margin_past'] * 100:.1f}%"
+
+
+def _rising_stars_dataframe(ranked, all_data, enriched, lang):
+    """One row per `ranked` entry (rising_stars_engine.ranked_rising_
+    stars()'s own top-20 list, already sorted by score descending) -
+    Rank/Ticker/Name/Rising Stars Score/Revenue growth/Gross margin/
+    Owner earnings before growth/Op margin now vs 2y ago/Runway/
+    Dilution %/yr/Research Score/Price, per the task's own item 3
+    column list. Research Score/Price come from `enriched`
+    (render_top100_page()'s own current_pool()-plus-composite
+    enrichment - current_pool()'s OWN raw rows never carry
+    "composite", only _enriched_pool() computes it, same source
+    TASK 85/87's own risk-reward table already reads) - blank, never
+    0, for a ticker outside tonight's Top 200 pool."""
+    pool_by_ticker = {r["ticker"]: r for r in enriched}
+    rows = []
+    for i, r in enumerate(ranked, start=1):
+        ticker = r["ticker"]
+        data = all_data.get(ticker, {})
+        gates = rising_stars_engine.evaluate_gates(data)["gates"]
+        owner_earnings_value = gates["owner_earnings_before_growth"]["value"]
+        owner_earnings = owner_earnings_value["owner_earnings"][0] if owner_earnings_value else None
+        pool_row = pool_by_ticker.get(ticker) or {}
+        rows.append({
+            "rank": i,
+            "ticker": ticker,
+            "company_name": data.get("company_name") or "",
+            "score": r["score"],
+            "revenue_growth": (data.get("revenue_growth") * 100) if data.get("revenue_growth") is not None else None,
+            "gross_margin": (data.get("gross_margins") * 100) if data.get("gross_margins") is not None else None,
+            "owner_earnings": owner_earnings,
+            "op_margin_text": _rising_stars_op_margin_text(gates["operating_margin_improvement"]["value"]),
+            "runway_text": _rising_stars_runway_text(gates["cash_runway"]["value"], lang),
+            "dilution_pct": (gates["dilution"]["value"]["dilution_cagr"] * 100) if gates["dilution"]["value"] else None,
+            "research_score": pool_row.get("composite"),
+            "price": pool_row.get("price"),
+        })
+    return pd.DataFrame(rows, columns=[
+        "rank", "ticker", "company_name", "score", "revenue_growth", "gross_margin",
+        "owner_earnings", "op_margin_text", "runway_text", "dilution_pct", "research_score", "price",
+    ])
+
+
+def _rising_stars_column_config(lang):
+    return {
+        "rank": st.column_config.NumberColumn(_t("risk_reward_col_rank", lang), format="%d"),
+        "ticker": st.column_config.TextColumn(_t("col_ticker", lang)),
+        "company_name": st.column_config.TextColumn(_t("col_company", lang)),
+        "score": st.column_config.NumberColumn(_t("rising_stars_score_col", lang), format="%.1f"),
+        "revenue_growth": st.column_config.NumberColumn(_t("rising_stars_col_revenue_growth", lang), format="%.0f%%"),
+        "gross_margin": st.column_config.NumberColumn(_t("rising_stars_col_gross_margin", lang), format="%.0f%%"),
+        "owner_earnings": st.column_config.NumberColumn(_t("rising_stars_col_owner_earnings", lang), format="%.1f"),
+        "op_margin_text": st.column_config.TextColumn(_t("rising_stars_col_op_margin", lang)),
+        "runway_text": st.column_config.TextColumn(_t("rising_stars_col_runway", lang)),
+        "dilution_pct": st.column_config.NumberColumn(_t("rising_stars_col_dilution", lang), format="%+.1f%%"),
+        "research_score": st.column_config.NumberColumn(_t("col_research_score", lang), format="%.1f"),
+        "price": st.column_config.NumberColumn(_t("col_price", lang), format="%.2f"),
+    }
+
+
+def _rising_stars_funnel_html(funnel, near_misses, lang):
+    gate_order = [name for name, _ in rising_stars_engine.GATE_FUNCTIONS] + ["no_data"]
+    rows_html = "".join(
+        "<tr>"
+        f"<td style='padding:4px 10px;'>{html.escape(_t(_RISING_STARS_GATE_LABEL_KEYS[name], lang))}</td>"
+        f"<td style='padding:4px 10px;text-align:right;font-weight:700;'>{funnel.get(name, 0)}</td>"
+        "</tr>"
+        for name in gate_order
+    )
+    near_miss_html = "".join(
+        f"<li>{html.escape(nm['ticker'])} — {html.escape(_t(_RISING_STARS_GATE_LABEL_KEYS[nm['failed_gate']], lang))}</li>"
+        for nm in near_misses
+    )
+    return (
+        "<table style='width:100%;border-collapse:collapse;font-size:12.5px;color:#e6edf5;margin-bottom:12px;'>"
+        "<thead><tr>"
+        f"<th style='text-align:left;padding:4px 10px;color:#7f95b3;'>{html.escape(_t('rising_stars_funnel_heading', lang))}</th>"
+        f"<th style='text-align:right;padding:4px 10px;color:#7f95b3;'>#</th>"
+        "</tr></thead>"
+        f"<tbody>{rows_html}</tbody>"
+        "</table>"
+        f"<div style='font-weight:700;margin-bottom:4px;'>{html.escape(_t('rising_stars_near_misses_heading', lang))}</div>"
+        + (f"<ul>{near_miss_html}</ul>" if near_misses else
+           f"<div style='color:#5b7290;'>{html.escape(_t('rising_stars_no_near_misses', lang))}</div>")
+    )
+
+
+def _render_rising_stars_tab(enriched, lang):
+    """TASK 90 addition 2b (Director-directed, owner-approved 3 Dec
+    2026, safety addition): the WHOLE tab body (_render_rising_stars_
+    tab_inner() below) runs inside this try/except - any exception
+    anywhere in it (a bad stored row, a gate/scoring bug, anything)
+    is caught and logged here, and this tab alone falls back to the
+    "temporarily unavailable" caption. Every OTHER Top 200 tab is
+    rendered by its own separate call in render_top100_page()'s own
+    tab loop, so a failure here can never affect them - this wrapper
+    is an extra guarantee of that, not the only reason it's true."""
+    try:
+        _render_rising_stars_tab_inner(enriched, lang)
+    except Exception as e:
+        print(f"[rising_stars] tab render failed (non-fatal): {e}")
+        st.caption(_t("rising_stars_unavailable", lang))
+
+
+def _render_rising_stars_tab_inner(enriched, lang):
+    """TASK 90 (Director-directed, owner-approved 3 Dec 2026) - "Top
+    20 Rising Stars": fast-growing companies with real unit economics
+    whose current FCF/profit is depressed by growth spending. Reads
+    ONLY data nightly_scan.py's own rising_stars_snapshot/rising_
+    stars_income_cache already hold (rising_stars_engine.ranked_
+    rising_stars()'s own pure-function ranking over them) - no live
+    computation, no network call, no Claude API call, zero effect on
+    Value Score/Research Score/Top 200 or Quality on sale selection.
+    `enriched` (render_top100_page()'s own current_pool()-plus-
+    composite enrichment, same contract as _render_risk_reward_tab())
+    is used ONLY to look up Research Score/Price for the ranked
+    table's own display columns - never fed into a gate or the score.
+    Owner-only until rising_stars_engine.top200_rising_stars_live()
+    is on (render_top100_page()'s own _show_rising_stars_tab gate,
+    same shape as every other preview tab on this page). Before the
+    very first nightly run has ever populated a snapshot, shows the
+    task's own plain "Building" caption instead of an empty table.
+
+    Called only through _render_rising_stars_tab()'s own try/except
+    wrapper just above - never directly from render_top100_page()."""
+    all_data = _rising_stars_all_data()
+    st.caption(_t("rising_stars_caption", lang))
+    if not all_data:
+        st.caption(_t("rising_stars_building", lang))
+        return
+
+    result = rising_stars_engine.ranked_rising_stars(all_data)
+    ranked = result["ranked"]
+    if not ranked:
+        st.caption(_t("rising_stars_building", lang))
+    else:
+        df = _rising_stars_dataframe(ranked, all_data, enriched, lang)
+        st.dataframe(
+            df, column_config=_rising_stars_column_config(lang),
+            hide_index=True, height=38 * min(len(df) + 1, 21),
+        )
+
+    if _is_owner_for_refresh():
+        with st.expander(_t("rising_stars_funnel_expander", lang), expanded=False):
+            st.markdown(
+                _rising_stars_funnel_html(result["funnel"], result["near_misses"], lang),
+                unsafe_allow_html=True,
+            )
+
+
 def _is_owner_for_refresh():
     """Deferred, FAIL-CLOSED owner check for the Refresh all control -
     same shape as compounder_ui.py's own Trading Cost diagnostics gate
@@ -3912,6 +4115,11 @@ def render_top100_page(lang="en"):
     # control on this page already uses.
     _show_risk_reward_tab = top100_engine.top200_risk_reward_live() or _is_owner_for_refresh()
 
+    # TASK 90 (Director-directed, owner-approved 3 Dec 2026) - "Top 20
+    # Rising Stars" tab: same TOP200_*_LIVE/owner-override gate shape
+    # as _show_risk_reward_tab just above.
+    _show_rising_stars_tab = rising_stars_engine.top200_rising_stars_live() or _is_owner_for_refresh()
+
     # TASK 50 (Director-directed, 12 Nov 2026) - owner-only Top 200
     # Excel export: the per-render context every tab's export button
     # needs, computed ONCE and ONLY for the owner (an ordinary visitor
@@ -4067,6 +4275,14 @@ def render_top100_page(lang="en"):
             _t("tab_risk_reward", lang),
             lambda: None,
             lambda: _render_risk_reward_tab(enriched, lang),
+        ))
+
+    if _show_rising_stars_tab:
+        # TASK 90 - no Excel export for this tab either.
+        _tab_specs.append((
+            _t("tab_rising_stars", lang),
+            lambda: None,
+            lambda: _render_rising_stars_tab(enriched, lang),
         ))
 
     tabs = st.tabs([label for label, _export_fn, _render_fn in _tab_specs])

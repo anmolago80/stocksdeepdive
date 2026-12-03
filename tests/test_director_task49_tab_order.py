@@ -235,13 +235,18 @@ print("[task49_c5_near_cutoff_only] gated-off tabs' relative order preserved OK"
 # env var unset, the owner still sees it too, appended last (after
 # "Near the cut-off", where top100_render.render_top100_page() itself
 # registers it).
+#
+# TASK 90 (Director-directed, owner-approved 3 Dec 2026): "Top 20
+# Rising Stars" is the SAME owner-override gate shape again (rising_
+# stars_engine.top200_rising_stars_live() OR _is_owner_for_refresh()),
+# registered right after "Risk vs reward" - appended last of all.
 # ======================================================================
 _at_owner_off = _run_page(email=OWNER_EMAIL)
 _labels_owner_off = [tab.proto.label for tab in _at_owner_off.tabs]
 check("OWNER, every gate unset: owner still sees every optional tab, same full order",
       _labels_owner_off == ["Top 20 · Mixed", "Quality on sale", "Top 20 · Australia",
                              "Top 20 · USA", "Top 20 · Foreign US-listed", "Top 20 · Canada",
-                             "Full 200", "Near the cut-off", "Risk vs reward"])
+                             "Full 200", "Near the cut-off", "Risk vs reward", "Top 20 Rising Stars"])
 print("[task49_c6_owner_override] owner sees every optional tab with every gate unset OK")
 
 # ======================================================================

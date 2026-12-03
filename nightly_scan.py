@@ -53,6 +53,8 @@ import moat_engine
 import peer_context
 import quality_v2_engine
 import reverse_dcf_engine
+import rising_stars_engine
+import rising_stars_store
 import symbol_mapping
 import scan_checkpoint_store
 import scan_store
@@ -1413,6 +1415,23 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
     except Exception:
         pass
 
+    # TASK 90 (Director-directed, owner-approved 3 Dec 2026, safety
+    # addition): computed OUTSIDE the return dict literal, in its own
+    # try/except, so ANY exception inside rising_stars_raw_capture()
+    # (a bad/unexpected `info`/`cashflow_df` shape, a future bug in
+    # that function) is caught and logged here and NEVER reaches the
+    # return statement below - every other field on this row, this
+    # function's return value shape, and its timing are all completely
+    # unaffected either way. None (same as "nothing captured") on
+    # failure, exactly like a ticker whose info/cashflow_df genuinely
+    # carried none of these fields.
+    try:
+        _rising_stars_raw = rising_stars_engine.rising_stars_raw_capture(
+            info, cashflow_df, most_recent_quarter)
+    except Exception as e:
+        log(f"[rising_stars] snapshot capture failed: {ticker}: {e}")
+        _rising_stars_raw = None
+
     return {
         "Ticker": ticker,
         "Type": stock_type,
@@ -1447,6 +1466,19 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
         # one (see that call site's own comment) - never persisted to
         # scan_store/the saved JSON, and never itself sets Is Fund.
         "_business_summary": info.get("longBusinessSummary") or None,
+        # TASK 90 (Director-directed, owner-approved 3 Dec 2026) -
+        # "Top 20 Rising Stars" tab: same free-ride as "_fallback_
+        # sector"/"_business_summary" above - `info`/`cashflow_df` are
+        # already fetched for every other field on this row, so
+        # capturing these 9 info fields + 5 cashflow annual arrays
+        # here is zero extra network call, never a new fetch. A
+        # scratch key the caller (run_universe_scan()) pops and saves
+        # to rising_stars_store.rising_stars_snapshot - never
+        # persisted to scan_store/the saved JSON, same convention as
+        # the two scratch keys above. See rising_stars_engine.
+        # rising_stars_raw_capture()'s own docstring for exactly what
+        # it reads and why a missing field is always None, never 0.
+        "_rising_stars_raw": _rising_stars_raw,
         # Fix 6, AI fixes round 2 (2026-08-31): same source/fallback as
         # deep_dive_engine.analyze()'s own "name" field - `info` is
         # already fetched above for quality/intrinsic resolution, so
@@ -1921,6 +1953,13 @@ def run_universe_scan(universe, max_tickers=None, log=print, run_night=None, can
     # branch in analyze_ticker_lite()) - logging and counting only, see
     # that function's own docstring on `no_yahoo_price_out`.
     no_yahoo_price_count = 0
+    # TASK 90 (Director-directed, owner-approved 3 Dec 2026): one
+    # {"ticker", ...} dict per ticker whose row carried a "_rising_
+    # stars_raw" scratch key (popped below, same convention as
+    # "_fallback_sector"/"_business_summary") - saved to rising_
+    # stars_store.rising_stars_snapshot once, after this universe's
+    # whole loop (see the save call right after `rows.sort()` below).
+    _rising_stars_rows = []
     for i, t in enumerate(tickers[_resume_index:], start=_resume_index):
         # Audit fixes Commit 3 (30 Sep 2026, owner-directed): cooperative
         # cancel - checked once per ticker, so a caller whose hard
@@ -1994,6 +2033,14 @@ def run_universe_scan(universe, max_tickers=None, log=print, run_night=None, can
                     # treatment as _fallback_sector just above - used
                     # ONLY by the review-logging check below.
                     _business_summary = row.pop("_business_summary", None)
+                    # TASK 90 (Director-directed, owner-approved 3 Dec
+                    # 2026): popped here too, same "never reaches
+                    # scan_store/the saved JSON" treatment - collected
+                    # for the one save_snapshot() call after this
+                    # universe's whole loop (below `rows.sort()`).
+                    _rising_stars_raw = row.pop("_rising_stars_raw", None)
+                    if _rising_stars_raw is not None:
+                        _rising_stars_rows.append(dict(_rising_stars_raw, ticker=t))
                     # TASK 7 of the Director's overnight queue (12 Oct
                     # 2026): a DIFFERENT precedence rule from TASK 3's
                     # above, not a reuse of it - for exactly these five
@@ -2190,6 +2237,26 @@ def run_universe_scan(universe, max_tickers=None, log=print, run_night=None, can
 
     rows.sort(key=lambda r: r.get("Long Score") or 0, reverse=True)
 
+    # TASK 90 addition 2a (Director-directed, owner-approved 3 Dec
+    # 2026, safety addition): ONE batch write of every ticker's own
+    # captured dict, here, AFTER this universe's whole per-ticker loop
+    # has finished - never a per-ticker write inside that loop, so the
+    # DB is never held open while the scan itself is still running.
+    # Same safety discipline as addition 1's analyze_ticker_lite()
+    # try/except (a capture or store failure is caught and logged,
+    # never propagated) - non-fatal, so it can never take down the
+    # real nightly scan/save_scan() right below it. Runs even for a
+    # ticker whose row was otherwise dropped for a LOW price
+    # (skipped_no_price) - that never clears `_rising_stars_rows`
+    # because this list is only ever appended to from the branch that
+    # already has a valid row and price.
+    if _rising_stars_rows:
+        try:
+            rising_stars_store.save_snapshot(
+                _rising_stars_rows, as_of=run_night or datetime.now(timezone.utc).date().isoformat())
+        except Exception as e:
+            log(f"[rising_stars] {universe}: snapshot batch save failed (non-fatal): {e}")
+
     # Services batch 2, Part 2: percentile ranks (universe + sector),
     # computed once over this run's whole row population - see
     # peer_context.attach_percentiles()'s own docstring for why this has
@@ -2232,6 +2299,19 @@ def run_universe_scan(universe, max_tickers=None, log=print, run_night=None, can
             f"down/throttled) - flagging degraded even though {len(rows)}/{len(tickers)} "
             f"rows were otherwise produced (price history alone doesn't catch this)")
         degraded = True
+        # TASK 90 (Director-directed, owner-approved 3 Dec 2026): the
+        # Rising Stars job's own "skip the whole night if the main
+        # scan logged any .info fetch failure warning" rule reads
+        # this flag - recorded here, at the exact point that warning
+        # itself is logged, non-fatal (a store failure here must
+        # never affect the main scan's own degraded/save decision
+        # just above, which is already final).
+        try:
+            rising_stars_store.record_info_failure_night(
+                run_night or datetime.now(timezone.utc).date().isoformat())
+        except Exception as e:
+            log(f"[nightly_scan] {universe}: rising_stars info-failure-night record "
+                f"failed (non-fatal): {e}")
 
     # URGENT Commit 2 (24 Sep 2026, owner-reported): one clear cause
     # line on a 0%-valid run, additive only - does not change
@@ -2412,6 +2492,124 @@ def run_universe_scan(universe, max_tickers=None, log=print, run_night=None, can
     except Exception as e:  # history logging must never fail the scan itself
         log(f"[nightly_scan] {universe}: score_history.record failed: {e}")
     return payload
+
+
+def run_rising_stars_job(log=print, run_night=None, now=None):
+    """TASK 90 (Director-directed, owner-approved 3 Dec 2026) - "Top
+    20 Rising Stars": the ONE deliberate, capped exception to the
+    owner's 27 Sep rule ("no new Yahoo call per ticker per night
+    unconditionally" - see this module's own comment at the one-off-
+    check call site above). Fetches tk.income_stmt for pre-filter
+    survivors (rising_stars_engine.prefilter_survivors() - itself
+    built entirely from data the main scan already captured for
+    free) whose rising_stars_income_cache is missing, stale (> 90
+    days - rising_stars_engine.RISING_STARS_INCOME_CACHE_MAX_AGE_
+    DAYS), or older than the company's own latest reported quarter.
+
+    Capped at RISING_STARS_MAX_FETCHES_PER_NIGHT (60), ~RISING_
+    STARS_FETCH_SPACING_SECONDS (3s) apart, STOPS on the very first
+    failed/empty income_stmt response (the same conservative "Yahoo
+    doesn't want more of this tonight" read _yf_call_with_retry's own
+    callers already apply elsewhere), and hard-stops at 01:15 UTC
+    (RISING_STARS_JOB_HARD_STOP_HOUR_UTC:MINUTE_UTC) regardless of
+    how far it's gotten - never a caller that can run past its own
+    window just because fetches are going well.
+
+    Skips the WHOLE night (fetches nothing) if the main scan logged
+    an .info fetch failure warning for any universe tonight
+    (rising_stars_store.had_info_failure_night()) - piling a second
+    round of Yahoo calls onto a night Yahoo was already unhappy with
+    would only make that night's real scan data worse, not better.
+
+    WHEN this runs (00:30 UTC, only after that night's Top 200
+    selection has finished) is scheduler_engine.py's own job - this
+    function assumes it's already being called at the right time and
+    enforces only its OWN hard stop, nothing about when it started.
+
+    `run_night`/`now`: test seams - default to today's real UTC date/
+    the real current UTC time."""
+    run_night = run_night or datetime.now(timezone.utc).date().isoformat()
+    now_dt = now or datetime.now(timezone.utc)
+    # Test seam: a caller that passes a fixed `now` gets that SAME
+    # fixed value on every hard-stop check below (so a test can
+    # assert "this call, at this instant, is past the hard stop"
+    # without needing to simulate elapsed wall-clock time); the real
+    # production call (now=None) re-reads the real clock every
+    # iteration, since a 60-fetch, ~3s-apart run genuinely takes
+    # minutes and must notice time passing.
+    _clock = (lambda: now_dt) if now is not None else (lambda: datetime.now(timezone.utc))
+
+    if rising_stars_store.had_info_failure_night(run_night):
+        log(f"[rising_stars] {run_night}: skipped - the main scan logged an .info fetch "
+            f"failure warning tonight (prefilter 0, fetched 0, cached 0, skipped 0, "
+            f"passed all gates 0)")
+        return
+
+    survivors = rising_stars_engine.prefilter_survivors(log=log)
+    snapshots = rising_stars_store.all_snapshots()
+    hard_stop = now_dt.replace(
+        hour=rising_stars_engine.RISING_STARS_JOB_HARD_STOP_HOUR_UTC,
+        minute=rising_stars_engine.RISING_STARS_JOB_HARD_STOP_MINUTE_UTC,
+        second=0, microsecond=0,
+    )
+
+    fetched = 0
+    cached = 0
+    skipped_reasons = {}
+
+    def _skip(reason):
+        skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+
+    for i, ticker in enumerate(survivors):
+        if _clock() >= hard_stop:
+            for _remaining in survivors[i:]:
+                _skip("hard_stop")
+            break
+        snap = snapshots.get(ticker) or {}
+        current_mrq = snap.get("most_recent_quarter")
+        cache_entry = rising_stars_store.get_income_cache(ticker)
+        if not rising_stars_engine.income_cache_needs_refresh(cache_entry, current_mrq):
+            cached += 1
+            continue
+        if fetched >= rising_stars_engine.RISING_STARS_MAX_FETCHES_PER_NIGHT:
+            _skip("cap")
+            continue
+        income_df = _yf_call_with_retry(
+            lambda: yf.Ticker(ticker).income_stmt, log, ticker, "rising stars income statement")
+        if income_df is None or income_df.empty:
+            log(f"[rising_stars] {ticker}: income statement fetch failed/empty - "
+                f"stopping tonight's fetch run (Yahoo doesn't want more of this tonight)")
+            for _remaining in survivors[i:]:
+                _skip("fetch_failed")
+            break
+        fields = rising_stars_engine.extract_income_annual_fields(income_df)
+        rising_stars_store.save_income_cache(
+            ticker, fields, fetched_at=datetime.now(timezone.utc).isoformat(),
+            most_recent_quarter=current_mrq)
+        fetched += 1
+        time.sleep(rising_stars_engine.RISING_STARS_FETCH_SPACING_SECONDS)
+
+    all_data = {}
+    income_cache = rising_stars_store.all_income_cache()
+    for ticker in survivors:
+        snap = snapshots.get(ticker)
+        if snap is None:
+            continue
+        merged = dict(snap)
+        cache = income_cache.get(ticker)
+        if cache:
+            for k, v in cache.items():
+                if k != "ticker":
+                    merged[k] = v
+        all_data[ticker] = merged
+    result = rising_stars_engine.ranked_rising_stars(all_data)
+
+    skipped_total = sum(skipped_reasons.values())
+    skip_detail = ", ".join(f"{v} {k}" for k, v in sorted(skipped_reasons.items())) or "none"
+    top5 = ", ".join(r["ticker"] for r in result["ranked"][:5])
+    log(f"[rising_stars] {run_night}: prefilter {len(survivors)}, fetched {fetched}, "
+        f"cached {cached}, skipped {skipped_total} ({skip_detail}), "
+        f"passed all gates {result['passed_all_count']}; top: {top5 or 'none'}")
 
 
 def run_sector_topup(tickers, log=print):

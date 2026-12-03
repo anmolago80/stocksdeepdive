@@ -572,6 +572,13 @@ def _cfg():
         # backup/volume_check above - own lock, so it never collides
         # with either even though all three default to the same hour.
         "top100_hour": int(os.environ.get("TOP100_UTC_HOUR", "23")),
+        # TASK 90 (Director-directed, owner-approved 3 Dec 2026) -
+        # "Top 20 Rising Stars": 00:30 UTC (10:30 Brisbane), the day
+        # AFTER the scan night it's pending for (see _rising_stars_
+        # trigger_due()'s own docstring for why "the day after", not
+        # the same day).
+        "rising_stars_hour": int(os.environ.get("RISING_STARS_UTC_HOUR", "0")),
+        "rising_stars_minute": int(os.environ.get("RISING_STARS_UTC_MINUTE", "30")),
     }
 
 
@@ -2207,6 +2214,79 @@ def _top100_trigger_due(state, now, top100_hour):
     gate = datetime.strptime(pending_for, "%Y-%m-%d").replace(
         hour=top100_hour, minute=0, second=0, microsecond=0, tzinfo=timezone.utc)
     return now >= gate
+
+
+def _rising_stars_trigger_due(state, now, hour=0, minute=30):
+    """TASK 90 (Director-directed, owner-approved 3 Dec 2026) - "Top
+    20 Rising Stars": True if the Rising Stars job should fire on
+    this tick. Same shape as _top100_trigger_due() just above, with
+    one difference - the gate is the day AFTER rising_stars_pending_
+    for (state["rising_stars_pending_for"], set by _run_top100_job_
+    if_due() the moment that same night's Top 200 selection succeeds -
+    see that call site's own comment), not that same day: the Top 200
+    job's own gate (cfg["top100_hour"], default 23 UTC) fires LATE in
+    the scan_day's own calendar day and commonly finishes just past
+    midnight, so "00:30 UTC, only after that night's Top 200 selection
+    has finished" (the task's own wording) always lands on the
+    CALENDAR DAY AFTER scan_day, never that same day's own 00:30
+    (which would already be hours before the Top 200 job even starts).
+
+    Fires the first tick where BOTH:
+      (a) a Top 200 selection has credited a scan_day Rising Stars
+          hasn't run for yet (rising_stars_pending_for is set and !=
+          last_rising_stars_date), AND
+      (b) `now` has reached scan_day+1's own hour:minute gate (UTC)."""
+    pending_for = state.get("rising_stars_pending_for")
+    if not pending_for or state.get("last_rising_stars_date") == pending_for:
+        return False
+    gate = (datetime.strptime(pending_for, "%Y-%m-%d") + timedelta(days=1)).replace(
+        hour=hour, minute=minute, second=0, microsecond=0, tzinfo=timezone.utc)
+    return now >= gate
+
+
+def _run_rising_stars_job_if_due(state, now, cfg, log, log_error=None):
+    """Extracted so it's directly testable, same "extract so it's
+    testable" pattern _run_top100_job_if_due() above already
+    established. Same T5-style "persist last_rising_stars_date ONLY
+    once the job returns without raising" + attempts-cap shape as
+    every other once-a-night job in this module - a crashed or hard-
+    timed-out run is retried next tick (within the cap), never
+    silently marked done for a night it didn't actually finish.
+
+    nightly_scan.run_rising_stars_job() itself enforces its own 01:15
+    UTC hard stop and the "skip if the main scan had an .info fetch
+    failure warning tonight" rule - this function only decides WHETHER
+    and WHEN to call it, never re-implements either of those."""
+    log_error = log_error or log
+    if not _rising_stars_trigger_due(
+            state, now, cfg["rising_stars_hour"], cfg["rising_stars_minute"]):
+        return
+    _rs_scan_day = state["rising_stars_pending_for"]
+    _rs_attempts = state.get("rising_stars_attempts", {})
+    _n_rs_today = _rs_attempts.get(_rs_scan_day, 0)
+    if _n_rs_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Rising Stars for {_rs_scan_day} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
+    if not _acquire_job_lock("rising_stars", log):
+        log("[scheduler] Rising Stars job skipped - another process already holds the lock")
+        return
+    try:
+        state = _load_state()
+        state["rising_stars_attempts"] = {_rs_scan_day: _n_rs_today + 1}
+        _save_state(state)
+        log(f"[scheduler] Rising Stars due for {_rs_scan_day} "
+            f"[attempt {_n_rs_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
+        import nightly_scan
+        _record_job("rising_stars", log, lambda lg: nightly_scan.run_rising_stars_job(log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_rising_stars_date"] = _rs_scan_day
+        _save_state(state)
+    except Exception as e:
+        log_error(f"[scheduler] Rising Stars job failed: {e}")
+    finally:
+        _release_job_lock("rising_stars")
 
 
 def _run_top100(log, scan_day=None):
@@ -3999,6 +4079,16 @@ def _run_top100_job_if_due(state, now, cfg, log, log_error=None):
         state["last_top100_date"] = _t100_scan_day
         state["top100_pending_for"] = None
         state["top100_pending_reason"] = None
+        # TASK 90 (Director-directed, owner-approved 3 Dec 2026): marks
+        # the Rising Stars job as owed for this same scan night, the
+        # moment the Top 200 selection it depends on succeeds - see
+        # _rising_stars_trigger_due()'s own docstring for the 00:30 UTC
+        # gate this feeds. Set unconditionally (never skipped even if
+        # a Rising Stars run is already pending for an OLDER night -
+        # that older _t100_scan_day's own job, if it never fired for
+        # some reason, is simply superseded here, same "always track
+        # only the latest" convention top100_pending_for itself uses).
+        state["rising_stars_pending_for"] = _t100_scan_day
         _save_state(state)
     except Exception as e:
         log_error(f"[scheduler] Top 100 job failed: {e}")
@@ -4833,6 +4923,13 @@ def _loop(log):
                 # it's directly testable without driving this while
                 # loop - no behaviour change from the extraction itself.
                 _run_top100_job_if_due(state, now, cfg, log, log_error=_log_error)
+
+                # TASK 90 (Director-directed, owner-approved 3 Dec
+                # 2026) - "Top 20 Rising Stars": own hour/lock/attempts
+                # cap, never colliding with top100/backup/volume_check
+                # above - see _run_rising_stars_job_if_due()'s own
+                # docstring.
+                _run_rising_stars_job_if_due(state, now, cfg, log, log_error=_log_error)
 
                 # Top 100 Commit 2 (25 Sep 2026, owner-reported): hourly
                 # poll for a pending AI-scoring batch, independent of

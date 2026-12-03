@@ -1,0 +1,243 @@
+"""
+rising_stars_store.py
+
+Persistence for TASK 90 (Director-directed, owner-approved 3 Dec
+2026) - the "Top 20 Rising Stars" tab. Three tables, same SQLite
+file/volume-resolution rule as every other *_store.py on this site:
+
+  rising_stars_snapshot      - one row per ticker, LATEST values only
+                                (never a history), captured from the
+                                `info`/`cashflow_df` objects nightly_
+                                scan.py's own analyze_ticker_lite()
+                                already fetches for every scanned
+                                ticker - no new Yahoo call. A missing
+                                field is NULL, never 0 or guessed (see
+                                nightly_scan.py's own capture comment
+                                for why this matters for the gates
+                                below).
+  rising_stars_income_cache  - one row per ticker, cached ONLY for a
+                                pre-filter survivor whose income
+                                statement rising_stars_engine.py's
+                                own conditional job actually fetched
+                                (the "no unconditional new Yahoo call
+                                per ticker per night" rule - see that
+                                job's own docstring in nightly_scan.py)
+                                - never refetched inside 90 days unless
+                                a newer mostRecentQuarter shows up.
+  rising_stars_info_failure_nights - one row per UTC calendar date on
+                                which the MAIN nightly scan logged an
+                                ".info fetch failure" warning for any
+                                universe (nightly_scan.INFO_FAILURE_
+                                RATE_DEGRADED_THRESHOLD) - the signal
+                                the Rising Stars job's own "skip the
+                                whole night" rule reads, so it never
+                                piles a second round of Yahoo calls on
+                                top of a night Yahoo was already
+                                unhappy with. Recorded by nightly_scan.
+                                py itself, in a non-fatal try/except
+                                (same convention as top100_store.
+                                save_selection_diag()'s own call site) -
+                                a failure here never breaks the main
+                                scan.
+
+All three are REBUILDABLE (db_backup_engine.REBUILDABLE_TABLES) - a
+fresh snapshot/cache rebuilds itself from next night's scan, and a
+missing info-failure-night row only ever means "assume no failure",
+never a correctness problem worth backing up.
+
+Callers never touch SQL directly.
+"""
+
+import json
+import os
+import sqlite3
+
+
+def _data_dir():
+    return os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or os.path.dirname(__file__)
+
+
+DB_PATH = os.path.join(_data_dir(), "stocksdeepdive.db")
+
+# rising_stars_snapshot's own 9 `info`-sourced NUMERIC fields - kept as
+# one tuple so save_snapshot()/get_snapshot()/all_snapshots() share a
+# single source of truth for the column list, rather than three places
+# that could silently drift apart.
+_SNAPSHOT_INFO_FIELDS = (
+    "total_revenue", "revenue_growth", "gross_margins", "operating_margins",
+    "total_cash", "shares_outstanding", "operating_cashflow", "free_cashflow",
+)
+# Plain-text fields (never REAL) - company_name is the same free-ride
+# capture as the numeric info fields (nightly_scan.py's own "Company
+# Name" row value), kept here so the ranked table (top100_render.
+# _render_rising_stars_tab()) never needs a second lookup just for a
+# display name.
+_SNAPSHOT_TEXT_FIELDS = ("most_recent_quarter", "company_name")
+# The 5 cashflow_df-sourced annual arrays (latest 4 years where present,
+# most-recent-first) - stored as JSON text, same "<name>_json" column
+# convention top100_store.py's own dims/custom_id_map columns use.
+_SNAPSHOT_ANNUAL_FIELDS = ("ocf_annual", "capex_annual", "fcf_annual", "da_annual", "sbc_annual")
+
+_INCOME_CACHE_ANNUAL_FIELDS = (
+    "total_revenue_annual", "gross_profit_annual", "operating_income_annual",
+    "research_and_development_annual", "diluted_average_shares_annual",
+)
+
+
+def _conn():
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        f"""CREATE TABLE IF NOT EXISTS rising_stars_snapshot (
+            ticker TEXT PRIMARY KEY,
+            as_of TEXT,
+            {", ".join(f"{f} REAL" for f in _SNAPSHOT_INFO_FIELDS)},
+            {", ".join(f"{f} TEXT" for f in _SNAPSHOT_TEXT_FIELDS)},
+            {", ".join(f"{f}_json TEXT" for f in _SNAPSHOT_ANNUAL_FIELDS)}
+        )"""
+    )
+    conn.execute(
+        f"""CREATE TABLE IF NOT EXISTS rising_stars_income_cache (
+            ticker TEXT PRIMARY KEY,
+            fetched_at TEXT,
+            most_recent_quarter_at_fetch TEXT,
+            {", ".join(f"{f}_json TEXT" for f in _INCOME_CACHE_ANNUAL_FIELDS)}
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS rising_stars_info_failure_nights (
+            run_night TEXT PRIMARY KEY
+        )"""
+    )
+    return conn
+
+
+def save_snapshot(rows, as_of):
+    """Upserts `rows` (each a dict with "ticker" plus any of _SNAPSHOT_
+    INFO_FIELDS/_SNAPSHOT_ANNUAL_FIELDS - a key simply absent, or
+    present as None, both store NULL) into rising_stars_snapshot,
+    REPLACING any prior row for that same ticker - "latest values
+    only", per the task's own item 1, never a history table. An
+    annual-array field's value is JSON-encoded if given as a real
+    list, left NULL if None/absent (never an empty list standing in
+    for "missing")."""
+    cols = (["ticker", "as_of"] + list(_SNAPSHOT_INFO_FIELDS) + list(_SNAPSHOT_TEXT_FIELDS)
+            + [f"{f}_json" for f in _SNAPSHOT_ANNUAL_FIELDS])
+    placeholders = ", ".join("?" for _ in cols)
+    sql = f"INSERT OR REPLACE INTO rising_stars_snapshot ({', '.join(cols)}) VALUES ({placeholders})"
+    with _conn() as conn:
+        for row in rows:
+            ticker = row.get("ticker")
+            if not ticker:
+                continue
+            values = [ticker, as_of]
+            for f in _SNAPSHOT_INFO_FIELDS:
+                values.append(row.get(f))
+            for f in _SNAPSHOT_TEXT_FIELDS:
+                values.append(row.get(f))
+            for f in _SNAPSHOT_ANNUAL_FIELDS:
+                v = row.get(f)
+                values.append(json.dumps(v) if v is not None else None)
+            conn.execute(sql, values)
+
+
+def _snapshot_row_to_dict(r):
+    out = {"ticker": r["ticker"], "as_of": r["as_of"]}
+    for f in _SNAPSHOT_INFO_FIELDS:
+        out[f] = r[f]
+    for f in _SNAPSHOT_TEXT_FIELDS:
+        out[f] = r[f]
+    for f in _SNAPSHOT_ANNUAL_FIELDS:
+        raw = r[f"{f}_json"]
+        out[f] = json.loads(raw) if raw is not None else None
+    return out
+
+
+def get_snapshot(ticker):
+    """One ticker's latest snapshot dict, or None if never captured."""
+    with _conn() as conn:
+        conn.row_factory = sqlite3.Row
+        r = conn.execute(
+            "SELECT * FROM rising_stars_snapshot WHERE ticker = ?", (ticker,)
+        ).fetchone()
+    return _snapshot_row_to_dict(r) if r else None
+
+
+def all_snapshots():
+    """{ticker: snapshot dict} for every ticker ever captured."""
+    with _conn() as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("SELECT * FROM rising_stars_snapshot").fetchall()
+    return {r["ticker"]: _snapshot_row_to_dict(r) for r in rows}
+
+
+def save_income_cache(ticker, fields, fetched_at, most_recent_quarter):
+    """Upserts one ticker's income-statement cache - `fields` is a
+    dict with any of _INCOME_CACHE_ANNUAL_FIELDS as real lists (None/
+    absent stores NULL, same convention as save_snapshot()). REPLACES
+    any prior cache row for this ticker (the whole point of a cache -
+    rising_stars_engine.py's own staleness check decides whether to
+    re-fetch and call this again, not this function)."""
+    cols = ["ticker", "fetched_at", "most_recent_quarter_at_fetch"] + [
+        f"{f}_json" for f in _INCOME_CACHE_ANNUAL_FIELDS]
+    placeholders = ", ".join("?" for _ in cols)
+    sql = f"INSERT OR REPLACE INTO rising_stars_income_cache ({', '.join(cols)}) VALUES ({placeholders})"
+    values = [ticker, fetched_at, most_recent_quarter]
+    for f in _INCOME_CACHE_ANNUAL_FIELDS:
+        v = fields.get(f)
+        values.append(json.dumps(v) if v is not None else None)
+    with _conn() as conn:
+        conn.execute(sql, values)
+
+
+def _income_cache_row_to_dict(r):
+    out = {
+        "ticker": r["ticker"], "fetched_at": r["fetched_at"],
+        "most_recent_quarter_at_fetch": r["most_recent_quarter_at_fetch"],
+    }
+    for f in _INCOME_CACHE_ANNUAL_FIELDS:
+        raw = r[f"{f}_json"]
+        out[f] = json.loads(raw) if raw is not None else None
+    return out
+
+
+def get_income_cache(ticker):
+    """One ticker's cached income-statement arrays, or None if never
+    fetched."""
+    with _conn() as conn:
+        conn.row_factory = sqlite3.Row
+        r = conn.execute(
+            "SELECT * FROM rising_stars_income_cache WHERE ticker = ?", (ticker,)
+        ).fetchone()
+    return _income_cache_row_to_dict(r) if r else None
+
+
+def all_income_cache():
+    """{ticker: cache dict} for every ticker ever fetched."""
+    with _conn() as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("SELECT * FROM rising_stars_income_cache").fetchall()
+    return {r["ticker"]: _income_cache_row_to_dict(r) for r in rows}
+
+
+def record_info_failure_night(run_night):
+    """Idempotent - marks `run_night` (a "YYYY-MM-DD" string) as a
+    night the main scan logged an .info fetch failure warning for at
+    least one universe. Safe to call once per universe per night
+    (INSERT OR IGNORE - the second and later calls for the same night
+    are no-ops, never an error)."""
+    with _conn() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO rising_stars_info_failure_nights (run_night) VALUES (?)",
+            (run_night,),
+        )
+
+
+def had_info_failure_night(run_night):
+    """True if record_info_failure_night(run_night) was ever called for
+    this exact night."""
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM rising_stars_info_failure_nights WHERE run_night = ?", (run_night,)
+        ).fetchone()
+    return row is not None

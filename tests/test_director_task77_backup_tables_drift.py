@@ -89,6 +89,7 @@ _SCHEMA_MODULES = [
     ("portfolio_store", "_conn"), ("portfolio_watchdog_engine", "_conn"),
     ("positions_store", "_conn"), ("push_store", "_conn"),
     ("quote_snapshot_store", "_conn"), ("results_store", "_conn"),
+    ("rising_stars_store", "_conn"),
     ("score_history", "_conn"), ("screen_import_store", "_conn"),
     ("sector_cache_store", "_conn"), ("share_link_store", "_conn"),
     ("snapshot_store", "_conn"), ("stress_engine", "_conn"),
