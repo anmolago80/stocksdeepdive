@@ -33360,6 +33360,52 @@ _ADMIN_JOB_LABELS = {
 
 _ADMIN_CADENCE_WEEKDAY = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
 
+# TASK 91 (Director-directed, 3 Dec 2026): universes beyond AUSTRALIA_
+# UNIVERSES/USA_UNIVERSES to show on the Weekly scan calendar, grouped
+# by market in a stable, hand-maintained order (never alphabetical -
+# that would let the grid's own row order churn every time a brand-new
+# universe name happened to sort differently). A candidate not named in
+# any group below (a brand-new universe this list hasn't been updated
+# for yet) still appears - see _scan_calendar_extra_universe_rows()'s
+# own docstring - just appended last, alphabetically, so nothing is
+# ever silently dropped from the grid.
+_SCAN_CALENDAR_MARKET_GROUPS = [
+    ("UK", ["FTSE 100", "FTSE 250"]),
+    ("Canada", ["TSX 60", "TSX Composite"]),
+    ("Europe", ["DAX", "CAC 40", "AEX", "SMI", "OMX Stockholm 30"]),
+    ("Japan", ["Nikkei 225", "TOPIX 500"]),
+]
+
+
+def _scan_calendar_extra_universe_rows(cadence, cal):
+    """Every universe beyond AUSTRALIA_UNIVERSES/USA_UNIVERSES to add to
+    the Weekly scan calendar (TASK 91, Director-directed, 3 Dec 2026):
+    any universe named in `cadence` (scheduler_engine.
+    nightly_universe_cadence(), the live NIGHTLY_UNIVERSES-parsed
+    cadence map) OR with any scan/reprice record in `cal` (admin_
+    metrics_store.scan_calendar_grid()'s own return shape) - so a
+    universe that's only ever been run manually (no cadence entry)
+    still shows up once it has a record, same reasoning _render_scan_
+    calendar_html()'s own row loop already applies via cal.get(_u,
+    {}).get(_day). Grouped by market (_SCAN_CALENDAR_MARKET_GROUPS's
+    own stable order) so related universes sit together; anything not
+    in a named group is appended last, alphabetically, rather than
+    dropped. Never includes an AU/US universe (those keep their own
+    existing, unchanged row order) and never changes anything about
+    scanning/scheduling itself - display only, same as the rest of
+    this calendar."""
+    _au_us = set(scanner_engine.AUSTRALIA_UNIVERSES) | set(scanner_engine.USA_UNIVERSES)
+    _candidates = (set(cadence.keys()) | set(cal.keys())) - _au_us
+    _ordered = []
+    for _group, _members in _SCAN_CALENDAR_MARKET_GROUPS:
+        for _u in _members:
+            if _u in _candidates:
+                _ordered.append(_u)
+    _named = set(_ordered)
+    for _u in sorted(_candidates - _named):
+        _ordered.append(_u)
+    return _ordered
+
 
 def _render_scan_calendar_html(cal, cadence, day_list):
     """cal: admin_metrics_store.scan_calendar_grid()'s own return shape.
@@ -33383,10 +33429,22 @@ def _render_scan_calendar_html(cal, cadence, day_list):
     cadence (NIGHTLY_UNIVERSES' generic catch-all, not used by the
     shipped code default, which only ever uses 'daily' or a specific
     weekday) also never triggers the outline, since there's no single day
-    to check it against - a documented interpretation call, not a bug."""
+    to check it against - a documented interpretation call, not a bug.
+
+    TASK 91 (Director-directed, 3 Dec 2026): rows are AUSTRALIA_
+    UNIVERSES + USA_UNIVERSES (unchanged order) followed by every
+    other universe _scan_calendar_extra_universe_rows() finds (live
+    cadence or a scan/reprice record in `cal`), grouped by market -
+    so FTSE 100/250, TSX 60/Composite, DAX/CAC 40/AEX/SMI/OMXS30,
+    Nikkei 225/TOPIX 500 (and any future universe) stop being invisible
+    on this grid even though they scan/reprice nightly same as any
+    AU/US universe. Display only - the ✓/◦/blank/red-outline rules
+    below are identical for every row, old and new alike."""
     _headers = ["Universe", "Scheduled"] + [lbl for _, lbl in day_list]
     _rows_html = []
-    for _u in (scanner_engine.AUSTRALIA_UNIVERSES + scanner_engine.USA_UNIVERSES):
+    _all_rows = (scanner_engine.AUSTRALIA_UNIVERSES + scanner_engine.USA_UNIVERSES
+                 + _scan_calendar_extra_universe_rows(cadence, cal))
+    for _u in _all_rows:
         _derived = _u in scanner_engine.DERIVED_UNIVERSES
         _label = _u + (" ⧉" if _derived else "")
         _uc = cadence.get(_u)
