@@ -2256,7 +2256,17 @@ def _run_rising_stars_job_if_due(state, now, cfg, log, log_error=None):
     nightly_scan.run_rising_stars_job() itself enforces its own 01:15
     UTC hard stop and the "skip if the main scan had an .info fetch
     failure warning tonight" rule - this function only decides WHETHER
-    and WHEN to call it, never re-implements either of those."""
+    and WHEN to call it, never re-implements either of those.
+
+    TASK 90a fix (Director-verified, 3 Dec 2026): that skip rule reads
+    rising_stars_store.had_info_failure_night(run_night) for the SCAN
+    night the failure was actually recorded under (_rs_scan_day, e.g.
+    "2026-12-03" for a 20:00 UTC scan) - this call passes run_night=
+    _rs_scan_day explicitly, since the job itself fires at 00:30 UTC
+    the FOLLOWING calendar day and would otherwise default run_night
+    to that later day's own date (never the night the failure was
+    actually logged under), silently never triggering the skip in
+    production."""
     log_error = log_error or log
     if not _rising_stars_trigger_due(
             state, now, cfg["rising_stars_hour"], cfg["rising_stars_minute"]):
@@ -2278,7 +2288,8 @@ def _run_rising_stars_job_if_due(state, now, cfg, log, log_error=None):
         log(f"[scheduler] Rising Stars due for {_rs_scan_day} "
             f"[attempt {_n_rs_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
         import nightly_scan
-        _record_job("rising_stars", log, lambda lg: nightly_scan.run_rising_stars_job(log=lg),
+        _record_job("rising_stars", log,
+                    lambda lg: nightly_scan.run_rising_stars_job(log=lg, run_night=_rs_scan_day),
                     log_error=log_error)
         state = _load_state()
         state["last_rising_stars_date"] = _rs_scan_day
