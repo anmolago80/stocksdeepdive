@@ -26,8 +26,20 @@ docstring), one deliberately capped and conditional:
      docstring for the "no unconditional new Yahoo call per ticker per
      night" rule this respects.
 
-All 6 gates in GATE evaluate_gates() read ONLY these three sources -
+All 7 gates in GATE evaluate_gates() read ONLY these three sources -
 never a fresh fetch of their own.
+
+TASK 90b (Director-directed, owner-approved, 3 Dec 2026): added Gate
+3b, "capex scaling" - gate 3 (owner earnings before growth) is kept
+exactly as built; 3b is a SEPARATE check so a capex-heavy grower whose
+operating cash flow is still negative (and so never reaches gate 3's
+own "owner earnings before growth > 0" branch) is still assessed on
+whether its capex is scaling sensibly against revenue, rather than
+being judged only on gate 3's own narrower OCF-based test. See gate_
+capex_scaling()'s own docstring below for the exact pass rule. Gate
+order (and therefore the funnel/near-miss order) is now 1, 2, 3, 3b,
+4, 5, 6 - GATE_FUNCTIONS below is the single source of truth for that
+order, read automatically by top100_render.py's own gate_order.
 """
 
 import os
@@ -40,6 +52,9 @@ RISING_STARS_GATES = {
     # Gate 2 - gross margin.
     "gross_margin_high": 0.40,
     "gross_margin_low": 0.25,
+    # Gate 3b (TASK 90b) - capex scaling.
+    "capex_growth_multiple": 2.0,
+    "capex_asset_light_threshold": 0.01,
     # Gate 5 - cash runway.
     "runway_min_years": 3.0,
     # Gate 6 - dilution.
@@ -353,6 +368,77 @@ def gate_owner_earnings_before_growth(data):
     return {"passed": False, "reason": "below_threshold", "value": {"owner_earnings": series}}
 
 
+def gate_capex_scaling(data):
+    """Gate 3b (TASK 90b, Director-directed, owner-approved, 3 Dec
+    2026) - run AFTER gate 3 (gate_owner_earnings_before_growth,
+    unchanged), as a SEPARATE check: a capex-heavy grower whose OCF
+    never turns positive and whose owner-earnings series isn't
+    monotonically improving (so it never passes gate 3 either branch)
+    can still be assessed on whether its capex is scaling sensibly
+    against revenue, rather than being judged only on gate 3's own
+    narrower OCF-based test.
+
+    Reads `capex_annual` (snapshot, from cashflow_df - free, already
+    captured) and `total_revenue_annual` (income_cache), same "latest
+    4 years where present, most-recent-first" shape every other 2-
+    years-back gate already reads; aligned POSITIONALLY (index i =
+    the same fiscal year across both statements), same convention
+    gate_operating_margin_improvement()/gate_owner_earnings_before_
+    growth() already use when combining an income-cache field with a
+    snapshot field - there is no literal per-value fiscal-year date to
+    cross-check against, only each statement's own most-recent-first
+    annual order.
+
+    PASSES if EITHER:
+      a) capex intensity (|capex| / revenue) is LOWER now than 2 years
+         ago (or the earliest available year, same _historical_index()
+         fallback every other 2-years-back gate uses) - Yahoo's own
+         capex figure is a cash OUTFLOW (negative), so abs() is used
+         throughout, never the raw signed value;
+      b) revenue growth over the same 2 years is at least
+         capex_growth_multiple x capex growth over the same 2 years
+         (both computed from abs(capex), same reasoning).
+    Also PASSES (nothing to scale) when capex intensity is below
+    capex_asset_light_threshold in BOTH years (asset-light company).
+    Missing capex_annual/total_revenue_annual, or a usable value within
+    them (None/zero revenue, zero capex in the historical year with a
+    non-asset-light later year, which would require dividing by zero
+    capex growth), FAILS with reason "no_data" - never guessed, same
+    rule as every other gate."""
+    g = RISING_STARS_GATES
+    capex_annual = _annual_or_none(data, "capex_annual")
+    rev_annual = _annual_or_none(data, "total_revenue_annual")
+    if not capex_annual or not rev_annual:
+        return {"passed": False, "reason": "no_data", "value": None}
+    idx = _historical_index(min(len(capex_annual), len(rev_annual)), 2)
+    if idx is None:
+        return {"passed": False, "reason": "no_data", "value": None}
+    capex_now, capex_past = capex_annual[0], capex_annual[idx]
+    rev_now, rev_past = rev_annual[0], rev_annual[idx]
+    if capex_now is None or capex_past is None or not rev_now or not rev_past:
+        return {"passed": False, "reason": "no_data", "value": None}
+
+    intensity_now = abs(capex_now) / rev_now
+    intensity_past = abs(capex_past) / rev_past
+    value = {"capex_intensity_now": intensity_now, "capex_intensity_past": intensity_past}
+
+    if intensity_now < g["capex_asset_light_threshold"] and intensity_past < g["capex_asset_light_threshold"]:
+        value["asset_light"] = True
+        return {"passed": True, "reason": "ok", "value": value}
+
+    if intensity_now < intensity_past:
+        return {"passed": True, "reason": "ok", "value": value}
+
+    if not capex_past:
+        return {"passed": False, "reason": "no_data", "value": value}
+    revenue_growth_2y = rev_now / rev_past - 1
+    capex_growth_2y = abs(capex_now) / abs(capex_past) - 1
+    value["revenue_growth_2y"] = revenue_growth_2y
+    value["capex_growth_2y"] = capex_growth_2y
+    passed = revenue_growth_2y >= g["capex_growth_multiple"] * capex_growth_2y
+    return {"passed": passed, "reason": "ok" if passed else "below_threshold", "value": value}
+
+
 def gate_operating_margin_improvement(data):
     om_now = data.get("operating_margins")
     oi_annual = _annual_or_none(data, "operating_income_annual")
@@ -409,6 +495,7 @@ GATE_FUNCTIONS = [
     ("revenue_growth", gate_revenue_growth),
     ("gross_margin", gate_gross_margin),
     ("owner_earnings_before_growth", gate_owner_earnings_before_growth),
+    ("capex_scaling", gate_capex_scaling),
     ("operating_margin_improvement", gate_operating_margin_improvement),
     ("cash_runway", gate_cash_runway),
     ("dilution", gate_dilution),
@@ -463,12 +550,20 @@ def rising_stars_score(survivor_data):
     percentile-ranked within survivors on 5 inputs (item 4's own
     weights, RISING_STARS_GATES["score_weight_*"]):
       - growth: revenue_growth (TTM, higher better).
-      - gross margin level+trend: gross_margins (higher better).
+      - gross margin level+trend (TASK 90b Addition B, 3 Dec 2026):
+        0.5 x percentile(gross margin now) + 0.5 x percentile(gross
+        margin now - 2 years ago) - when the 2-years-ago margin isn't
+        available, the level percentile alone is used (no trend
+        penalty for missing history, unlike capital efficiency below).
       - operating-margin improvement: operating_margins - the 2-
         years-ago (or earliest) figure gate_operating_margin_
         improvement() already computed (higher better).
-      - capital efficiency: revenue added over 2y / (R&D + capex -
-        D&A) over 2y (higher better) - None (excluded from ranking,
+      - capital efficiency: revenue added over 2y / (R&D + abs(capex)
+        - D&A) over 2y (higher better) - abs(capex) (TASK 90b Addition
+        A fix, 3 Dec 2026): Yahoo's own capex figure is a cash OUTFLOW
+        (negative), so using it unsigned here SUBTRACTED capex instead
+        of adding it, giving capex-heavy growers an understated (often
+        <= 0, so excluded) spend figure. None (excluded from ranking,
         treated as the WORST percentile for that input) when either
         side can't be computed.
       - low dilution: the dilution CAGR gate_dilution() already
@@ -489,10 +584,20 @@ def rising_stars_score(survivor_data):
         if n < 3:
             return None
         revenue_added = rev_annual[0] - rev_annual[2]
-        spend_2y = sum((rd_annual[i] + capex_annual[i] - da_annual[i]) for i in (0, 1))
+        spend_2y = sum((rd_annual[i] + abs(capex_annual[i]) - da_annual[i]) for i in (0, 1))
         if spend_2y <= 0:
             return None
         return revenue_added / spend_2y
+
+    def _gross_margin_past(data):
+        gp_annual = _annual_or_none(data, "gross_profit_annual")
+        rev_annual = _annual_or_none(data, "total_revenue_annual")
+        if not gp_annual or not rev_annual:
+            return None
+        idx = _historical_index(min(len(gp_annual), len(rev_annual)), 2)
+        if idx is None or not rev_annual[idx]:
+            return None
+        return gp_annual[idx] / rev_annual[idx]
 
     growth_vals, gm_vals, om_vals, capeff_vals, dilution_vals = [], [], [], [], []
     rows = {}
@@ -500,6 +605,8 @@ def rising_stars_score(survivor_data):
         d = survivor_data[t]
         growth = d.get("revenue_growth")
         gm = d.get("gross_margins")
+        gm_past = _gross_margin_past(d)
+        gm_trend = (gm - gm_past) if (gm is not None and gm_past is not None) else None
         om_result = gate_operating_margin_improvement(d)
         om_improvement = None
         if om_result["value"]:
@@ -508,7 +615,8 @@ def rising_stars_score(survivor_data):
         dilution_result = gate_dilution(d)
         dilution_cagr = dilution_result["value"]["dilution_cagr"] if dilution_result["value"] else None
         rows[t] = {
-            "growth": growth, "gross_margin": gm, "operating_margin_improvement": om_improvement,
+            "growth": growth, "gross_margin": gm, "gross_margin_trend": gm_trend,
+            "operating_margin_improvement": om_improvement,
             "capital_efficiency": cap_eff, "dilution_cagr": dilution_cagr,
         }
         growth_vals.append(growth if growth is not None else float("-inf"))
@@ -517,11 +625,23 @@ def rising_stars_score(survivor_data):
         capeff_vals.append(cap_eff if cap_eff is not None else float("-inf"))
         dilution_vals.append(dilution_cagr if dilution_cagr is not None else float("inf"))
 
+    # Trend population = only the survivors who actually HAVE a 2-
+    # years-ago gross margin to compare against - a survivor missing
+    # it gets no trend component at all (falls back to the level
+    # percentile alone), rather than being penalized as a "worst"
+    # trend the way capital efficiency/dilution treat missing data.
+    gm_trend_vals = [rows[t]["gross_margin_trend"] for t in tickers if rows[t]["gross_margin_trend"] is not None]
+
     out = {}
     for t in tickers:
         r = rows[t]
         p_growth = _percentile_rank(growth_vals, r["growth"] if r["growth"] is not None else float("-inf"))
-        p_gm = _percentile_rank(gm_vals, r["gross_margin"] if r["gross_margin"] is not None else float("-inf"))
+        p_gm_level = _percentile_rank(gm_vals, r["gross_margin"] if r["gross_margin"] is not None else float("-inf"))
+        if r["gross_margin_trend"] is not None and gm_trend_vals:
+            p_gm_trend = _percentile_rank(gm_trend_vals, r["gross_margin_trend"])
+            p_gm = 0.5 * p_gm_level + 0.5 * p_gm_trend
+        else:
+            p_gm = p_gm_level
         p_om = _percentile_rank(om_vals, r["operating_margin_improvement"] if r["operating_margin_improvement"] is not None else float("-inf"))
         p_capeff = _percentile_rank(capeff_vals, r["capital_efficiency"] if r["capital_efficiency"] is not None else float("-inf"))
         p_dilution = _percentile_rank(dilution_vals, r["dilution_cagr"] if r["dilution_cagr"] is not None else float("inf"), higher_is_better=False)

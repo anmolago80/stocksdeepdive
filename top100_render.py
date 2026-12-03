@@ -3322,6 +3322,10 @@ _RISING_STARS_GATE_LABEL_KEYS = {
     "revenue_growth": "rising_stars_gate_revenue_growth",
     "gross_margin": "rising_stars_gate_gross_margin",
     "owner_earnings_before_growth": "rising_stars_gate_owner_earnings",
+    # TASK 90b (3 Dec 2026): Gate 3b, "capex scaling" - runs right after
+    # gate 3 in rising_stars_engine.GATE_FUNCTIONS, so gate_order (built
+    # from that list) already places it here with no change needed.
+    "capex_scaling": "rising_stars_gate_capex_scaling",
     "operating_margin_improvement": "rising_stars_gate_op_margin",
     "cash_runway": "rising_stars_gate_cash_runway",
     "dilution": "rising_stars_gate_dilution",
