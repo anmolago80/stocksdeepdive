@@ -496,9 +496,21 @@ def _cp_value_created_chart(ticker, value_created):
         return None
     retained = [entry[h]["retained_earnings"] for h in order]
     created = [entry[h]["value_created"] for h in order]
+    # TASK 94a (Director review, 4 Dec 2026, item 1): a horizon whose
+    # own retained-earnings sum drew on an estimated EPS year (or an
+    # estimated TTM figure) renders both its bars red - entry[h].get(
+    # "estimated") - COLOUR ONLY here, deliberately no extra "*"
+    # suffix on the x label the way the other charts get one: an "*"
+    # already means something ELSE on this chart's own horizon labels
+    # ("NY*" = max-available cumulative, _value_created()'s own
+    # convention), and stacking a second, unrelated meaning onto the
+    # same glyph would make a horizon like "4Y*" ambiguous about which
+    # of the two things it's flagging.
+    retained_colors = ["#fb7185" if entry[h].get("estimated") else "#94a3b8" for h in order]
+    created_colors = ["#fb7185" if entry[h].get("estimated") else "#2dd4bf" for h in order]
     fig = go.Figure()
-    fig.add_trace(go.Bar(x=order, y=retained, name="Retained Earnings Per Share", marker_color="#94a3b8"))
-    fig.add_trace(go.Bar(x=order, y=created, name="Market Value Created for every dollar retained", marker_color="#2dd4bf"))
+    fig.add_trace(go.Bar(x=order, y=retained, name="Retained Earnings Per Share", marker_color=retained_colors))
+    fig.add_trace(go.Bar(x=order, y=created, name="Market Value Created for every dollar retained", marker_color=created_colors))
     fig.update_layout(
         barmode="group", title="Value Created per $ Retained, by horizon",
         height=320, margin=dict(l=10, r=10, t=40, b=10),
@@ -725,6 +737,28 @@ def _cp_iv_bv_vs_price_chart(ticker, iv_bv_vs_price):
     return fig, None
 
 
+_CP_ESTIMATED_COLOR = "#fb7185"
+
+
+def _cp_starred_labels_and_colors(years, estimated, base_color):
+    """(display_labels, marker_colors) - TASK 94a (Director review, 4
+    Dec 2026, item 1): `estimated` is an optional per-point bool list,
+    same order as `years` (None/missing - a series this task doesn't
+    attach the key to, e.g. EPS Growth - means "nothing estimated",
+    same as before this task). Same red+asterisk convention band_
+    gauge() already uses for a flagged scalar metric (#fb7185) - a bar
+    whose own point was estimated gets that colour instead of
+    `base_color`, and its own x-axis category label gets a trailing
+    "*" appended, so a reader sees exactly which year(s)/point(s) a
+    chart is less solid for without a separate caption to cross-
+    reference."""
+    if not estimated:
+        return list(years), [base_color] * len(years)
+    labels = [f"{y}*" if e else y for y, e in zip(years, estimated)]
+    colors = [_CP_ESTIMATED_COLOR if e else base_color for e in estimated]
+    return labels, colors
+
+
 def _cp_year_bar_chart(ticker, series, key, title, yaxis_title, fmt="num", color="#2dd4bf"):
     """Generic X=year bar chart for a year-series (EPS, PE Ratio, ...) - one
     consistent shape reused per metric. The only caller today is "EPS by
@@ -735,14 +769,23 @@ def _cp_year_bar_chart(ticker, series, key, title, yaxis_title, fmt="num", color
     matching the same TASK 68 precedent elsewhere in this file: a fallback-
     labeled TTM variant must still be excluded), since it overlaps the
     latest fiscal year and would double-count it, and draws nothing when
-    fewer than 2 fiscal-year values remain."""
+    fewer than 2 fiscal-year values remain.
+
+    TASK 94a (Director review, 4 Dec 2026, item 1): a bar whose own EPS
+    was estimated (entry["estimated"], same order as "years"/"values")
+    renders red with a starred x-axis label - see _cp_starred_labels_
+    and_colors()'s own docstring. The average hline below still reads
+    off the UNSTARRED entry["years"]/entry["values"] (never the display
+    labels), so this never changes which points it averages."""
     entry = series.get(ticker, {}).get(key)
     if not entry or not entry.get("years"):
         return None
     years = list(reversed(entry["years"]))
     values = list(reversed(entry["values"]))
+    estimated = list(reversed(entry["estimated"])) if entry.get("estimated") else None
+    display_years, colors = _cp_starred_labels_and_colors(years, estimated, color)
     text = [_cp_format(v, fmt, ticker=ticker) for v in values]
-    fig = go.Figure(go.Bar(x=years, y=values, marker_color=color, text=text, textposition="outside"))
+    fig = go.Figure(go.Bar(x=display_years, y=values, marker_color=colors, text=text, textposition="outside"))
     fy_values = [
         v for y, v in zip(entry["years"], entry["values"])
         if not y.startswith("TTM") and v is not None
@@ -847,14 +890,24 @@ def _cp_pe_ratio_chart(ticker, series, pe_ratio_refs):
     legend) with the actual value baked into the name (e.g. "PE Ratio
     Average 22.65x") - nothing to clip, and the legend already has the
     full chart width to work with. The bars themselves stay out of the
-    legend (showlegend=False, unchanged)."""
+    legend (showlegend=False, unchanged).
+
+    TASK 94a (Director review, 4 Dec 2026, item 1): a bar whose own
+    PE point was built from an estimated EPS (entry["estimated"], same
+    order as "years"/"values" - a year's EPS was estimated, or TTM's
+    own figure was) renders red with a starred x-axis label - see
+    _cp_starred_labels_and_colors()'s own docstring. The reference
+    lines plot against the SAME starred x values so Plotly's
+    categorical axis lines up both traces on identical categories."""
     entry = series.get(ticker, {}).get("pe_ratio")
     if not entry or not entry.get("years"):
         return None
     years = list(reversed(entry["years"]))
     values = list(reversed(entry["values"]))
+    estimated = list(reversed(entry["estimated"])) if entry.get("estimated") else None
+    display_years, colors = _cp_starred_labels_and_colors(years, estimated, "#8aa0b8")
     fig = go.Figure(go.Bar(
-        x=years, y=values, marker_color="#8aa0b8",
+        x=display_years, y=values, marker_color=colors,
         text=[_cp_format(v, "x") for v in values], textposition="outside",
         name="PE Ratio", showlegend=False,
     ))
@@ -866,7 +919,7 @@ def _cp_pe_ratio_chart(ticker, series, pe_ratio_refs):
         if value is None:
             return
         fig.add_trace(go.Scatter(
-            x=years, y=[value] * len(years), mode="lines",
+            x=display_years, y=[value] * len(display_years), mode="lines",
             line=dict(color=color, dash=dash, width=2),
             name=f"{label} {value:.2f}x",
         ))

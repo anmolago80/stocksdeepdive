@@ -902,6 +902,41 @@ def _eps_series(bundle):
     return [(y, v) for y, v, _method in _eps_series_detailed(bundle)]
 
 
+def _eps_series_estimated(bundle, ticker=None):
+    """(rows, basis_mismatch) - TASK 94a (Director review, 4 Dec 2026,
+    item 1): Director review of TASK 94 found the share-class/ADR
+    basis guard only flagged the TTM EPS - every FISCAL-YEAR reader of
+    _eps_series()/_eps_series_detailed() (Earnings Trends EPS + PE by
+    year + PE averages, Retained Earnings by year, and any other
+    caller) showed its figures unflagged even when the guard had
+    already found the per-share basis itself suspect, or even when a
+    given year's own EPS had to fall back to today's current share
+    count (no average-share row at all).
+
+    `rows` is [(year, eps_or_None, estimated), ...] newest-first, the
+    exact same values _eps_series_detailed() already returns, with one
+    extra boolean alongside each: True when EITHER this year's own
+    method was "computed_current_shares" (tier 3 - no average-share
+    row, approximated from today's share count) OR `basis_mismatch`
+    itself is True - once the guard fires, the WHOLE per-share basis
+    is suspect, not just the one tier/year that happened to trip it,
+    so every fiscal year is marked, not only the ones using tier 3.
+
+    `basis_mismatch` is also returned on its own (the same result
+    _eps_ttm_core()'s own 3rd return value gives), for a caller that
+    needs the bundle-wide guard result without re-deriving it from
+    `rows` itself (e.g. to also flag a scalar PE-average metric or a
+    Retained-Earnings horizon that draws on several of these years at
+    once). Never rescales anything - purely an extra disclosure flag
+    alongside values this module already computed."""
+    _, _, basis_mismatch = _eps_ttm_core(bundle, ticker=ticker)
+    rows = [
+        (y, v, basis_mismatch or method == "computed_current_shares")
+        for y, v, method in _eps_series_detailed(bundle)
+    ]
+    return rows, basis_mismatch
+
+
 # Push 3 (owner-directed, 30 Sep 2026): earnings one-off normalisation -
 # the EPS-side twin of fcf_valuation_engine.py's Step 4 FCF mechanism.
 # Live symptom: CSL.AX Fair Value tab - trailing EPS -$7.51 (a one-off
@@ -1948,7 +1983,34 @@ def _ttm_overlaps_latest_fy(bundle):
 
 
 def _eps_ttm(bundle, ticker=None):
-    """(value, flagged). The TTM EPS every TTM-consuming metric uses.
+    """(value, flagged). Thin wrapper over _eps_ttm_core() below - see
+    that function's own docstring for the full TTM-resolution logic.
+    Kept at this same 2-tuple signature (TASK 94a, Director review, 4
+    Dec 2026) so every existing caller - there are several, across
+    this module, fundamentals_data.py and app.py - keeps working
+    completely unchanged; a caller that also needs the share-class/
+    ADR basis-mismatch result on its own (not folded into `flagged`)
+    calls _eps_ttm_core() directly instead."""
+    value, flagged, _basis_mismatch = _eps_ttm_core(bundle, ticker=ticker)
+    return value, flagged
+
+
+def _eps_ttm_core(bundle, ticker=None):
+    """(value, flagged, basis_mismatch). The TTM EPS every TTM-consuming
+    metric uses - the real implementation; _eps_ttm() above is a thin
+    2-tuple wrapper over this for backward compatibility.
+
+    TASK 94a (Director review, 4 Dec 2026): `basis_mismatch` is the
+    share-class/ADR guard's own result ON ITS OWN, separate from
+    `flagged` (which also folds in every OTHER reason this TTM figure
+    might be flagged - stale annual data, a short quarterly window,
+    etc.). Factored out so a caller that needs to know SPECIFICALLY
+    whether the per-share basis itself is suspect (to also mark the
+    fiscal-year EPS series/averages/Retained-Earnings horizons as
+    estimated wherever they're shown - see _eps_series_estimated()
+    below) doesn't have to re-derive this same comparison a second
+    time, nor guess at it from `flagged` alone (which doesn't
+    distinguish WHY it fired).
 
     `ticker` is accepted (and otherwise unused) only as a ready hook for a
     future ticker-gated diagnostic print, the way CPU.AX's TTM EPS bug was
@@ -2045,10 +2107,11 @@ def _eps_ttm(bundle, ticker=None):
     if comparison_basis is None:
         fy = _eps_series(bundle)
         comparison_basis = fy[0][1] if fy and fy[0][1] is not None else None
-    if _eps_basis_mismatch(comparison_basis, fallback, ticker=ticker):
+    basis_mismatch = _eps_basis_mismatch(comparison_basis, fallback, ticker=ticker)
+    if basis_mismatch:
         flagged = True
 
-    return value, flagged
+    return value, flagged, basis_mismatch
 
 
 def _interest_expense_ttm(bundle):
@@ -3776,7 +3839,7 @@ def _build_value_vs_book(bundle, ticker, ref, dcf_result):
 # Retained Earnings
 # -----------------------------------
 
-def _value_created(bundle, retained_ttm, price_now):
+def _value_created(bundle, retained_ttm, price_now, retained_ttm_estimated=False):
     """Value Created per $ Retained, at 2Y/5Y/10Y/TTM horizons - decoded
     from the workbook (Dividend Ratio!CB:CM). Each horizon's "retained"
     figure is a sum of (EPS_y - DPS_y) over FISCAL YEARS ONLY (never
@@ -3803,8 +3866,22 @@ def _value_created(bundle, retained_ttm, price_now):
               so the UI caption can spell the span out. Skipped when it
               would duplicate 2Y.
     A negative value on a covered window is real data and still renders -
-    the workbook allows it too."""
-    eps_series = [(y, v) for y, v in _eps_series(bundle) if v is not None]
+    the workbook allows it too.
+
+    `retained_ttm_estimated` (TASK 94a, Director review, 4 Dec 2026):
+    whether the CALLER's own retained_ttm figure (built from EPS (TTM)
+    - Dividend (TTM), outside this function) is itself an estimate -
+    threaded in because this function has no other way to know that
+    about a value it's simply handed. Each horizon dict below now
+    carries its own "estimated" bool: True when retained_ttm_estimated
+    (for any horizon that includes the TTM point) OR any FISCAL YEAR
+    the horizon sums used an estimated EPS (see _eps_series_estimated()
+    - a per-year "computed_current_shares" fallback, or the share-
+    class/ADR basis guard firing for this bundle as a whole). Never
+    rescales anything - purely an extra disclosure flag."""
+    _eps_rows, _ = _eps_series_estimated(bundle)
+    eps_series = [(y, v) for y, v, _est in _eps_rows if v is not None]
+    estimated_by_year = {y: est for y, v, est in _eps_rows if v is not None}
     dps_by_year = _dividends_per_share_by_year(bundle.get("dividends") or {})
     year_end_prices = _year_end_prices(bundle["prices_10y"], bundle["income"])
     n_avail = len(eps_series)
@@ -3854,6 +3931,7 @@ def _value_created(bundle, retained_ttm, price_now):
             "retained_earnings": re_val,
             "value_created": (end_price - start_price) / re_val,
             "window": f"{_fy_end(anchor_year)} \u2192 {_fy_end(slice_[0][0])}",
+            "estimated": any(estimated_by_year.get(y, False) for y, _ in slice_),
         }
 
     out = {}
@@ -3891,6 +3969,8 @@ def _value_created(bundle, retained_ttm, price_now):
                     "retained_earnings": re_val,
                     "value_created": (price_now - start_price) / re_val,
                     "window": f"{_fy_end(anchor_year)} \u2192 today",
+                    "estimated": retained_ttm_estimated or any(
+                        estimated_by_year.get(y, False) for y, _ in ttm_slice),
                 }
     else:
         # Shallow depth: 1Y / 2Y / max-available cumulative.
@@ -3901,6 +3981,7 @@ def _value_created(bundle, retained_ttm, price_now):
                     "retained_earnings": retained_ttm,
                     "value_created": (price_now - last_fy_price) / retained_ttm,
                     "window": f"{_fy_end(eps_series[0][0])} \u2192 today",
+                    "estimated": retained_ttm_estimated,
                 }
         entry = _fy_window(2, "2Y")
         if entry:
@@ -3922,6 +4003,8 @@ def _value_created(bundle, retained_ttm, price_now):
                     "retained_earnings": re_val,
                     "value_created": (price_now - start_price) / re_val,
                     "window": f"{_fy_end(eps_series[-1][0])} \u2192 today",
+                    "estimated": retained_ttm_estimated or any(
+                        estimated_by_year.get(y, False) for y, _ in eps_series),
                 }
 
     if not out:
@@ -3931,14 +4014,20 @@ def _value_created(bundle, retained_ttm, price_now):
 
 
 def _ten_year_retained(bundle):
-    """(value, years_used). Sum of (EPS_y - DPS_y) over up to 10 fiscal
-    years, excluding TTM."""
-    eps_series = [(y, v) for y, v in _eps_series(bundle) if v is not None][:10]
-    if not eps_series:
-        return None, 0
+    """(value, years_used, estimated). Sum of (EPS_y - DPS_y) over up to
+    10 fiscal years, excluding TTM. `estimated` (TASK 94a, Director
+    review, 4 Dec 2026) is True if ANY of the fiscal years summed used
+    an estimated EPS - either that specific year's own "computed_
+    current_shares" fallback tier, or the share-class/ADR basis guard
+    firing for this bundle as a whole (see _eps_series_estimated()'s
+    own docstring)."""
+    rows = [(y, v, est) for y, v, est in _eps_series_estimated(bundle)[0] if v is not None][:10]
+    if not rows:
+        return None, 0, False
     dps_by_year = _dividends_per_share_by_year(bundle.get("dividends") or {})
-    total = sum(eps - dps_by_year.get(y, 0.0) for y, eps in eps_series)
-    return total, len(eps_series)
+    total = sum(v - dps_by_year.get(y, 0.0) for y, v, _ in rows)
+    estimated = any(est for _, _, est in rows)
+    return total, len(rows), estimated
 
 
 def _build_retained_earnings(bundle, ticker, ref):
@@ -3957,16 +4046,37 @@ def _build_retained_earnings(bundle, ticker, ref):
 
     metrics = []
 
-    def add(label, value, fmt, flagged=False):
+    def add(label, value, fmt, flagged=False, extra_note=""):
         if value is None:
             return
-        metrics.append(_metric(ref, "Retained Earnings", label, ticker, value, fmt, flagged=flagged))
+        metrics.append(_metric(ref, "Retained Earnings", label, ticker, value, fmt, flagged=flagged,
+                                extra_note=extra_note))
+
+    # TASK 94a (Director review, 4 Dec 2026, item 2): "What this
+    # measures" note for the EPS (TTM) figure itself - which of the
+    # two reasons (if either) this figure isn't a plainly-reported
+    # Basic/Diluted EPS row. Guard-fired takes priority (the more
+    # urgent explanation - the whole per-share basis may not even
+    # match this listing) over the plainer "we computed this" note;
+    # neither fires for a reported-row company, which gets no note at
+    # all, same as before this task.
+    _, _, _eps_basis_mismatch_now = _eps_ttm_core(bundle, ticker=ticker)
+    _fy_detailed_now = _eps_series_detailed(bundle)
+    _latest_eps_method = _fy_detailed_now[0][2] if _fy_detailed_now else None
+    if _eps_basis_mismatch_now:
+        eps_ttm_note = ("Per-share basis differs from this listing (share class / ADR) - "
+                         "treat as estimated.")
+    elif _latest_eps_method == "computed_avg_shares":
+        eps_ttm_note = ("Calculated from net income / weighted average shares (Yahoo no "
+                         "longer reports EPS directly).")
+    else:
+        eps_ttm_note = ""
 
     add("Share Price", price, "cur")
     add("52 Week High", info.get("fiftyTwoWeekHigh"), "cur")
     add("52 Week Low", info.get("fiftyTwoWeekLow"), "cur")
     add("Market Cap (TTM)", mcap, "cur")
-    add("EPS (TTM)", trailing_eps, "cur", flagged=eps_ttm_flagged)
+    add("EPS (TTM)", trailing_eps, "cur", flagged=eps_ttm_flagged, extra_note=eps_ttm_note)
     add("Dividend (TTM)", div_ttm, "cur", flagged=div_ttm_flagged)
     add("Ratio P/(E-D)", ratio_p_ed, "x", flagged=div_ttm_flagged or eps_ttm_flagged)
     add("Dividend Yield (TTM)", (div_ttm / price) if (div_ttm is not None and price) else None, "pct", flagged=div_ttm_flagged)
@@ -3981,10 +4091,11 @@ def _build_retained_earnings(bundle, ticker, ref):
     # 1.62 - 0.93 = 0.69), the format never did. A negative value here is
     # a real, possible result (trailing payout > 100%), not a bug.
     add("Retained Earnings (TTM)", retained_ttm, "cur", flagged=True)
-    ten_yr_re, ten_yr_n = _ten_year_retained(bundle)
-    add("10Y Retained Earnings (From Last FY)", ten_yr_re, "cur", flagged=(ten_yr_n < 10))
+    ten_yr_re, ten_yr_n, ten_yr_estimated = _ten_year_retained(bundle)
+    add("10Y Retained Earnings (From Last FY)", ten_yr_re, "cur",
+        flagged=(ten_yr_n < 10) or ten_yr_estimated)
 
-    value_created = _value_created(bundle, retained_ttm, price)
+    value_created = _value_created(bundle, retained_ttm, price, retained_ttm_estimated=eps_ttm_flagged)
     return {"metrics": metrics, "value_created": {ticker: value_created} if value_created else {}}
 
 
@@ -3994,9 +4105,23 @@ def _build_retained_earnings(bundle, ticker, ref):
 
 def _build_earnings_trends(bundle, ticker, ref):
     info = bundle.get("info") or {}
-    fy_eps = [(y, v) for y, v in _eps_series(bundle) if v is not None]  # fiscal years only, no TTM
-    trailing_eps, _ = _eps_ttm(bundle, ticker=ticker)
+    # TASK 94a (Director review, 4 Dec 2026, item 1): fy_estimated_by_
+    # year carries, per fiscal year, whether that year's own EPS used
+    # the no-average-shares fallback tier OR the share-class/ADR basis
+    # guard fires for this bundle as a whole (basis_mismatch - once it
+    # fires, every fiscal year is marked, not just the one that tripped
+    # it) - see _eps_series_estimated()'s own docstring. Used below to
+    # mark the "EPS by Year"/"PE Ratio by Year" chart bars AND the "PE
+    # Ratio Average"/"PE Ratio Average 3 Years" metrics, wherever a
+    # point/figure actually draws on an estimated year.
+    _fy_rows, basis_mismatch = _eps_series_estimated(bundle, ticker=ticker)
+    fy_eps = [(y, v) for y, v, _est in _fy_rows if v is not None]  # fiscal years only, no TTM
+    fy_estimated_by_year = {y: est for y, v, est in _fy_rows if v is not None}
+    trailing_eps, eps_ttm_flagged = _eps_ttm(bundle, ticker=ticker)
     full_eps = ([("TTM", trailing_eps)] if trailing_eps is not None else []) + fy_eps
+    full_estimated = ([eps_ttm_flagged] if trailing_eps is not None else []) + [
+        fy_estimated_by_year.get(y, False) for y, _ in fy_eps
+    ]
     year_end_prices = _year_end_prices(bundle["prices_10y"], bundle["income"])
     price_now = info.get("currentPrice") or info.get("regularMarketPrice")
 
@@ -4022,18 +4147,25 @@ def _build_earnings_trends(bundle, ticker, ref):
             eps_growth.append((y, (v - v0) / abs(v0)))
 
     pe_series = []
-    for y, eps in full_eps:
+    pe_estimated = []
+    for idx, (y, eps) in enumerate(full_eps):
         p = price_now if y == "TTM" else year_end_prices.get(y)
         if p is not None and eps:
             pe_series.append((y, p / eps))
+            pe_estimated.append(full_estimated[idx])
 
     series = {}
     if full_eps:
-        series["eps"] = {"years": [y for y, _ in full_eps], "values": [v for _, v in full_eps]}
+        # TASK 94a: "estimated" is a per-point bool list, same order as
+        # "years"/"values" - a point whose own EPS was estimated (see
+        # full_estimated's own construction above).
+        series["eps"] = {"years": [y for y, _ in full_eps], "values": [v for _, v in full_eps],
+                          "estimated": full_estimated}
     if eps_growth:
         series["eps_growth"] = {"years": [y for y, _ in eps_growth], "values": [v for _, v in eps_growth]}
     if pe_series:
-        series["pe_ratio"] = {"years": [y for y, _ in pe_series], "values": [v for _, v in pe_series]}
+        series["pe_ratio"] = {"years": [y for y, _ in pe_series], "values": [v for _, v in pe_series],
+                               "estimated": pe_estimated}
 
     fy_vals = [v for _, v in fy_eps]
     n_fy = len(fy_vals)
@@ -4161,8 +4293,21 @@ def _build_earnings_trends(bundle, ticker, ref):
 
     avg_pe = _avg_pe_4pt(bundle)
     pe_avg_3y_by_eps = _pe_avg_3y_by_eps(bundle)
-    add("PE Ratio Average", avg_pe, "x")
-    add("PE Ratio Average 3 Years", pe_avg_3y_by_eps, "x")
+    # TASK 94a (Director review, 4 Dec 2026, item 1): "PE Ratio Average"
+    # draws on TTM + the first 3 FY points (_avg_pe_4pt's own "last 4
+    # points" window); "PE Ratio Average 3 Years" on TTM + the first 2
+    # (_pe_avg_3y_by_eps's own window) - flagged when the TTM point or
+    # any FY point actually within that window was estimated. fy_eps is
+    # already filtered to non-None values, the same near-exact window
+    # both functions themselves draw from in the overwhelmingly common
+    # case (no gaps in the fiscal-year series) - a reasonable approx
+    # for a disclosure flag, never changing either VALUE.
+    avg_pe_flagged = eps_ttm_flagged or any(
+        fy_estimated_by_year.get(y, False) for y, _ in fy_eps[:3])
+    pe_avg_3y_flagged = eps_ttm_flagged or any(
+        fy_estimated_by_year.get(y, False) for y, _ in fy_eps[:2])
+    add("PE Ratio Average", avg_pe, "x", flagged=avg_pe_flagged)
+    add("PE Ratio Average 3 Years", pe_avg_3y_by_eps, "x", flagged=pe_avg_3y_flagged)
 
     pe_ratio_refs = None
     if pe_avg_3y_by_eps is not None or avg_pe is not None:

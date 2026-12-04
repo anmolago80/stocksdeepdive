@@ -38,8 +38,14 @@ FAKE_INCOME_DF = object()  # opaque - _statement_col_dates is mocked directly be
 FY_DATES = {y: datetime.date(int(y), 6, 30) for y in YEARS}
 
 
-def _fake_eps_series(bundle):
-    return [(y, EPS_BY_YEAR[y]) for y in YEARS]
+# TASK 94a (Director review, 4 Dec 2026): _value_created() now reads
+# through _eps_series_estimated() (rows, basis_mismatch), not
+# _eps_series() directly - mocked here instead, same fake EPS values,
+# "estimated"/basis_mismatch always False (this file's own fixtures
+# predate and are unrelated to that task - nothing here cares about
+# the estimated flag, so it's never True).
+def _fake_eps_series_estimated(bundle, ticker=None):
+    return [(y, EPS_BY_YEAR[y], False) for y in YEARS], False
 
 
 def _fake_year_end_prices(prices_10y, statement_df=None):
@@ -56,7 +62,7 @@ BUNDLE = {"income": FAKE_INCOME_DF, "dividends": {"dates": [], "amounts": []}, "
 
 
 def _run(retained_ttm, price_now, ttm_overlaps):
-    with mock.patch.object(ace, "_eps_series", side_effect=_fake_eps_series), \
+    with mock.patch.object(ace, "_eps_series_estimated", side_effect=_fake_eps_series_estimated), \
          mock.patch.object(ace, "_year_end_prices", side_effect=_fake_year_end_prices), \
          mock.patch.object(ace, "_statement_col_dates", side_effect=_fake_col_dates), \
          mock.patch.object(ace, "_ttm_overlaps_latest_fy", return_value=ttm_overlaps):
@@ -81,7 +87,8 @@ print("[fy_window_price_anchor_fixed] a 2Y window's price now spans the SAME 2 y
       f"1-year-short anchor (2025->2026, {_old_buggy_value_created:.4f}) OK")
 
 # ---- Bug 1 boundary: a window with NO year before it can't render (no faking) ----
-with mock.patch.object(ace, "_eps_series", side_effect=lambda b: [(y, EPS_BY_YEAR[y]) for y in YEARS[:2]]), \
+with mock.patch.object(ace, "_eps_series_estimated",
+                        side_effect=lambda b, ticker=None: ([(y, EPS_BY_YEAR[y], False) for y in YEARS[:2]], False)), \
      mock.patch.object(ace, "_year_end_prices", side_effect=_fake_year_end_prices), \
      mock.patch.object(ace, "_statement_col_dates", side_effect=lambda df: [(y, FY_DATES[y]) for y in YEARS[:2]] if df is FAKE_INCOME_DF else []), \
      mock.patch.object(ace, "_ttm_overlaps_latest_fy", return_value=False):
