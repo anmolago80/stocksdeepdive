@@ -132,6 +132,72 @@ _SNAPSHOT_ANNUAL_LABELS = {
 _MAX_ANNUAL_YEARS = 4
 
 
+def _annual_fiscal_years(df):
+    """TASK 90c (Director-directed, 4 Dec 2026, fiscal-year alignment
+    fix) - the ISO "YYYY-MM-DD" date each of `df`'s own columns
+    actually carries, most-recent-first (the SAME order/length
+    fcf_valuation_engine._row()'s own values list is in, since both
+    walk df.columns in the same order), capped at _MAX_ANNUAL_YEARS so
+    a (values, years) pair built from the same df is always the same
+    length. None for a missing/empty df - mirrors _row()'s own
+    "nothing to capture" contract, and _align_common_fiscal_years()
+    below treats a missing years list as "can't verify alignment"."""
+    if df is None or getattr(df, "empty", True):
+        return None
+    out = []
+    for c in list(df.columns)[:_MAX_ANNUAL_YEARS]:
+        try:
+            out.append(c.date().isoformat())
+        except Exception:
+            out.append(str(c))
+    return out or None
+
+
+def _align_common_fiscal_years(*series):
+    """TASK 90c (Director-directed, 4 Dec 2026) - Director review:
+    rising_stars_snapshot (cashflow_df, captured every night) and
+    rising_stars_income_cache (income_stmt, fetched conditionally and
+    cached up to RISING_STARS_INCOME_CACHE_MAX_AGE_DAYS) are refreshed
+    on INDEPENDENT schedules. A gate/scoring function that zips two
+    annual arrays from different sources index-by-index (index 0 =
+    "now", index 2 = "2 years ago") silently assumes both arrays'
+    index 0 is the SAME fiscal year - but if one statement rolls
+    forward a year before the other is refreshed, that's false, and
+    every ratio/CAGR computed from the pair is comparing two different
+    fiscal years without anyone knowing.
+
+    `series`: value_list_1, years_list_1, value_list_2, years_list_2,
+    [...] - each (values, years) pair already length-matched to each
+    other (as this module's own capture functions always build them -
+    _annual_fiscal_years() above walks the SAME df.columns _row() own
+    values came from). Realigns every series to ONLY the fiscal years
+    present in ALL of them, most-recent-first (the latest common year
+    becomes index 0 of every returned list - never a raw, possibly-
+    mismatched array position; a 2-years-back lookup against the
+    realigned lists then falls back the same way _historical_index()
+    already does whenever history is short, exactly as before this
+    task - only WHICH year "index 0"/"index 2" mean has changed).
+
+    Returns a tuple of aligned value lists, one per input series - all
+    of them empty if any input is missing/empty or there is no fiscal
+    year common to every series at all, which every caller already
+    reads the same way a missing/empty annual array reads: "no_data"."""
+    pairs = [(series[i], series[i + 1]) for i in range(0, len(series), 2)]
+    if any(not values or not years for values, years in pairs):
+        return tuple([] for _ in pairs)
+    common = set(pairs[0][1])
+    for _, years in pairs[1:]:
+        common &= set(years)
+    if not common:
+        return tuple([] for _ in pairs)
+    ordered_common = [y for y in pairs[0][1] if y in common]
+    aligned = []
+    for values, years in pairs:
+        idx_by_year = {y: i for i, y in enumerate(years)}
+        aligned.append([values[idx_by_year[y]] for y in ordered_common])
+    return tuple(aligned)
+
+
 def rising_stars_raw_capture(info, cashflow_df, most_recent_quarter):
     """nightly_scan.analyze_ticker_lite()'s own `info`/`cashflow_df`
     (already fetched for every scanned ticker, no new call) plus its
@@ -179,6 +245,11 @@ def rising_stars_raw_capture(info, cashflow_df, most_recent_quarter):
     }
     for field, labels in _SNAPSHOT_ANNUAL_LABELS.items():
         out[field] = _annual(labels)
+    # TASK 90c (4 Dec 2026): all 5 annual arrays above come from this
+    # SAME cashflow_df, so one shared fiscal-year label list (its own
+    # columns) covers every one of them - see _annual_fiscal_years()'s
+    # own docstring for why this is captured at all.
+    out["snapshot_fiscal_years"] = _annual_fiscal_years(cashflow_df)
     return out
 
 
@@ -301,6 +372,10 @@ def extract_income_annual_fields(income_df):
     for field, labels in _INCOME_CACHE_ANNUAL_LABELS.items():
         values = fcf_valuation_engine._row(income_df, labels)
         out[field] = values[:_MAX_ANNUAL_YEARS] if values else None
+    # TASK 90c (4 Dec 2026): all 5 annual arrays above come from this
+    # SAME income_df, so one shared fiscal-year label list covers
+    # every one of them - see _annual_fiscal_years()'s own docstring.
+    out["income_fiscal_years"] = _annual_fiscal_years(income_df)
     return out
 
 
@@ -383,7 +458,22 @@ def gate_owner_earnings_before_growth(data):
     back", never "nothing to compute". OCF or D&A missing is still
     "no_data" - those are the genuinely required inputs this gate can't
     run without. "no_data"'s own value names which one is missing, for
-    the near-miss list's own display (TASK 90d item 3)."""
+    the near-miss list's own display (TASK 90d item 3).
+
+    TASK 90c (4 Dec 2026): ocf_annual/da_annual always come from the
+    SAME snapshot fetch (cashflow_df), so they're always mutually
+    aligned already - only rd_annual (income-cache-sourced, refreshed
+    on an independent schedule) can be a fiscal year out of step with
+    them. When both sources' own fiscal-year label lists are on file,
+    rd is realigned to the years actually common to both statements
+    before being zipped against ocf/da; no common year at all falls
+    back to treating R&D as absent (this gate's own existing "missing
+    R&D = 0" rule), rather than failing the gate over an optional
+    input two out-of-step fetch nights happen to share no overlap for.
+    Missing fiscal-year labels on one/both sources (an older snapshot/
+    cache row captured before this task) falls back to the original,
+    purely positional combination - unchanged until that row's own
+    next refresh backfills the labels."""
     ocf_annual = _annual_or_none(data, "ocf_annual")
     da_annual = _annual_or_none(data, "da_annual")
     if not ocf_annual:
@@ -391,9 +481,22 @@ def gate_owner_earnings_before_growth(data):
     if not da_annual:
         return {"passed": False, "reason": "no_data", "value": {"missing": "D&A"}}
     rd_annual = _annual_or_none(data, "research_and_development_annual")
-    n = min(len(ocf_annual), len(da_annual), len(rd_annual)) if rd_annual is not None \
-        else min(len(ocf_annual), len(da_annual))
-    series = [ocf_annual[i] + (rd_annual[i] if rd_annual is not None else 0.0) - da_annual[i]
+
+    aligned_ocf, aligned_da, aligned_rd = ocf_annual, da_annual, rd_annual
+    if rd_annual is not None:
+        snap_years = data.get("snapshot_fiscal_years")
+        income_years = data.get("income_fiscal_years")
+        if snap_years and income_years:
+            a_ocf, a_da, a_rd = _align_common_fiscal_years(
+                ocf_annual, snap_years, da_annual, snap_years, rd_annual, income_years)
+            if a_ocf:
+                aligned_ocf, aligned_da, aligned_rd = a_ocf, a_da, a_rd
+            else:
+                aligned_rd = None
+
+    n = min(len(aligned_ocf), len(aligned_da), len(aligned_rd)) if aligned_rd is not None \
+        else min(len(aligned_ocf), len(aligned_da))
+    series = [aligned_ocf[i] + (aligned_rd[i] if aligned_rd is not None else 0.0) - aligned_da[i]
               for i in range(n)]
     if series[0] > 0:
         return {"passed": True, "reason": "ok", "value": {"owner_earnings": series}}
@@ -438,17 +541,41 @@ def gate_capex_scaling(data):
     them (None/zero revenue, zero capex in the historical year with a
     non-asset-light later year, which would require dividing by zero
     capex growth), FAILS with reason "no_data" - never guessed, same
-    rule as every other gate."""
+    rule as every other gate.
+
+    TASK 90c (4 Dec 2026): capex_annual (snapshot) and total_revenue_
+    annual (income cache) are refreshed on independent schedules, so
+    - unlike this docstring's own older note above about "no literal
+    per-value fiscal-year date to cross-check against" - they now DO
+    each carry one (snapshot_fiscal_years/income_fiscal_years). When
+    both are on file, "now"/"2 years ago" are resolved by the fiscal
+    year actually common to both statements, never a raw array
+    position; no common year at all is "no_data", same as a missing
+    array. Missing fiscal-year labels on one/both sources (an older
+    snapshot/cache row from before this task) falls back to the
+    original positional combination - unchanged until that row's own
+    next refresh backfills the labels."""
     g = RISING_STARS_GATES
     capex_annual = _annual_or_none(data, "capex_annual")
     rev_annual = _annual_or_none(data, "total_revenue_annual")
     if not capex_annual or not rev_annual:
         return {"passed": False, "reason": "no_data", "value": None}
-    idx = _historical_index(min(len(capex_annual), len(rev_annual)), 2)
+
+    snap_years = data.get("snapshot_fiscal_years")
+    income_years = data.get("income_fiscal_years")
+    if snap_years and income_years:
+        aligned_capex, aligned_rev = _align_common_fiscal_years(
+            capex_annual, snap_years, rev_annual, income_years)
+        if not aligned_capex:
+            return {"passed": False, "reason": "no_data", "value": None}
+    else:
+        aligned_capex, aligned_rev = capex_annual, rev_annual
+
+    idx = _historical_index(min(len(aligned_capex), len(aligned_rev)), 2)
     if idx is None:
         return {"passed": False, "reason": "no_data", "value": None}
-    capex_now, capex_past = capex_annual[0], capex_annual[idx]
-    rev_now, rev_past = rev_annual[0], rev_annual[idx]
+    capex_now, capex_past = aligned_capex[0], aligned_capex[idx]
+    rev_now, rev_past = aligned_rev[0], aligned_rev[idx]
     if capex_now is None or capex_past is None or not rev_now or not rev_past:
         return {"passed": False, "reason": "no_data", "value": None}
 
@@ -685,14 +812,40 @@ def rising_stars_score(survivor_data):
         )
         if not (rev_annual and len(rev_annual) >= 3 and ocf_annual and capex_annual and da_annual):
             return None
-        n = min(len(ocf_annual), len(capex_annual), len(da_annual))
-        if rd_annual is not None:
-            n = min(n, len(rd_annual))
+
+        # TASK 90c (4 Dec 2026): revenue_added/spend_2y mix a snapshot-
+        # sourced pair (capex/da) with an income-cache-sourced pair
+        # (revenue, optionally R&D), refreshed on independent
+        # schedules - realign all of them to the fiscal years actually
+        # common to both statements before indexing "now"/"1 year
+        # ago"/"2 years ago", same fix as gate_capex_scaling()'s own
+        # docstring explains. Missing fiscal-year labels on one/both
+        # sources (an older snapshot/cache row from before this task)
+        # falls back to the original positional combination.
+        snap_years = data.get("snapshot_fiscal_years")
+        income_years = data.get("income_fiscal_years")
+        if snap_years and income_years:
+            if rd_annual is not None:
+                aligned_capex, aligned_da, aligned_rev, aligned_rd = _align_common_fiscal_years(
+                    capex_annual, snap_years, da_annual, snap_years,
+                    rev_annual, income_years, rd_annual, income_years)
+            else:
+                aligned_capex, aligned_da, aligned_rev = _align_common_fiscal_years(
+                    capex_annual, snap_years, da_annual, snap_years, rev_annual, income_years)
+                aligned_rd = None
+            if not aligned_capex:
+                return None
+        else:
+            aligned_capex, aligned_da, aligned_rev, aligned_rd = capex_annual, da_annual, rev_annual, rd_annual
+
+        n = min(len(aligned_capex), len(aligned_da), len(aligned_rev))
+        if aligned_rd is not None:
+            n = min(n, len(aligned_rd))
         if n < 3:
             return None
-        revenue_added = rev_annual[0] - rev_annual[2]
+        revenue_added = aligned_rev[0] - aligned_rev[2]
         spend_2y = sum(
-            (rd_annual[i] if rd_annual is not None else 0.0) + abs(capex_annual[i]) - da_annual[i]
+            (aligned_rd[i] if aligned_rd is not None else 0.0) + abs(aligned_capex[i]) - aligned_da[i]
             for i in (0, 1)
         )
         if spend_2y <= 0:

@@ -125,6 +125,27 @@ def _conn():
         conn.execute("ALTER TABLE rising_stars_snapshot ADD COLUMN first_trade_date TEXT")
     except sqlite3.OperationalError:
         pass
+    # TASK 90c (Director-directed, 4 Dec 2026, fiscal-year alignment
+    # fix): the snapshot (cashflow_df, captured every night) and the
+    # income cache (income_stmt, fetched conditionally and cached up
+    # to RISING_STARS_INCOME_CACHE_MAX_AGE_DAYS) are refreshed on
+    # independent schedules - their own annual arrays can silently
+    # drift a fiscal year apart. Each table now also stores the ISO
+    # date (most-recent-first, same order/length as its own annual
+    # arrays) its own statement's columns actually carry, so rising_
+    # stars_engine.py can align two series by their REAL fiscal year
+    # instead of assuming index 0 of one array is the same year as
+    # index 0 of another. Guarded ALTER, same reason as first_trade_
+    # date above (both tables' own CREATE TABLE IF NOT EXISTS may
+    # already be live on production without this column).
+    try:
+        conn.execute("ALTER TABLE rising_stars_snapshot ADD COLUMN snapshot_fiscal_years_json TEXT")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        conn.execute("ALTER TABLE rising_stars_income_cache ADD COLUMN income_fiscal_years_json TEXT")
+    except sqlite3.OperationalError:
+        pass
     return conn
 
 
@@ -138,7 +159,7 @@ def save_snapshot(rows, as_of):
     list, left NULL if None/absent (never an empty list standing in
     for "missing")."""
     cols = (["ticker", "as_of"] + list(_SNAPSHOT_INFO_FIELDS) + list(_SNAPSHOT_TEXT_FIELDS)
-            + [f"{f}_json" for f in _SNAPSHOT_ANNUAL_FIELDS])
+            + [f"{f}_json" for f in _SNAPSHOT_ANNUAL_FIELDS] + ["snapshot_fiscal_years_json"])
     placeholders = ", ".join("?" for _ in cols)
     sql = f"INSERT OR REPLACE INTO rising_stars_snapshot ({', '.join(cols)}) VALUES ({placeholders})"
     with _conn() as conn:
@@ -154,6 +175,8 @@ def save_snapshot(rows, as_of):
             for f in _SNAPSHOT_ANNUAL_FIELDS:
                 v = row.get(f)
                 values.append(json.dumps(v) if v is not None else None)
+            fy = row.get("snapshot_fiscal_years")
+            values.append(json.dumps(fy) if fy is not None else None)
             conn.execute(sql, values)
 
 
@@ -166,6 +189,8 @@ def _snapshot_row_to_dict(r):
     for f in _SNAPSHOT_ANNUAL_FIELDS:
         raw = r[f"{f}_json"]
         out[f] = json.loads(raw) if raw is not None else None
+    raw_fy = r["snapshot_fiscal_years_json"]
+    out["snapshot_fiscal_years"] = json.loads(raw_fy) if raw_fy is not None else None
     return out
 
 
@@ -195,13 +220,15 @@ def save_income_cache(ticker, fields, fetched_at, most_recent_quarter):
     rising_stars_engine.py's own staleness check decides whether to
     re-fetch and call this again, not this function)."""
     cols = ["ticker", "fetched_at", "most_recent_quarter_at_fetch"] + [
-        f"{f}_json" for f in _INCOME_CACHE_ANNUAL_FIELDS]
+        f"{f}_json" for f in _INCOME_CACHE_ANNUAL_FIELDS] + ["income_fiscal_years_json"]
     placeholders = ", ".join("?" for _ in cols)
     sql = f"INSERT OR REPLACE INTO rising_stars_income_cache ({', '.join(cols)}) VALUES ({placeholders})"
     values = [ticker, fetched_at, most_recent_quarter]
     for f in _INCOME_CACHE_ANNUAL_FIELDS:
         v = fields.get(f)
         values.append(json.dumps(v) if v is not None else None)
+    fy = fields.get("income_fiscal_years")
+    values.append(json.dumps(fy) if fy is not None else None)
     with _conn() as conn:
         conn.execute(sql, values)
 
@@ -214,6 +241,8 @@ def _income_cache_row_to_dict(r):
     for f in _INCOME_CACHE_ANNUAL_FIELDS:
         raw = r[f"{f}_json"]
         out[f] = json.loads(raw) if raw is not None else None
+    raw_fy = r["income_fiscal_years_json"]
+    out["income_fiscal_years"] = json.loads(raw_fy) if raw_fy is not None else None
     return out
 
 
