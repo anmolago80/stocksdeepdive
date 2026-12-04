@@ -50,8 +50,6 @@ import sys
 import tempfile
 from unittest import mock
 
-import pandas as pd
-
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
@@ -117,13 +115,32 @@ check('trading_currency_for("EQNR.OL") == "NOK"',
 # PART 3: fetch_oseax() against a production-shaped CSV fixture, and
 # the row-count mismatch guard.
 # ======================================================================
-def _oseax_csv_text(tickers, sector_col_name="Sector"):
-    df = pd.DataFrame({
-        "Symbol": tickers,
-        "Name": [f"Company {t}" for t in tickers],
-        sector_col_name: ["Energy"] * len(tickers),
-    })
-    return df.to_csv(index=False)
+_OSEAX_CANARY_SYMBOLS = ("EQNR", "DNB", "KOG", "MOWI", "KCC")
+
+
+def _oseax_csv_text(tickers, date_line="03 Dec 2026"):
+    """TASK 93a (Director review, 4 Dec 2026): the REAL Euronext XOSL
+    file shape - 3 title lines before the header, ";"-delimited,
+    Symbol/ISIN/Market/Currency/Turnover columns - replaces this
+    file's own original fixture (a bare comma CSV with "Symbol"/
+    "Sector" on row 1), which is exactly the oversimplified shape the
+    Director's review found doesn't match the real download at all
+    (see tests/test_director_task93a_oseax_real_format.py for the
+    dedicated, comprehensive coverage of that real shape - this
+    function just needs to produce something fetch_oseax() actually
+    accepts now). Always includes the 5 canary tickers, since fetch_
+    oseax()'s own health check requires at least one of them present
+    before it will trust ANY fixture, real-shaped or not."""
+    lines = [
+        "European Equities", date_line,
+        "All datapoints provided as of end of last active trading day",
+        "Symbol;ISIN;Name;Market;Currency;Turnover",
+    ]
+    for t in _OSEAX_CANARY_SYMBOLS:
+        lines.append(f"{t};NO0010000000;{t} Company;Oslo Børs;NOK;1000000")
+    for i, t in enumerate(tickers):
+        lines.append(f"{t};NO00200{i:05d};Company {t};Oslo Børs;NOK;{100000 + i}")
+    return "\n".join(lines)
 
 
 class _FakeResp:
@@ -134,25 +151,26 @@ class _FakeResp:
         pass
 
 
-_oseax_tickers_in = [f"OS{i:03d}" for i in range(200)]
-_oseax_csv = _oseax_csv_text(_oseax_tickers_in)
-with mock.patch.object(se, "requests") as _mock_requests:
-    _mock_requests.get.return_value = _FakeResp(_oseax_csv)
-    se.fetch_oseax.clear()
-    _df_oseax = se.fetch_oseax()
-check("fetch_oseax(): 200-row production-shaped CSV fixture -> 200 tickers, all "
-      "normalised to .OL",
-      _df_oseax is not None and len(_df_oseax) == 200
-      and set(_df_oseax["Ticker"]) == {f"{t}.OL" for t in _oseax_tickers_in})
-check("fetch_oseax(): Sector column carried through",
-      _df_oseax is not None and set(_df_oseax["Sector"].dropna()) == {"Energy"})
+_oseax_tickers_in = [f"OS{i:03d}" for i in range(195)]  # + 5 canaries = 200 total
 
+# TASK 93a (Director review, 4 Dec 2026): the failure-mode checks below
+# (too few/too many/network failure) run BEFORE the success check -
+# fetch_oseax() now falls back to source_health_store's own last-
+# known-good on a failed health check (same style as fetch_asx_
+# listed_companies()), so once a success has been recorded, a LATER
+# failure no longer returns bare None at all - it returns that last-
+# known-good instead (see tests/test_director_task93a_oseax_real_
+# format.py's own PART 4 for that fallback behaviour, verified
+# directly). These three checks need a genuinely EMPTY source_health_
+# store (nothing has ever succeeded yet) to test the bare-None path,
+# so they must run first in this file.
 _too_few_csv = _oseax_csv_text([f"OS{i:03d}" for i in range(10)])
 with mock.patch.object(se, "requests") as _mock_requests:
     _mock_requests.get.return_value = _FakeResp(_too_few_csv)
     se.fetch_oseax.clear()
     _df_too_few = se.fetch_oseax()
-check("fetch_oseax(): 10 rows (below min_rows=150) returns None - never a partial list",
+check("fetch_oseax(): 15 rows (10 + 5 canaries, below min_rows=150) returns None - "
+      "never a partial list (nothing to fall back to yet)",
       _df_too_few is None)
 
 _too_many_csv = _oseax_csv_text([f"OS{i:04d}" for i in range(400)])
@@ -160,15 +178,38 @@ with mock.patch.object(se, "requests") as _mock_requests:
     _mock_requests.get.return_value = _FakeResp(_too_many_csv)
     se.fetch_oseax.clear()
     _df_too_many = se.fetch_oseax()
-check("fetch_oseax(): 400 rows (above max_rows=260) returns None too",
+check("fetch_oseax(): 405 rows (above max_rows=260) returns None too (nothing to "
+      "fall back to yet)",
       _df_too_many is None)
 
 with mock.patch.object(se, "requests") as _mock_requests:
     _mock_requests.get.side_effect = RuntimeError("network unavailable")
     se.fetch_oseax.clear()
+    _df_network_fail_first = se.fetch_oseax()
+check("fetch_oseax(): a network failure with nothing ever recorded yet returns "
+      "None, never raises",
+      _df_network_fail_first is None)
+
+_oseax_csv = _oseax_csv_text(_oseax_tickers_in)
+with mock.patch.object(se, "requests") as _mock_requests:
+    _mock_requests.get.return_value = _FakeResp(_oseax_csv)
+    se.fetch_oseax.clear()
+    _df_oseax = se.fetch_oseax()
+check("fetch_oseax(): 200-row (195 + 5 canaries) production-shaped CSV fixture -> "
+      "200 tickers, all normalised to .OL",
+      _df_oseax is not None and len(_df_oseax) == 200
+      and {f"{t}.OL" for t in _oseax_tickers_in} <= set(_df_oseax["Ticker"]))
+check("fetch_oseax(): Sector is None for every row (the real Euronext file carries "
+      "no Sector/Industry column at all)",
+      _df_oseax is not None and _df_oseax["Sector"].isna().all())
+
+with mock.patch.object(se, "requests") as _mock_requests:
+    _mock_requests.get.side_effect = RuntimeError("network unavailable")
+    se.fetch_oseax.clear()
     _df_network_fail = se.fetch_oseax()
-check("fetch_oseax(): a network failure returns None, never raises",
-      _df_network_fail is None)
+check("fetch_oseax(): a network failure now falls back to the just-recorded "
+      "last-known-good (200 rows), never raises",
+      _df_network_fail is not None and len(_df_network_fail) == 200)
 
 
 # ======================================================================

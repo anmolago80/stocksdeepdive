@@ -85,7 +85,7 @@ import os
 import re
 import time
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
 
 import pandas as pd
@@ -3546,41 +3546,91 @@ def fetch_omxs30():
 # the Director's own instruction names Euronext's XOSL download
 # specifically (Oslo Børs became "Euronext Oslo" after Euronext's 2019
 # acquisition; XOSL is its MIC code), not a Wikipedia constituents
-# table like the five markets above - Euronext's own live-markets site
-# publishes a CSV download of the equities listed on each of its
-# markets, filtered by `mics`. Same "never build a constituent list
-# from memory" rule as every other universe here applies regardless of
-# source: a failed download/parse simply means this universe doesn't
-# scan tonight, falling back to the last-known-good disk list exactly
-# like DAX/CAC 40/AEX/SMI/OMX Stockholm 30 above.
+# table like the five markets above. Same "never build a constituent
+# list from memory" rule as every other universe here applies
+# regardless of source: a failed download/parse simply means this
+# universe doesn't scan tonight, falling back to source_health_store's
+# own last-known-good snapshot (TASK 93a below), same mechanism
+# fetch_asx_listed_companies() already uses.
 #
-# UNVERIFIED FROM THIS SANDBOX, same disclosure as every other live
-# feed added here with no outbound network access to confirm it: the
-# exact download URL/query-string and the exact CSV column names below
-# are this session's best-researched attempt, not a live-confirmed
-# response - exactly the same starting point DAX/CAC 40/AEX/SMI/OMXS30
-# themselves had (see this file's own module comment above fetch_dax())
-# before their first real nightly scan. _find_column()'s tolerant,
-# name-based lookup (never a fixed position) and the min_rows/max_rows
-# bounds below are written defensively for exactly that reason, same
-# as every other fetcher in this module; if the URL/shape turns out to
-# be wrong, the first real Railway log line after deploy is what
-# actually confirms it - report back to the Director with the exact
-# failure (same iterative-fix pattern this module's own ECB/Riksbank
-# host/series-id corrections already followed), never guess a second
-# time in its place.
+# TASK 93a (Director review, 4 Dec 2026): TASK 93's own first pass used
+# plain pd.read_csv() straight against the response text, assuming a
+# clean, comma-delimited file with the header on row 1 - the REAL
+# Euronext XOSL download instead carries 3 title lines before the
+# header ("European Equities", a date line, "All datapoints provided
+# as of end of last active trading day") and is semicolon-delimited,
+# so "Symbol" was never found and this universe never actually loaded.
+# Fixed below: the delimiter is detected rather than assumed, the
+# header is located by CONTENT (a line carrying both "Symbol" and
+# "ISIN", same discipline fetch_asx_listed_companies() already uses
+# for its own title-line-prefixed source), rows are kept only when
+# Market names Oslo Børs and Currency is NOK, de-duplicated by Symbol
+# (the real file lists CADELER twice - keeps the higher Turnover), and
+# the file's own date line is captured for a freshness check. Full
+# health-check + last-known-good fallback added too (row count,
+# canary tickers, freshness - source_health_store, same pattern
+# fetch_asx_listed_companies() uses, surfaced on the Admin Dashboard's
+# "Source health" panel via TRACKED_HEALTH_SOURCES below) - this
+# source had NONE of that in TASK 93's own first pass, so a silent
+# format regression (exactly what just happened) would never have
+# been caught or reported anywhere.
 #
+# STILL UNVERIFIED FROM THIS SANDBOX (no outbound network access to
+# confirm a live response): the exact download URL/query-string. The
+# file SHAPE below (3 title lines, ";"-delimited, Symbol/ISIN/Market/
+# Currency/Turnover columns) is the Director's own review finding, not
+# guessed - but the URL itself is unchanged from TASK 93's own best-
+# researched attempt. If it's also wrong, the first real Railway log
+# line after deploy is what confirms it - report back with the exact
+# failure, never guess a second time in its place.
+# -----------------------------------------------------------------
+OSEAX_EURONEXT_DOWNLOAD_URL = "https://live.euronext.com/en/pd_es/data/stocks/download?mics=XOSL"
+
+_OSEAX_SOURCE_NAME = "Euronext XOSL download (Oslo All Share)"
+# TRACKED_HEALTH_SOURCES is defined much earlier in this file (its own
+# comment's "single list" promise) - appended here, right next to this
+# source's own name, rather than moving this whole section up near
+# that definition just to list it inline.
+TRACKED_HEALTH_SOURCES.append(_OSEAX_SOURCE_NAME)
+
 # Row-count bound: OSEAX is a broad ALL-SHARE index (every share listed
 # on Oslo Børs' main market), not a blue-chip ~20-30 name index like
 # OMXS30 - roughly 180-220 constituents in recent years, not a tightly
-# known fixed count. min_rows/max_rows below are a generous estimate,
-# wide enough to tolerate normal listing/delisting churn without
-# either rejecting a genuine full list or silently accepting an
-# unrelated, much smaller table that happens to have a ticker-like
-# column (_parse_table()'s own reason for min_rows/max_rows existing at
-# all - see that function's own docstring).
-# -----------------------------------------------------------------
-OSEAX_EURONEXT_DOWNLOAD_URL = "https://live.euronext.com/en/pd_es/data/stocks/download?mics=XOSL"
+# known fixed count. Wide enough to tolerate normal listing/delisting
+# churn without either rejecting a genuine full list or silently
+# accepting an unrelated, much smaller table.
+_OSEAX_MIN_ROWS = 150
+_OSEAX_MAX_ROWS = 260
+
+# TASK 93a (Director review, 4 Dec 2026, item 4): five Oslo Børs
+# tickers named directly in the Director's own review - presence of
+# ANY missing one is reported, same "OR, not AND" reasoning as the ASX
+# CSV's own _ASX_CSV_CANARY_TICKERS (a single company being acquired/
+# delisted/renamed must never permanently fail this check on its own -
+# see that constant's own comment). Checked against the final, Yahoo-
+# suffixed Ticker column (".OL" already appended), same convention as
+# every other canary list in this module.
+_OSEAX_CANARY_TICKERS = ["EQNR.OL", "DNB.OL", "KOG.OL", "MOWI.OL", "KCC.OL"]
+
+# TASK 93a (item 4): the file's own date line must be within this many
+# WEEKDAYS (Mon-Fri) of today - no public-holiday calendar (none
+# needed for a band this loose; a Norwegian public holiday simply
+# makes the check a touch more lenient that week, never stricter - the
+# safe direction of error, same reasoning _weekdays_ago()'s own
+# docstring gives).
+_OSEAX_FRESHNESS_MAX_WEEKDAYS = 5
+
+# Euronext's own title-line date format, e.g. "03 Dec 2026" - matched
+# case-insensitively against each of the (up to a handful of) lines
+# before the real header, never assumed to be on a fixed line number.
+_OSEAX_DATE_LINE_RE = re.compile(
+    r"\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+_OSEAX_MONTH_ABBR = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
 
 
 def _normalize_euronext_oslo_ticker(ticker):
@@ -3590,43 +3640,216 @@ def _normalize_euronext_oslo_ticker(ticker):
     return symbol_mapping.to_yahoo_symbol(str(ticker).strip(), "EURONEXT_OSLO")
 
 
-@st.cache_data(ttl=86400, show_spinner=False, max_entries=4)
-def fetch_oseax():
-    """Oslo All Share (OSEAX, Norway) - Euronext's own live-markets CSV
-    download for MIC "XOSL" (Oslo Børs' main market). UNVERIFIED
-    against a real response - see this section's own module comment.
-    Unlike fetch_dax()/fetch_cac40()/fetch_aex()/fetch_smi()/
-    fetch_omxs30() above (an HTML Wikipedia table via _parse_table()),
-    this is a CSV response - parsed with pandas.read_csv() and the
-    SAME tolerant, name-based column lookup (_find_column(), never a
-    fixed position) those use, so a column-order/heading change on
-    Euronext's own export doesn't silently break this the way a
-    positional read would."""
+def _parse_oseax_date_line(lines):
+    """The first date matched by _OSEAX_DATE_LINE_RE across `lines`
+    (searched in order - the title block, so the first match IS the
+    file's own date line), as a datetime at UTC midnight, or None if
+    no line matches at all (TASK 93a item 1's own "capture the file's
+    own date line" - used by _check_oseax()'s freshness check below).
+    Never raises on a malformed match (an out-of-range day, say) -
+    returns None instead, same fail-soft convention as every other
+    parse in this module."""
+    for line in lines:
+        m = _OSEAX_DATE_LINE_RE.search(line)
+        if not m:
+            continue
+        day, month_abbr, year = m.groups()
+        month = _OSEAX_MONTH_ABBR.get(month_abbr[:3].lower())
+        if month is None:
+            continue
+        try:
+            return datetime(int(year), month, int(day), tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def _weekdays_ago(earlier, later):
+    """Whole weekdays (Mon-Fri) between `earlier` and `later` (both
+    datetimes), skipping Saturday/Sunday - 0 if `earlier` is not
+    actually before `later`. No public-holiday calendar - see
+    _OSEAX_FRESHNESS_MAX_WEEKDAYS's own comment for why that's fine
+    for a band this loose."""
+    if earlier >= later:
+        return 0
+    days = 0
+    cur = earlier
+    one_day = timedelta(days=1)
+    while cur < later:
+        cur += one_day
+        if cur.weekday() < 5:
+            days += 1
+    return days
+
+
+def _fetch_oseax_raw():
+    """Fetch + parse only - no health check, no last-known-good
+    fallback (see fetch_oseax() below, the public wrapper every other
+    function calls). Returns (df, file_date) or (None, None).
+
+    TASK 93a (Director review, 4 Dec 2026): robust against the REAL
+    Euronext XOSL file shape (3 title lines before the header, ";"-
+    delimited) - see this section's own module comment for the full
+    root cause. Steps:
+      1. Detect the delimiter from the header LINE itself (";" if it
+         has more semicolons than commas, else ",") - never assumed.
+      2. Locate the header by CONTENT (a line containing both "symbol"
+         and "isin", case-insensitive), never a fixed row number - the
+         title lines above it (captured for the date line) are
+         whatever they are, never counted/assumed.
+      3. Parse from the header line onward with the detected delimiter
+         - pandas handles quoted AND unquoted fields identically either
+         way, no extra handling needed for that part.
+      4. Keep only rows whose Market contains "Oslo B" (covers both
+         "Oslo Børs" and the plain-ASCII "Oslo Bors" spelling a real
+         download might carry) and whose Currency is exactly "NOK" -
+         Euronext's own XOSL file can carry non-Oslo/non-NOK rows
+         (e.g. a dual-listed name whose primary market is elsewhere).
+      5. De-duplicate by Symbol, keeping the row with the HIGHER
+         Turnover (the real file lists CADELER twice) - never the
+         first/last row by position, which would depend on whatever
+         order Euronext happens to serve them in."""
     try:
         resp = requests.get(OSEAX_EURONEXT_DOWNLOAD_URL, headers=_HEADERS, timeout=15)
         resp.raise_for_status()
-        df_raw = pd.read_csv(io.StringIO(resp.text))
+        text = resp.text
     except Exception:
-        return None
+        return None, None
 
-    ticker_col = _find_column(df_raw.columns, ["ticker", "symbol", "mnemo", "icode"])
+    lines = text.splitlines()
+    header_idx = next(
+        (i for i, line in enumerate(lines)
+         if "symbol" in line.lower() and "isin" in line.lower()),
+        None,
+    )
+    if header_idx is None:
+        return None, None
+    file_date = _parse_oseax_date_line(lines[:header_idx])
+
+    header_line = lines[header_idx]
+    delimiter = ";" if header_line.count(";") > header_line.count(",") else ","
+    try:
+        df_raw = pd.read_csv(io.StringIO("\n".join(lines[header_idx:])), sep=delimiter)
+    except Exception:
+        return None, file_date
+
+    symbol_col = _find_column(df_raw.columns, ["symbol"])
+    market_col = _find_column(df_raw.columns, ["market"])
+    currency_col = _find_column(df_raw.columns, ["currency"])
+    turnover_col = _find_column(df_raw.columns, ["turnover"])
     sector_col = _find_column(df_raw.columns, ["sector", "industry"])
-    if ticker_col is None:
-        return None
+    if symbol_col is None or market_col is None or currency_col is None:
+        return None, file_date
 
-    cols = [ticker_col] + ([sector_col] if sector_col else [])
+    cols = [symbol_col, market_col, currency_col] + (
+        [turnover_col] if turnover_col else []) + ([sector_col] if sector_col else [])
     df = df_raw[cols].copy()
-    df.columns = ["Ticker", "Sector"] if sector_col else ["Ticker"]
-    df = df.dropna(subset=["Ticker"])
-    if df.empty or len(df) < 150 or len(df) > 260:
-        return None
+    rename = {symbol_col: "Symbol", market_col: "Market", currency_col: "Currency"}
+    if turnover_col:
+        rename[turnover_col] = "Turnover"
+    if sector_col:
+        rename[sector_col] = "Sector"
+    df = df.rename(columns=rename)
+    df = df.dropna(subset=["Symbol"])
 
-    df["Ticker"] = df["Ticker"].apply(_normalize_euronext_oslo_ticker)
+    df = df[
+        df["Market"].astype(str).str.contains("Oslo B", case=False, na=False)
+        & (df["Currency"].astype(str).str.strip().str.upper() == "NOK")
+    ]
+    if df.empty:
+        return None, file_date
+
+    if "Turnover" in df.columns:
+        df["Turnover"] = pd.to_numeric(df["Turnover"], errors="coerce").fillna(0.0)
+        df = df.sort_values("Turnover", ascending=False)
+    df = df.drop_duplicates(subset=["Symbol"], keep="first")
+
+    df["Ticker"] = df["Symbol"].apply(_normalize_euronext_oslo_ticker)
     if "Sector" in df.columns:
         df["Sector"] = df["Sector"].astype(str).str.strip()
     else:
         df["Sector"] = None
-    return df[["Ticker", "Sector"]]
+    return df[["Ticker", "Sector"]].reset_index(drop=True), file_date
+
+
+def _check_oseax(df, file_date):
+    """Three checks against a freshly-parsed _fetch_oseax_raw() frame
+    (TASK 93a, Director review, 4 Dec 2026, item 4) - same {check_name:
+    {"ok": bool, "detail": str}} shape, and the same "parse failed"
+    short-circuit, as _check_asx_listed_companies(). Never raises.
+
+    - row_count: _OSEAX_MIN_ROWS-_OSEAX_MAX_ROWS (OSEAX's own broad
+      all-share size, not a fixed blue-chip count).
+    - canary: ANY of _OSEAX_CANARY_TICKERS present (OR, not AND - see
+      that constant's own comment).
+    - freshness: the file's own date line (file_date) is within
+      _OSEAX_FRESHNESS_MAX_WEEKDAYS weekdays of today. A MISSING date
+      line fails this check too (never silently passes) - the
+      Director's own review finding was exactly a silent format
+      regression, so a file that no longer carries a recognisable
+      date line at all is itself worth surfacing, not waving through."""
+    if df is None or df.empty:
+        return {"parse": {"ok": False, "detail": "fetch or parse failed entirely"}}
+
+    checks = {}
+    n = len(df)
+    checks["row_count"] = {
+        "ok": _OSEAX_MIN_ROWS <= n <= _OSEAX_MAX_ROWS,
+        "detail": f"{n} row(s) (expected {_OSEAX_MIN_ROWS}-{_OSEAX_MAX_ROWS})",
+    }
+
+    have = set(df["Ticker"])
+    present_canary = [t for t in _OSEAX_CANARY_TICKERS if t in have]
+    checks["canary"] = {
+        "ok": bool(present_canary),
+        "detail": (f"present: {', '.join(present_canary)}" if present_canary
+                   else f"none present (checked: {', '.join(_OSEAX_CANARY_TICKERS)})"),
+    }
+
+    if file_date is not None:
+        age = _weekdays_ago(file_date, datetime.now(timezone.utc))
+        checks["freshness"] = {
+            "ok": age <= _OSEAX_FRESHNESS_MAX_WEEKDAYS,
+            "detail": f"file dated {file_date.date().isoformat()}, {age} weekday(s) old "
+                      f"(max {_OSEAX_FRESHNESS_MAX_WEEKDAYS})",
+        }
+    else:
+        checks["freshness"] = {"ok": False, "detail": "no date line found in the download"}
+
+    return checks
+
+
+@st.cache_data(ttl=86400, show_spinner=False, max_entries=4)
+def fetch_oseax():
+    """Public wrapper around _fetch_oseax_raw() - every other function
+    calls this, never the raw fetcher directly (TASK 93a, Director
+    review, 4 Dec 2026) - same "health-check before trusting it, fall
+    back to source_health_store's last-known-good on any failure"
+    contract as fetch_asx_listed_companies(), including the same
+    "alert the owner once per NEW failure, never every day it stays
+    down" rule. Tracked on the Admin Dashboard's "Source health" panel
+    via TRACKED_HEALTH_SOURCES (same mechanism, item 4's own "show it
+    like the ASX CSV" instruction)."""
+    df, file_date = _fetch_oseax_raw()
+    checks = _check_oseax(df, file_date)
+    all_ok = df is not None and all(c["ok"] for c in checks.values())
+
+    if all_ok:
+        source_health_store.record_success(_OSEAX_SOURCE_NAME, df.to_dict("records"), checks)
+        return df
+
+    prior = source_health_store.get(_OSEAX_SOURCE_NAME)
+    was_already_stale = bool(prior and prior.get("stale"))
+    reason = "fetch/parse failed" if df is None else "failed health check(s)"
+    source_health_store.record_failure(_OSEAX_SOURCE_NAME, checks, reason)
+    if not was_already_stale:
+        try:
+            alert_engine.send_source_health_alert(_OSEAX_SOURCE_NAME, checks, reason)
+        except Exception:
+            _log.exception("scanner_engine: source-health alert send failed for %s", _OSEAX_SOURCE_NAME)
+    _log.warning("scanner_engine: %s failed health check (%s) - serving last-known-good instead",
+                 _OSEAX_SOURCE_NAME, reason)
+    return source_health_store.last_good_dataframe(_OSEAX_SOURCE_NAME)
 
 
 # -----------------------------------------------------------------
@@ -4220,22 +4443,22 @@ def get_universe_pool(country, universe):
             return _last_good_universe_df_and_label(universe, last_good)
         return None, f"Wikipedia {universe} scrape unavailable - not scanning"
 
-    # TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share - same
-    # "live fetch -> last-known-good disk fallback -> not scanning"
-    # pattern as every universe above, but NOT folded into
-    # _EUROPEAN_UNIVERSE_FETCHERS (its source is Euronext's own CSV
-    # download, not a Wikipedia table - see fetch_oseax()'s own
-    # docstring), so its own "unavailable" message names the real
-    # source rather than saying "Wikipedia".
+    # TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share - NOT
+    # folded into _EUROPEAN_UNIVERSE_FETCHERS (its source is Euronext's
+    # own CSV download, not a Wikipedia table). TASK 93a (Director
+    # review): fetch_oseax() now carries its OWN health-checked last-
+    # known-good fallback via source_health_store (same style as
+    # fetch_asx_listed_companies() - see that function's own docstring)
+    # - called directly here, same as every fetch_asx_listed_
+    # companies() caller already does, rather than ALSO wrapping it in
+    # the disk-cache _save_last_good_universe_list()/_load_last_good_
+    # universe_list() pair every Wikipedia-sourced universe above
+    # uses - a second, redundant fallback layer on top of one that
+    # already degrades gracefully on its own.
     if universe == "Oslo All Share":
         df = fetch_oseax()
-        _label = "Euronext XOSL download (live)"
         if df is not None:
-            _save_last_good_universe_list("oslo_all_share", list(df["Ticker"]), _label)
-            return df, _label
-        last_good = _load_last_good_universe_list("oslo_all_share")
-        if last_good is not None:
-            return _last_good_universe_df_and_label(universe, last_good)
+            return df, "Euronext XOSL download (live or last-known-good)"
         return None, "Euronext XOSL download unavailable - not scanning"
 
     # TASK 22 (Director-directed, 27 Oct 2026): same "live fetch ->
