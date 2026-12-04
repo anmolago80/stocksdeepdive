@@ -416,10 +416,12 @@ check("[6b] funnel counts decrease (or stay flat) monotonically down the gate or
       all(_funnel_result["funnel"][gn] >= _funnel_result["funnel"][gn2]
           for gn, gn2 in zip([n for n, _ in rse.GATE_FUNCTIONS], [n for n, _ in rse.GATE_FUNCTIONS][1:])))
 check("[6c] DILUTED is the one near-miss (failed exactly the dilution gate)",
-      {"ticker": "DILUTED", "failed_gate": "dilution"} in _funnel_result["near_misses"])
+      any(nm["ticker"] == "DILUTED" and nm["failed_gate"] == "dilution"
+          for nm in _funnel_result["near_misses"]))
 check("[6d] EMPTY is NOT a near-miss (it failed every gate, not exactly one)",
       not any(nm["ticker"] == "EMPTY" for nm in _funnel_result["near_misses"]))
-check("[6e] funnel's own 'no_data' count includes EMPTY", _funnel_result["funnel"]["no_data"] >= 1)
+check("[6e] TASK 90d: no_data_by_gate's own breakdown includes EMPTY somewhere",
+      sum(_funnel_result["no_data_by_gate"].values()) >= 1)
 check("[6f] ranked list is sorted by score descending",
       all(_funnel_result["ranked"][i]["score"] >= _funnel_result["ranked"][i + 1]["score"]
           for i in range(len(_funnel_result["ranked"]) - 1)))

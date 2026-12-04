@@ -3406,7 +3406,14 @@ def _rising_stars_dataframe(ranked, all_data, enriched, lang):
             "owner_earnings": owner_earnings,
             "op_margin_text": _rising_stars_op_margin_text(gates["operating_margin_improvement"]["value"]),
             "runway_text": _rising_stars_runway_text(gates["cash_runway"]["value"], lang),
-            "dilution_pct": (gates["dilution"]["value"]["dilution_cagr"] * 100) if gates["dilution"]["value"] else None,
+            # TASK 90d (4 Dec 2026): .get(), not direct indexing - a
+            # "recent_ipo" pass can carry a value dict with no
+            # "dilution_cagr" key at all (nothing measurable).
+            "dilution_pct": (
+                gates["dilution"]["value"].get("dilution_cagr") * 100
+                if gates["dilution"]["value"] and gates["dilution"]["value"].get("dilution_cagr") is not None
+                else None
+            ),
             "research_score": pool_row.get("composite"),
             "price": pool_row.get("price"),
         })
@@ -3433,8 +3440,23 @@ def _rising_stars_column_config(lang):
     }
 
 
-def _rising_stars_funnel_html(funnel, near_misses, lang):
-    gate_order = [name for name, _ in rising_stars_engine.GATE_FUNCTIONS] + ["no_data"]
+def _rising_stars_near_miss_detail(failed_gate, value, lang):
+    """TASK 90d (4 Dec 2026, item 3) - the near-miss list's own failing
+    VALUE, e.g. "(18.2%/yr)" for a dilution below_threshold or "(no
+    data: OCF)" for a missing-input no_data - blank for any gate/
+    reason shape this doesn't specifically know how to format (the
+    ticker + gate name alone still shows, same as before this task)."""
+    if not value:
+        return ""
+    if "dilution_cagr" in value:
+        return f" ({value['dilution_cagr'] * 100:+.1f}%/yr)"
+    if "missing" in value:
+        return f" ({html.escape(_t('rising_stars_no_data_label', lang))}: {html.escape(str(value['missing']))})"
+    return ""
+
+
+def _rising_stars_funnel_html(funnel, no_data_by_gate, near_misses, awaiting_count, lang):
+    gate_order = [name for name, _ in rising_stars_engine.GATE_FUNCTIONS]
     rows_html = "".join(
         "<tr>"
         f"<td style='padding:4px 10px;'>{html.escape(_t(_RISING_STARS_GATE_LABEL_KEYS[name], lang))}</td>"
@@ -3442,8 +3464,20 @@ def _rising_stars_funnel_html(funnel, near_misses, lang):
         "</tr>"
         for name in gate_order
     )
+    # TASK 90d (4 Dec 2026, item 4): "No data" broken down by gate
+    # (instead of one combined total) - only gates that actually had a
+    # no_data reason fire at least once are shown, so a clean run's
+    # funnel doesn't carry a wall of zero rows.
+    no_data_rows_html = "".join(
+        "<tr>"
+        f"<td style='padding:4px 10px;color:#aebfd4;'>{html.escape(_t(_RISING_STARS_GATE_LABEL_KEYS[name], lang))}</td>"
+        f"<td style='padding:4px 10px;text-align:right;'>{no_data_by_gate.get(name, 0)}</td>"
+        "</tr>"
+        for name in gate_order if no_data_by_gate.get(name, 0) > 0
+    )
     near_miss_html = "".join(
-        f"<li>{html.escape(nm['ticker'])} — {html.escape(_t(_RISING_STARS_GATE_LABEL_KEYS[nm['failed_gate']], lang))}</li>"
+        f"<li>{html.escape(nm['ticker'])} — {html.escape(_t(_RISING_STARS_GATE_LABEL_KEYS[nm['failed_gate']], lang))}"
+        f"{_rising_stars_near_miss_detail(nm['failed_gate'], nm.get('value'), lang)}</li>"
         for nm in near_misses
     )
     return (
@@ -3454,7 +3488,15 @@ def _rising_stars_funnel_html(funnel, near_misses, lang):
         "</tr></thead>"
         f"<tbody>{rows_html}</tbody>"
         "</table>"
-        f"<div style='font-weight:700;margin-bottom:4px;'>{html.escape(_t('rising_stars_near_misses_heading', lang))}</div>"
+        f"<div style='font-weight:700;margin-bottom:4px;'>{html.escape(_t('rising_stars_no_data_heading', lang))}</div>"
+        + (
+            "<table style='width:100%;border-collapse:collapse;font-size:12.5px;color:#e6edf5;margin-bottom:8px;'>"
+            f"<tbody>{no_data_rows_html}</tbody></table>"
+            if no_data_rows_html else
+            f"<div style='color:#5b7290;margin-bottom:8px;'>{html.escape(_t('rising_stars_no_no_data', lang))}</div>"
+        )
+        + f"<div style='color:#5b7290;margin-bottom:12px;'>{html.escape(_t('rising_stars_awaiting_cap', lang, n=awaiting_count))}</div>"
+        + f"<div style='font-weight:700;margin-bottom:4px;'>{html.escape(_t('rising_stars_near_misses_heading', lang))}</div>"
         + (f"<ul>{near_miss_html}</ul>" if near_misses else
            f"<div style='color:#5b7290;'>{html.escape(_t('rising_stars_no_near_misses', lang))}</div>")
     )
@@ -3516,9 +3558,24 @@ def _render_rising_stars_tab_inner(enriched, lang):
         )
 
     if _is_owner_for_refresh():
+        # TASK 90d (4 Dec 2026, item 4): how many prefilter-eligible
+        # candidates have NEVER been income-cached at all (the nightly
+        # fetch cap simply hasn't reached them yet) - shown as its own
+        # "awaiting statements (cap)" line so a genuine data gap (a
+        # ticker that WAS fetched but still came back no_data on some
+        # gate) is never mixed in with "just not fetched yet".
+        try:
+            _eligible = rising_stars_engine.prefilter_survivors(log=lambda *a, **k: None)
+            _cached_tickers = set(rising_stars_store.all_income_cache().keys())
+            awaiting_count = sum(1 for t in _eligible if t not in _cached_tickers)
+        except Exception:
+            awaiting_count = 0
         with st.expander(_t("rising_stars_funnel_expander", lang), expanded=False):
             st.markdown(
-                _rising_stars_funnel_html(result["funnel"], result["near_misses"], lang),
+                _rising_stars_funnel_html(
+                    result["funnel"], result["no_data_by_gate"], result["near_misses"],
+                    awaiting_count, lang,
+                ),
                 unsafe_allow_html=True,
             )
 
