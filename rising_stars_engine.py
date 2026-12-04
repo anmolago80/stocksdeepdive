@@ -42,6 +42,8 @@ order (and therefore the funnel/near-miss order) is now 1, 2, 3, 3b,
 order, read automatically by top100_render.py's own gate_order.
 """
 
+import datetime
+import math
 import os
 
 RISING_STARS_GATES = {
@@ -140,11 +142,27 @@ def rising_stars_raw_capture(info, cashflow_df, most_recent_quarter):
     the caller already has that). A field this ticker's `info`/
     `cashflow_df` doesn't carry is None (NULL once stored) - never a
     fabricated 0."""
+    import datetime
+
     import fcf_valuation_engine
 
     def _annual(labels):
         values = fcf_valuation_engine._row(cashflow_df, labels)
         return values[:_MAX_ANNUAL_YEARS] if values else None
+
+    # TASK 90d (4 Dec 2026): the IPO-aware dilution gate's own listing-
+    # date input - info["firstTradeDateEpochUtc"] is the SAME free
+    # `info` object already in hand, no new call. Stored as a plain
+    # "YYYY-MM-DD" string (never a fabricated date when the field is
+    # missing/malformed).
+    first_trade_date = None
+    _ftd_epoch = info.get("firstTradeDateEpochUtc")
+    if isinstance(_ftd_epoch, (int, float)):
+        try:
+            first_trade_date = datetime.datetime.fromtimestamp(
+                _ftd_epoch, tz=datetime.timezone.utc).date().isoformat()
+        except (ValueError, OSError, OverflowError):
+            first_trade_date = None
 
     out = {
         "total_revenue": info.get("totalRevenue"),
@@ -157,6 +175,7 @@ def rising_stars_raw_capture(info, cashflow_df, most_recent_quarter):
         "free_cashflow": info.get("freeCashflow"),
         "most_recent_quarter": most_recent_quarter,
         "company_name": info.get("longName") or info.get("shortName") or None,
+        "first_trade_date": first_trade_date,
     }
     for field, labels in _SNAPSHOT_ANNUAL_LABELS.items():
         out[field] = _annual(labels)
@@ -354,13 +373,28 @@ def gate_gross_margin(data):
 
 
 def gate_owner_earnings_before_growth(data):
+    """TASK 90d (Director-directed, owner-approved, 4 Dec 2026, "R&D
+    trap" fix - owner's gate funnel showed 152 -> 13 at this gate,
+    almost entirely a MISSING R&D series, not a real failure): a
+    missing R&D series (research_and_development_annual is None - many
+    companies, especially non-tech ones, simply carry no R&D line item
+    at all) is treated as R&D = 0 for every year, NOT "no_data" - R&D
+    is added back ON TOP of OCF, so its absence means "nothing to add
+    back", never "nothing to compute". OCF or D&A missing is still
+    "no_data" - those are the genuinely required inputs this gate can't
+    run without. "no_data"'s own value names which one is missing, for
+    the near-miss list's own display (TASK 90d item 3)."""
     ocf_annual = _annual_or_none(data, "ocf_annual")
-    rd_annual = _annual_or_none(data, "research_and_development_annual")
     da_annual = _annual_or_none(data, "da_annual")
-    if not (ocf_annual and rd_annual and da_annual):
-        return {"passed": False, "reason": "no_data", "value": None}
-    n = min(len(ocf_annual), len(rd_annual), len(da_annual))
-    series = [ocf_annual[i] + rd_annual[i] - da_annual[i] for i in range(n)]
+    if not ocf_annual:
+        return {"passed": False, "reason": "no_data", "value": {"missing": "OCF"}}
+    if not da_annual:
+        return {"passed": False, "reason": "no_data", "value": {"missing": "D&A"}}
+    rd_annual = _annual_or_none(data, "research_and_development_annual")
+    n = min(len(ocf_annual), len(da_annual), len(rd_annual)) if rd_annual is not None \
+        else min(len(ocf_annual), len(da_annual))
+    series = [ocf_annual[i] + (rd_annual[i] if rd_annual is not None else 0.0) - da_annual[i]
+              for i in range(n)]
     if series[0] > 0:
         return {"passed": True, "reason": "ok", "value": {"owner_earnings": series}}
     if n >= 3 and series[0] > series[1] > series[2]:
@@ -470,16 +504,83 @@ def gate_cash_runway(data):
             "value": {"fcf": fcf, "runway_years": runway_years}}
 
 
+def _years_since_listing(data):
+    """Years between `first_trade_date` and `most_recent_quarter` (the
+    company-specific "as of" reference every 2-years-back gate in this
+    module already treats as "now") - None when either date is
+    missing/unparseable, so the IPO-aware dilution fix below falls
+    straight through to its original, unrestricted behaviour."""
+    first_trade_date = data.get("first_trade_date")
+    as_of = data.get("most_recent_quarter")
+    if not first_trade_date or not as_of:
+        return None
+    try:
+        listed = datetime.date.fromisoformat(str(first_trade_date)[:10])
+        now = datetime.date.fromisoformat(str(as_of)[:10])
+    except ValueError:
+        return None
+    return (now - listed).days / 365.25
+
+
 def gate_dilution(data):
+    """TASK 90d (Director-directed, owner-approved, 4 Dec 2026, "IPO
+    dilution artifact" fix - owner's gate funnel showed 4 -> 0 at this
+    gate, every near miss a recent IPO whose pre-listing share count
+    was tiny next to its post-listing one): never count a recent IPO's
+    OWN share-count jump as dilution.
+
+    When `_years_since_listing()` is available and LESS than
+    dilution_max_history_years, the lookback is restricted to AT MOST
+    the number of years actually elapsed since listing - never reaching
+    back into a pre-IPO annual column, whose share count reflects the
+    company's PRE-listing cap table, not genuine post-IPO dilution:
+      - listed < 1 year ago (no annual column is safely ALL post-
+        listing) -> compare shares_now directly against the single most
+        recent annual column (no exponent - a sub-1-year span would
+        make any annualised rate wildly unstable) - "sharesOutstanding
+        now vs the first post-listing annual figure".
+      - listed >= 1 year ago -> the normal annualised CAGR formula,
+        with the lookback capped at floor(years_since_listing).
+      - no usable post-listing comparison at all (no annual data, or a
+        zero/negative share count) -> PASSES with reason "recent_ipo" -
+        shown as such in the funnel/near-miss list, never counted as a
+        dilution failure.
+    Unchanged (no first_trade_date/most_recent_quarter on file, or
+    listed >= dilution_max_history_years ago - e.g. a long-listed heavy
+    diluter) -> the original, unrestricted behaviour."""
     g = RISING_STARS_GATES
     shares_now = data.get("shares_outstanding")
     diluted_annual = _annual_or_none(data, "diluted_average_shares_annual")
-    if shares_now is None or not diluted_annual:
-        return {"passed": False, "reason": "no_data", "value": None}
+    if shares_now is None:
+        return {"passed": False, "reason": "no_data", "value": {"missing": "shares_outstanding"}}
+
+    years_since_listing = _years_since_listing(data)
+    if years_since_listing is not None and years_since_listing < g["dilution_max_history_years"]:
+        if years_since_listing < 1:
+            if diluted_annual and diluted_annual[0] and diluted_annual[0] > 0 and shares_now > 0:
+                cagr = shares_now / diluted_annual[0] - 1
+                passed = cagr <= g["dilution_max_cagr"]
+                return {"passed": passed, "reason": "ok" if passed else "below_threshold",
+                        "value": {"dilution_cagr": cagr, "years": 1, "recent_ipo": True}}
+            return {"passed": True, "reason": "recent_ipo", "value": {"recent_ipo": True}}
+        n = min(len(diluted_annual), g["dilution_max_history_years"], math.floor(years_since_listing)) \
+            if diluted_annual else 0
+        if n < 1:
+            return {"passed": True, "reason": "recent_ipo", "value": {"recent_ipo": True}}
+        shares_past = diluted_annual[n - 1]
+        if not shares_past or shares_past <= 0 or shares_now <= 0:
+            return {"passed": True, "reason": "recent_ipo", "value": {"recent_ipo": True}}
+        cagr = (shares_now / shares_past) ** (1 / n) - 1
+        passed = cagr <= g["dilution_max_cagr"]
+        return {"passed": passed, "reason": "ok" if passed else "below_threshold",
+                "value": {"dilution_cagr": cagr, "years": n, "recent_ipo": True}}
+
+    if not diluted_annual:
+        return {"passed": False, "reason": "no_data", "value": {"missing": "diluted_average_shares"}}
     n = min(len(diluted_annual), g["dilution_max_history_years"])
     shares_past = diluted_annual[n - 1]
     if not shares_past or shares_past <= 0 or shares_now <= 0:
-        return {"passed": False, "reason": "no_data", "value": None}
+        return {"passed": False, "reason": "no_data", "value": {"missing": "diluted_average_shares"}}
     cagr = (shares_now / shares_past) ** (1 / n) - 1
     passed = cagr <= g["dilution_max_cagr"]
     return {"passed": passed, "reason": "ok" if passed else "below_threshold",
@@ -573,18 +674,27 @@ def rising_stars_score(survivor_data):
     tickers = sorted(survivor_data.keys())
 
     def _capital_efficiency(data):
+        # TASK 90d (4 Dec 2026): same "missing R&D series = R&D of 0"
+        # rule gate_owner_earnings_before_growth() now uses - rd_annual
+        # is NOT in the required-fields check below, and defaults to 0
+        # per year when absent.
         rev_annual = _annual_or_none(data, "total_revenue_annual")
         ocf_annual, rd_annual, capex_annual, da_annual = (
             _annual_or_none(data, "ocf_annual"), _annual_or_none(data, "research_and_development_annual"),
             _annual_or_none(data, "capex_annual"), _annual_or_none(data, "da_annual"),
         )
-        if not (rev_annual and len(rev_annual) >= 3 and ocf_annual and rd_annual and capex_annual and da_annual):
+        if not (rev_annual and len(rev_annual) >= 3 and ocf_annual and capex_annual and da_annual):
             return None
-        n = min(len(ocf_annual), len(rd_annual), len(capex_annual), len(da_annual))
+        n = min(len(ocf_annual), len(capex_annual), len(da_annual))
+        if rd_annual is not None:
+            n = min(n, len(rd_annual))
         if n < 3:
             return None
         revenue_added = rev_annual[0] - rev_annual[2]
-        spend_2y = sum((rd_annual[i] + abs(capex_annual[i]) - da_annual[i]) for i in (0, 1))
+        spend_2y = sum(
+            (rd_annual[i] if rd_annual is not None else 0.0) + abs(capex_annual[i]) - da_annual[i]
+            for i in (0, 1)
+        )
         if spend_2y <= 0:
             return None
         return revenue_added / spend_2y
@@ -613,7 +723,12 @@ def rising_stars_score(survivor_data):
             om_improvement = om_result["value"]["operating_margin_now"] - om_result["value"]["operating_margin_past"]
         cap_eff = _capital_efficiency(d)
         dilution_result = gate_dilution(d)
-        dilution_cagr = dilution_result["value"]["dilution_cagr"] if dilution_result["value"] else None
+        # TASK 90d (4 Dec 2026): a "recent_ipo" pass can carry a value
+        # dict with no "dilution_cagr" key at all (nothing measurable) -
+        # .get(), not direct indexing, so that still scores as "no
+        # data" (the worst percentile for this input, same as before)
+        # instead of raising.
+        dilution_cagr = dilution_result["value"].get("dilution_cagr") if dilution_result["value"] else None
         rows[t] = {
             "growth": growth, "gross_margin": gm, "gross_margin_trend": gm_trend,
             "operating_margin_improvement": om_improvement,
@@ -662,12 +777,18 @@ def ranked_rising_stars(all_tickers_data):
     themselves decide pass/fail, including "no_data"). Returns
     (ranked: [{"ticker", "score", ...}] for survivors, sorted score
     descending, capped at RISING_STARS_GATES["top_n"], "funnel":
-    {gate_name: count_passed_through_this_gate_in_order}, "near_
-    misses": [{"ticker", "failed_gate"}] for a ticker that failed
-    EXACTLY one gate)."""
+    {gate_name: count_passed_through_this_gate_in_order}, "no_data_by_
+    gate" (TASK 90d, 4 Dec 2026): {gate_name: count_of_tickers_whose_
+    reason_was_no_data_at_that_gate} - every gate a "no_data" reason
+    fired at is counted, not just the first (a ticker can be no_data at
+    more than one gate), so the owner can see WHERE data gaps actually
+    concentrate rather than one combined total, "near_misses": [{
+    "ticker", "failed_gate", "value"} - value is the failed gate's own
+    result["value"] dict (e.g. {"dilution_cagr": ...} or {"missing":
+    "OCF"}), for a ticker that failed EXACTLY one gate)."""
     gate_names = [name for name, _ in GATE_FUNCTIONS]
     funnel = {name: 0 for name in gate_names}
-    funnel["no_data"] = 0
+    no_data_by_gate = {name: 0 for name in gate_names}
     survivors = {}
     near_misses = []
     for ticker, data in all_tickers_data.items():
@@ -681,12 +802,16 @@ def ranked_rising_stars(all_tickers_data):
                 still_alive = False
             if still_alive:
                 funnel[name] += 1
-        if any(result["gates"][n]["reason"] == "no_data" for n in gate_names):
-            funnel["no_data"] += 1
+            if result["gates"][name]["reason"] == "no_data":
+                no_data_by_gate[name] += 1
         if result["passed_all"]:
             survivors[ticker] = data
         elif len(result["failed_gates"]) == 1:
-            near_misses.append({"ticker": ticker, "failed_gate": result["failed_gates"][0]})
+            failed_gate = result["failed_gates"][0]
+            near_misses.append({
+                "ticker": ticker, "failed_gate": failed_gate,
+                "value": result["gates"][failed_gate]["value"],
+            })
     scored = rising_stars_score(survivors)
     ranked = sorted(
         ({"ticker": t, "score": v["score"], "inputs": v["inputs"]} for t, v in scored.items()),
@@ -694,6 +819,6 @@ def ranked_rising_stars(all_tickers_data):
     )
     top_n = RISING_STARS_GATES["top_n"]
     return {
-        "ranked": ranked[:top_n], "funnel": funnel, "near_misses": near_misses,
-        "passed_all_count": len(survivors),
+        "ranked": ranked[:top_n], "funnel": funnel, "no_data_by_gate": no_data_by_gate,
+        "near_misses": near_misses, "passed_all_count": len(survivors),
     }

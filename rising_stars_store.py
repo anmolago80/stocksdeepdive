@@ -71,8 +71,13 @@ _SNAPSHOT_INFO_FIELDS = (
 # capture as the numeric info fields (nightly_scan.py's own "Company
 # Name" row value), kept here so the ranked table (top100_render.
 # _render_rising_stars_tab()) never needs a second lookup just for a
-# display name.
-_SNAPSHOT_TEXT_FIELDS = ("most_recent_quarter", "company_name")
+# display name. first_trade_date (TASK 90d, 4 Dec 2026): info["first
+# TradeDateEpochUtc"], as an ISO date string - the SAME free `info`
+# object nightly_scan.py's own analyze_ticker_lite() already has in
+# hand (no new Yahoo call) - used by rising_stars_engine.gate_dilution()
+# to exclude a recent IPO's own share-count jump from its dilution
+# measurement.
+_SNAPSHOT_TEXT_FIELDS = ("most_recent_quarter", "company_name", "first_trade_date")
 # The 5 cashflow_df-sourced annual arrays (latest 4 years where present,
 # most-recent-first) - stored as JSON text, same "<name>_json" column
 # convention top100_store.py's own dims/custom_id_map columns use.
@@ -109,6 +114,17 @@ def _conn():
             run_night TEXT PRIMARY KEY
         )"""
     )
+    # TASK 90d (4 Dec 2026): first_trade_date was added after TASK 90's
+    # own rising_stars_snapshot table may already be live on production -
+    # CREATE TABLE IF NOT EXISTS above is a no-op against an existing
+    # table, so a guarded ALTER TABLE is the only way an already-
+    # deployed DB picks up the new column (same pattern blog_store.py/
+    # portfolio_store.py already use - sqlite has no "ADD COLUMN IF NOT
+    # EXISTS"; ignored once the column is already there).
+    try:
+        conn.execute("ALTER TABLE rising_stars_snapshot ADD COLUMN first_trade_date TEXT")
+    except sqlite3.OperationalError:
+        pass
     return conn
 
 
