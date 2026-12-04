@@ -1083,7 +1083,14 @@ def qos_recent_badge_map(tickers, lang):
 # Japan) - geographically in Europe, but the Director's own instruction
 # names it alongside Canada/Japan as "every other market", not folded
 # into the continental grouping.
-_EUROPE_COUNTRIES = frozenset({"France", "Germany", "Netherlands", "Switzerland", "Sweden"})
+_EUROPE_COUNTRIES = frozenset({
+    "France", "Germany", "Netherlands", "Switzerland", "Sweden",
+    # TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share - "same
+    # treatment as OMX Stockholm 30 everywhere" per the Director's own
+    # instruction, same continental-Europe grouping as Sweden's own
+    # entry above.
+    "Norway",
+})
 
 # USA and Australia already have their own dedicated tabs (kept
 # exactly as they are, per the task's own rule 1) - never duplicated

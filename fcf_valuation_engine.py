@@ -266,6 +266,11 @@ FX_TO_USD_APPROX = {
     # (1 USD roughly SEK 9.5-10, a plausible recent rate).
     "CHF": 1.15,
     "SEK": 0.105,
+    # TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share (NOK) -
+    # same static-snapshot, approximate, unverified status as every
+    # other entry here. NOK 0.095 (1 USD roughly NOK 10.5, a plausible
+    # recent rate).
+    "NOK": 0.095,
 }
 
 
@@ -380,6 +385,10 @@ def _log_interpolate(anchors, market_cap_usd):
 _TICKER_SUFFIX_CURRENCY = {
     ".AX": "AUD", ".L": "GBP", ".TO": "CAD", ".T": "JPY",
     ".DE": "EUR", ".PA": "EUR", ".AS": "EUR", ".SW": "CHF", ".ST": "SEK",
+    # TASK 93 (Director-directed, 4 Dec 2026): ".OL" (NOK) added for
+    # Oslo All Share - same last-resort-only status; no overlap with
+    # any existing suffix.
+    ".OL": "NOK",
 }
 
 

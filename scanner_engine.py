@@ -3540,6 +3540,96 @@ def fetch_omxs30():
 
 
 # -----------------------------------------------------------------
+# TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share (OSEAX) - a
+# 6th European universe, "same treatment as OMX Stockholm 30
+# everywhere" per the Director's own instruction, EXCEPT its source:
+# the Director's own instruction names Euronext's XOSL download
+# specifically (Oslo Børs became "Euronext Oslo" after Euronext's 2019
+# acquisition; XOSL is its MIC code), not a Wikipedia constituents
+# table like the five markets above - Euronext's own live-markets site
+# publishes a CSV download of the equities listed on each of its
+# markets, filtered by `mics`. Same "never build a constituent list
+# from memory" rule as every other universe here applies regardless of
+# source: a failed download/parse simply means this universe doesn't
+# scan tonight, falling back to the last-known-good disk list exactly
+# like DAX/CAC 40/AEX/SMI/OMX Stockholm 30 above.
+#
+# UNVERIFIED FROM THIS SANDBOX, same disclosure as every other live
+# feed added here with no outbound network access to confirm it: the
+# exact download URL/query-string and the exact CSV column names below
+# are this session's best-researched attempt, not a live-confirmed
+# response - exactly the same starting point DAX/CAC 40/AEX/SMI/OMXS30
+# themselves had (see this file's own module comment above fetch_dax())
+# before their first real nightly scan. _find_column()'s tolerant,
+# name-based lookup (never a fixed position) and the min_rows/max_rows
+# bounds below are written defensively for exactly that reason, same
+# as every other fetcher in this module; if the URL/shape turns out to
+# be wrong, the first real Railway log line after deploy is what
+# actually confirms it - report back to the Director with the exact
+# failure (same iterative-fix pattern this module's own ECB/Riksbank
+# host/series-id corrections already followed), never guess a second
+# time in its place.
+#
+# Row-count bound: OSEAX is a broad ALL-SHARE index (every share listed
+# on Oslo Børs' main market), not a blue-chip ~20-30 name index like
+# OMXS30 - roughly 180-220 constituents in recent years, not a tightly
+# known fixed count. min_rows/max_rows below are a generous estimate,
+# wide enough to tolerate normal listing/delisting churn without
+# either rejecting a genuine full list or silently accepting an
+# unrelated, much smaller table that happens to have a ticker-like
+# column (_parse_table()'s own reason for min_rows/max_rows existing at
+# all - see that function's own docstring).
+# -----------------------------------------------------------------
+OSEAX_EURONEXT_DOWNLOAD_URL = "https://live.euronext.com/en/pd_es/data/stocks/download?mics=XOSL"
+
+
+def _normalize_euronext_oslo_ticker(ticker):
+    """symbol_mapping.to_yahoo_symbol() - TASK 93's own new
+    "EURONEXT_OSLO" branch - never a second, duplicated transform
+    here."""
+    return symbol_mapping.to_yahoo_symbol(str(ticker).strip(), "EURONEXT_OSLO")
+
+
+@st.cache_data(ttl=86400, show_spinner=False, max_entries=4)
+def fetch_oseax():
+    """Oslo All Share (OSEAX, Norway) - Euronext's own live-markets CSV
+    download for MIC "XOSL" (Oslo Børs' main market). UNVERIFIED
+    against a real response - see this section's own module comment.
+    Unlike fetch_dax()/fetch_cac40()/fetch_aex()/fetch_smi()/
+    fetch_omxs30() above (an HTML Wikipedia table via _parse_table()),
+    this is a CSV response - parsed with pandas.read_csv() and the
+    SAME tolerant, name-based column lookup (_find_column(), never a
+    fixed position) those use, so a column-order/heading change on
+    Euronext's own export doesn't silently break this the way a
+    positional read would."""
+    try:
+        resp = requests.get(OSEAX_EURONEXT_DOWNLOAD_URL, headers=_HEADERS, timeout=15)
+        resp.raise_for_status()
+        df_raw = pd.read_csv(io.StringIO(resp.text))
+    except Exception:
+        return None
+
+    ticker_col = _find_column(df_raw.columns, ["ticker", "symbol", "mnemo", "icode"])
+    sector_col = _find_column(df_raw.columns, ["sector", "industry"])
+    if ticker_col is None:
+        return None
+
+    cols = [ticker_col] + ([sector_col] if sector_col else [])
+    df = df_raw[cols].copy()
+    df.columns = ["Ticker", "Sector"] if sector_col else ["Ticker"]
+    df = df.dropna(subset=["Ticker"])
+    if df.empty or len(df) < 150 or len(df) > 260:
+        return None
+
+    df["Ticker"] = df["Ticker"].apply(_normalize_euronext_oslo_ticker)
+    if "Sector" in df.columns:
+        df["Sector"] = df["Sector"].astype(str).str.strip()
+    else:
+        df["Sector"] = None
+    return df[["Ticker", "Sector"]]
+
+
+# -----------------------------------------------------------------
 # TASK 22 (Director-directed, 27 Oct 2026) - "Foreign US-listed": every
 # non-US-domiciled company listed directly on NYSE, Nasdaq or NYSE
 # American. WHY: Nu Holdings (NU), MercadoLibre (MELI), TSMC (TSM),
@@ -4129,6 +4219,24 @@ def get_universe_pool(country, universe):
         if last_good is not None:
             return _last_good_universe_df_and_label(universe, last_good)
         return None, f"Wikipedia {universe} scrape unavailable - not scanning"
+
+    # TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share - same
+    # "live fetch -> last-known-good disk fallback -> not scanning"
+    # pattern as every universe above, but NOT folded into
+    # _EUROPEAN_UNIVERSE_FETCHERS (its source is Euronext's own CSV
+    # download, not a Wikipedia table - see fetch_oseax()'s own
+    # docstring), so its own "unavailable" message names the real
+    # source rather than saying "Wikipedia".
+    if universe == "Oslo All Share":
+        df = fetch_oseax()
+        _label = "Euronext XOSL download (live)"
+        if df is not None:
+            _save_last_good_universe_list("oslo_all_share", list(df["Ticker"]), _label)
+            return df, _label
+        last_good = _load_last_good_universe_list("oslo_all_share")
+        if last_good is not None:
+            return _last_good_universe_df_and_label(universe, last_good)
+        return None, "Euronext XOSL download unavailable - not scanning"
 
     # TASK 22 (Director-directed, 27 Oct 2026): same "live fetch ->
     # last-known-good disk fallback -> not scanning" pattern as Nikkei

@@ -14805,6 +14805,10 @@ _SCANNER_PICKER_BANDS = [
         (None, "AEX", "AEX"),
         (None, "SMI", "SMI"),
         (None, "OMX Stockholm 30", "OMX Stockholm 30"),
+        # TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share - a
+        # 6th pill in the same Europe band, "same treatment as OMX
+        # Stockholm 30 everywhere" per the Director's own instruction.
+        (None, "Oslo All Share", "Oslo All Share"),
     ]),
 ]
 
@@ -14912,6 +14916,21 @@ _FLAG_SE_SVG = (
     '<rect y="8.5" width="30" height="5" fill="#fecc00"/>'
     '</svg>'
 )
+# TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share's own flag,
+# same simplified inline-SVG convention as every flag above - a
+# Nordic cross (same offset position as _FLAG_SE_SVG's own cross) in
+# two colours (white, then a narrower blue cross centred inside it)
+# over a red field, rather than the Swedish flag's single yellow
+# cross on blue.
+_FLAG_NO_SVG = (
+    '<svg class="uflag" viewBox="0 0 30 22" aria-hidden="true" focusable="false">'
+    '<rect width="30" height="22" fill="#ba0c2f"/>'
+    '<rect x="10" width="5" height="22" fill="#fff"/>'
+    '<rect y="8.5" width="30" height="5" fill="#fff"/>'
+    '<rect x="11.5" width="2" height="22" fill="#00205b"/>'
+    '<rect y="9.5" width="30" height="2" fill="#00205b"/>'
+    '</svg>'
+)
 _FLAG_EU_SVG = (
     '<svg class="uflag" viewBox="0 0 30 22" aria-hidden="true" focusable="false">'
     '<rect width="30" height="22" fill="#003399"/>'
@@ -14935,6 +14954,8 @@ _SCANNER_PICKER_FLAGS = {
 _EUROPE_PILL_FLAGS = {
     "DAX": _FLAG_DE_SVG, "CAC 40": _FLAG_FR_SVG, "AEX": _FLAG_NL_SVG,
     "SMI": _FLAG_CH_SVG, "OMX Stockholm 30": _FLAG_SE_SVG,
+    # TASK 93 (Director-directed, 4 Dec 2026).
+    "Oslo All Share": _FLAG_NO_SVG,
 }
 
 # Zero indentation on every line, deliberately - Streamlit's Markdown
@@ -33372,7 +33393,12 @@ _ADMIN_CADENCE_WEEKDAY = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat
 _SCAN_CALENDAR_MARKET_GROUPS = [
     ("UK", ["FTSE 100", "FTSE 250"]),
     ("Canada", ["TSX 60", "TSX Composite"]),
-    ("Europe", ["DAX", "CAC 40", "AEX", "SMI", "OMX Stockholm 30"]),
+    # TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share added to
+    # the Europe group - this list only controls display GROUPING/
+    # ORDER; a universe left out would still appear (just appended
+    # last, alphabetically - see this function's own docstring), so
+    # this is purely cosmetic, not load-bearing.
+    ("Europe", ["DAX", "CAC 40", "AEX", "SMI", "OMX Stockholm 30", "Oslo All Share"]),
     ("Japan", ["Nikkei 225", "TOPIX 500"]),
 ]
 

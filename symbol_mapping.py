@@ -66,6 +66,11 @@ def _tsx_stem(raw):
 _EUROPEAN_EXCHANGE_SUFFIX = {
     "XETRA": ".DE", "EURONEXT_PARIS": ".PA", "EURONEXT_AMSTERDAM": ".AS",
     "SIX": ".SW", "NASDAQ_STOCKHOLM": ".ST",
+    # TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share (OSEAX) -
+    # a 6th European market, same "standard Yahoo exchange suffix, never
+    # a memorised ticker list" treatment as the five above - see
+    # scanner_engine.py's own fetch_oseax().
+    "EURONEXT_OSLO": ".OL",
 }
 
 # Director's overnight queue TASK 1 (14 Oct 2026). Root cause (verified
@@ -91,15 +96,15 @@ _EUROPEAN_EXCHANGE_SUFFIX = {
 # duplicates) the old per-branch "already ends with MY suffix" checks
 # below, since checking against every suffix already covers the
 # current exchange's own case too.
-_ALL_YAHOO_SUFFIXES = (".L", ".TO", ".T", ".DE", ".PA", ".AS", ".SW", ".ST")
+_ALL_YAHOO_SUFFIXES = (".L", ".TO", ".T", ".DE", ".PA", ".AS", ".SW", ".ST", ".OL")
 
 
 def to_yahoo_symbol(raw, exchange, overrides=None):
     """Pure function, no network: `raw` (a symbol as scraped off a
     Wikipedia constituent table) -> the Yahoo Finance symbol for it,
     given `exchange` ("LSE", "TSX", "TSE", "XETRA", "EURONEXT_PARIS",
-    "EURONEXT_AMSTERDAM", "SIX" or "NASDAQ_STOCKHOLM" - any other value
-    raises ValueError, since there's no rule to apply).
+    "EURONEXT_AMSTERDAM", "SIX", "NASDAQ_STOCKHOLM" or "EURONEXT_OSLO" -
+    any other value raises ValueError, since there's no rule to apply).
 
     Order of checks:
       1. `overrides` (defaults to SYMBOL_OVERRIDES) - checked first,
@@ -126,11 +131,13 @@ def to_yahoo_symbol(raw, exchange, overrides=None):
          suffix append, no stem transform - a Tokyo Stock Exchange code
          (numeric, "7203", or alphanumeric, "130A") has no dot to strip
          or hyphenate, unlike an LSE/TSX symbol.
-      6. XETRA/EURONEXT_PARIS/EURONEXT_AMSTERDAM/SIX/NASDAQ_STOCKHOLM
-         (PART 6 STEP 6.1): same stem transform as LSE (strip a
-         trailing dot, hyphenate any remaining inner dot - covers a
-         Swedish A/B share class like "VOLV A" -> "VOLV-A.ST"), then
-         the exchange's own suffix from _EUROPEAN_EXCHANGE_SUFFIX.
+      6. XETRA/EURONEXT_PARIS/EURONEXT_AMSTERDAM/SIX/NASDAQ_STOCKHOLM/
+         EURONEXT_OSLO (PART 6 STEP 6.1; EURONEXT_OSLO added TASK 93,
+         4 Dec 2026): same stem transform as LSE (strip a trailing dot,
+         hyphenate any remaining inner dot - covers a Swedish A/B share
+         class like "VOLV A" -> "VOLV-A.ST", or a Norwegian one like
+         "AKER BP" -> "AKER-BP.OL"), then the exchange's own suffix
+         from _EUROPEAN_EXCHANGE_SUFFIX.
 
     Examples: to_yahoo_symbol("RR.", "LSE") == "RR.L";
     to_yahoo_symbol("BT.A", "LSE") == "BT-A.L";
@@ -146,6 +153,7 @@ def to_yahoo_symbol(raw, exchange, overrides=None):
     to_yahoo_symbol("ASML", "EURONEXT_AMSTERDAM") == "ASML.AS";
     to_yahoo_symbol("NESN", "SIX") == "NESN.SW";
     to_yahoo_symbol("VOLV.B", "NASDAQ_STOCKHOLM") == "VOLV-B.ST";
+    to_yahoo_symbol("EQNR", "EURONEXT_OSLO") == "EQNR.OL";
     to_yahoo_symbol("MT.AS", "EURONEXT_PARIS") == "MT.AS" (ArcelorMittal's
     real symbol is a different exchange's - returned unchanged, never
     "MT-AS.PA"); to_yahoo_symbol("AIR.PA", "XETRA") == "AIR.PA" (Airbus's
@@ -180,7 +188,8 @@ def to_yahoo_symbol(raw, exchange, overrides=None):
 
     raise ValueError(
         f"to_yahoo_symbol: unknown exchange {exchange!r} - expected 'LSE', 'TSX', 'TSE', "
-        "'XETRA', 'EURONEXT_PARIS', 'EURONEXT_AMSTERDAM', 'SIX', 'NASDAQ_STOCKHOLM' or 'US'"
+        "'XETRA', 'EURONEXT_PARIS', 'EURONEXT_AMSTERDAM', 'SIX', 'NASDAQ_STOCKHOLM', "
+        "'EURONEXT_OSLO' or 'US'"
     )
 
 

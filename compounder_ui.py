@@ -2038,6 +2038,10 @@ def render_tabs(sections, ticker, section_order, key_prefix, gates=None, lang="e
 _CURRENCY_SYMBOL_BY_CODE = {
     "AUD": "A$", "USD": "US$", "CAD": "C$",
     "GBP": "GBP ", "EUR": "EUR ", "CHF": "CHF ", "SEK": "SEK ", "JPY": "JPY ",
+    # TASK 93 (Director-directed, 4 Dec 2026): NOK (Oslo All Share) -
+    # same plain-ISO-code treatment as every other non-dollar currency
+    # above (no glyph shared with another currency on this list).
+    "NOK": "NOK ",
 }
 
 

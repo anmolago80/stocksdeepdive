@@ -107,6 +107,13 @@ PERPETUAL_GROWTH_BY_CCY = {
     #   fixed-interest-rate CPI - terms since September 2017).
     "EUR": 0.020,
     "SEK": 0.020,
+    # TASK 93 (Director-directed, 4 Dec 2026): NOK 2.0% - Norges Bank's
+    # (Norway's central bank) own monetary policy target of annual
+    # consumer price inflation of 2% over time, the same single-point-
+    # target citation style as EUR/GBP/CAD/SEK above (not a model
+    # estimate - a documented institutional mandate, same justification
+    # class as those four).
+    "NOK": 0.020,
     # CHF deliberately NOT added here (still falls back to DEFAULT_
     # PERPETUAL_GROWTH below) - the Swiss National Bank's own price-
     # stability definition is an explicit CEILING ("a rise in the
@@ -425,6 +432,10 @@ _DISCOUNT_TIER_FX_TO_USD_APPROX = {
     "EUR": 1.15,
     "CHF": 1.15,
     "SEK": 0.105,
+    # TASK 93 (Director-directed, 4 Dec 2026): NOK, kept in sync by
+    # hand with fcf_valuation_engine.FX_TO_USD_APPROX's own NOK entry
+    # (same provenance comment there - 0.095, 1 USD roughly NOK 10.5).
+    "NOK": 0.095,
 }
 
 # Premiums are RELATIVE TO THE RISK-FREE RATE (not a flat add-on), so
@@ -1912,6 +1923,23 @@ def resolve_discount_rate_by_market_cap(info, currency):
         # per-scan-run cache, same contract as EUR/CAD - see get_sek_
         # risk_free_rate_for_run()'s own docstring.
         rf, rf_src = get_sek_risk_free_rate_for_run()
+    # TASK 93 (Director-directed, 4 Dec 2026): NOK deliberately has NO
+    # elif branch here, unlike CHF/SEK above - this task's own explicit
+    # "do not guess; if unclear, stop and report" instruction applies
+    # squarely to a market-level number like a 10-year NOK government
+    # bond yield, and this session has no confident, citable, current
+    # figure to put in a NOK_RISK_FREE_FALLBACK-style constant (unlike
+    # PERPETUAL_GROWTH_BY_CCY["NOK"] above, which cites a documented
+    # institutional mandate, not a market estimate). A NOK ticker falls
+    # through to the `else` branch below, exactly the same honest,
+    # logged "default"/estimated-inputs degradation every OTHER
+    # currency already gets when ITS OWN live fetch fails - never a
+    # silently wrong number, just a less precise one than a NOK-specific
+    # fallback would give. Reported to the Director rather than guessed;
+    # a sourced NOK 10-year yield (or a live Norges Bank fetch, same
+    # shape as get_sek_risk_free_rate_live()'s own Riksbank fetch) is a
+    # follow-up, same as how CHF/SEK's own live fetches were themselves
+    # added on top of an initially-static fallback.
     else:
         rf, rf_src = get_risk_free_rate(ccy)
     meta["rf_source"] = rf_src

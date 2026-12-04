@@ -175,6 +175,12 @@ MARKET_EURONEXT = "EURONEXT"
 MARKET_XETRA = "XETRA"
 MARKET_SIX = "SIX"
 MARKET_STOCKHOLM = "STOCKHOLM"
+# TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share - same
+# "roster destination only, no _MARKET_UNIVERSE anchor" treatment as
+# the four TASK 29b markets above (and OMX Stockholm 30 itself, which
+# also has no _MARKET_UNIVERSE entry despite being scanned nightly -
+# see this section's own module comment just above).
+MARKET_OSLO = "OSLO"
 
 _MARKET_UNIVERSE = {
     MARKET_ASX: "ASX 200", MARKET_US: "S&P 500",
@@ -191,6 +197,8 @@ _MARKET_TZ = {
     # Stockholm (Nasdaq Stockholm/OMX).
     MARKET_EURONEXT: ZoneInfo("Europe/Paris"), MARKET_XETRA: ZoneInfo("Europe/Berlin"),
     MARKET_SIX: ZoneInfo("Europe/Zurich"), MARKET_STOCKHOLM: ZoneInfo("Europe/Stockholm"),
+    # TASK 93 (Director-directed, 4 Dec 2026): Europe/Oslo (Oslo Børs).
+    MARKET_OSLO: ZoneInfo("Europe/Oslo"),
 }
 _MARKET_CURRENCY_FALLBACK = {
     MARKET_ASX: "AUD", MARKET_US: "USD", MARKET_UK: "GBP", MARKET_TSX: "CAD",
@@ -201,6 +209,8 @@ _MARKET_CURRENCY_FALLBACK = {
     # suffixes _TICKER_SUFFIX_MARKET below maps to MARKET_EURONEXT.
     MARKET_EURONEXT: "EUR", MARKET_XETRA: "EUR", MARKET_SIX: "CHF",
     MARKET_STOCKHOLM: "SEK",
+    # TASK 93 (Director-directed, 4 Dec 2026).
+    MARKET_OSLO: "NOK",
 }
 
 # Same pacing as nightly_scan.py's own sector/attention top-up passes -
@@ -272,6 +282,13 @@ _MARKET_WINDOW = {
     # mid-session, never mislabelled a closing-auction quote).
     MARKET_EURONEXT: (9, 0, 17, 30), MARKET_XETRA: (9, 0, 17, 30),
     MARKET_SIX: (9, 0, 17, 30), MARKET_STOCKHOLM: (9, 0, 17, 30),
+    # TASK 93 (Director-directed, 4 Dec 2026): Oslo Børs' own main-
+    # session hours, 09:00-16:20 CET/CEST local - rounded UP to 16:30
+    # as a safety bound only, same convention as every other market
+    # above (a late-starting recorder tick a few minutes past the
+    # real close still reads as mid-session, never a closing-auction
+    # quote mislabelled).
+    MARKET_OSLO: (9, 0, 16, 30),
 }
 
 # Stage 1 Japan, Commit B: the TSE's own midday trading halt, in the
@@ -365,6 +382,8 @@ _TICKER_SUFFIX_MARKET = {
     ".AX": MARKET_ASX, ".L": MARKET_UK, ".TO": MARKET_TSX, ".T": MARKET_JP,
     ".PA": MARKET_EURONEXT, ".AS": MARKET_EURONEXT,
     ".DE": MARKET_XETRA, ".SW": MARKET_SIX, ".ST": MARKET_STOCKHOLM,
+    # TASK 93 (Director-directed, 4 Dec 2026).
+    ".OL": MARKET_OSLO,
 }
 
 
@@ -453,6 +472,8 @@ def _research_and_position_tickers():
 _ALL_MARKETS = (
     MARKET_ASX, MARKET_US, MARKET_UK, MARKET_TSX, MARKET_JP,
     MARKET_EURONEXT, MARKET_XETRA, MARKET_SIX, MARKET_STOCKHOLM,
+    # TASK 93 (Director-directed, 4 Dec 2026).
+    MARKET_OSLO,
 )
 
 
@@ -1098,3 +1119,11 @@ def run_stockholm_recorder(log=print):
     sampling slot (TASK 29b, Part B2) - via Yahoo. Same Top-200-only
     roster shape as run_euronext_recorder() above."""
     _record_market(MARKET_STOCKHOLM, log=log)
+
+
+def run_oslo_recorder(log=print):
+    """scheduler_engine.py entry point for the Oslo Børs sampling slot
+    (TASK 93, Director-directed, 4 Dec 2026) - via Yahoo. Same Top-
+    200-only roster shape as run_euronext_recorder()/run_stockholm_
+    recorder() above."""
+    _record_market(MARKET_OSLO, log=log)

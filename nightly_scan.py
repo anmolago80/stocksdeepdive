@@ -589,6 +589,10 @@ _FUND_SUMMARY_REVIEW_PHRASES = (
 # reason).
 _EUROPE_YAHOO_SECTOR_UNIVERSES = frozenset({
     "DAX", "CAC 40", "AEX", "SMI", "OMX Stockholm 30",
+    # TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share - "same
+    # treatment as OMX Stockholm 30 everywhere" per the Director's own
+    # instruction, same precedence rule as the five above.
+    "Oslo All Share",
 })
 
 
