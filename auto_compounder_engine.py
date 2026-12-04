@@ -292,7 +292,18 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # there instead (see its own docstring) - this bump forces any half-
 # built/crashed-before-write cache state to be recomputed rather than
 # ever served, same reasoning as every prior ENGINE_VERSION bump above.
-ENGINE_VERSION = 56
+# 56->57 (Director-directed, 4 Dec 2026, TASK 94/94a EPS resolver never
+# bumped): TASK 94 (EPS resolver for Yahoo's missing Basic/Diluted EPS
+# rows + ADR guard) and TASK 94a (propagate the estimated/basis-mismatch
+# flag beyond TTM) both changed this module's own output shape -
+# _eps_ttm()/_eps_series_estimated()/_build_earnings_trends()/_build_
+# retained_earnings()'s values, flags and new "estimated" series keys -
+# without bumping ENGINE_VERSION, so the 24h persistent-volume auto_cv_
+# sections cache kept serving pre-TASK-94 (TTM-only) pages for already-
+# cached tickers (owner saw WMS unchanged after both tasks shipped).
+# Rule going forward: any output change to this file bumps ENGINE_
+# VERSION, same as every prior bump above.
+ENGINE_VERSION = 57
 
 
 def _valuation_source_hash():

@@ -1767,6 +1767,137 @@ _EPS_DIAG_DILUTED_AVG_SHARES_LABEL = "Diluted Average Shares"
 _EPS_DIAG_BASIC_AVG_SHARES_LABEL = "Basic Average Shares"
 
 
+# TASK 94b-diag (Director-directed, owner priority, 4 Dec 2026) - Evidence:
+# a real browser's own fundamentals-timeseries request for PEP (same URL
+# shape yfinance 1.8.0's own Financials._get_financials_time_series()
+# builds) returns 42 rows including annualBasicEPS/annualDilutedEPS/
+# annualBasicAverageShares/annualDilutedAverageShares (4 values each,
+# 2022-2025); on Railway the exact same 4 rows are missing from the
+# bundle's own income statement, and our code does not strip them
+# (_fetch_yfinance_statements below just passes tk.income_stmt through
+# unmodified) - so Railway's own outbound request/response for this
+# endpoint differs from a browser's, for a reason not yet known. No fix
+# yet - this logs the RAW payload Railway's network actually receives so
+# the next step has evidence to work from.
+_EPS_RAW_NARROW_TYPES = (
+    "annualBasicEPS", "annualDilutedEPS", "annualDilutedAverageShares", "annualTotalRevenue",
+)
+
+
+def _eps_raw_diag_url(ticker, types):
+    """Builds the fundamentals-timeseries URL for `types` (each already
+    carrying its "annual"/"quarterly"/"trailing" prefix), mirroring
+    yfinance 1.8.0's own Financials._get_financials_time_series() URL
+    construction (scrapers/fundamentals.py) exactly - same endpoint, same
+    period1 (2016-12-31, matching its hardcoded start_dt) / period2 (now,
+    UTC, ceiled to the day, matching its `pd.Timestamp.now('UTC').ceil("D")`)
+    - so the only difference from yfinance's own request is which `type=`
+    values are asked for."""
+    start_dt = datetime.datetime(2016, 12, 31)
+    end = pd.Timestamp.now("UTC").ceil("D")
+    period1 = int(start_dt.timestamp())
+    period2 = int(end.timestamp())
+    return (
+        f"https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{ticker}"
+        f"?symbol={ticker}&type={','.join(types)}&period1={period1}&period2={period2}"
+    )
+
+
+def _fetch_eps_raw_timeseries(url):
+    """ONE direct GET of `url` using yfinance's own session/cookie/crumb
+    path - yfinance.data.YfData is a process-wide singleton (see its own
+    SingletonMeta), so this reuses whatever cookie/crumb yfinance's
+    normal tk.income_stmt call already warmed up, rather than opening a
+    second, differently-authenticated connection. A thin, separately
+    mockable wrapper so tests never make a real network call through
+    this diagnostic. Raises on failure - the caller decides how to log
+    that; never call this outside a try/except."""
+    from yfinance.data import YfData
+
+    return YfData().get(url)
+
+
+def _eps_raw_diag_parse_types(response_text):
+    """Parses one fundamentals-timeseries JSON response body into
+    {type_name: [entry, ...]}, dropping the "timestamp"/"meta" keys every
+    result item carries alongside its type data. Never raises - an
+    unexpected shape (HTML error page, empty body, a schema change)
+    just yields {}, since this diagnostic must never itself become a new
+    failure mode."""
+    try:
+        data = json.loads(response_text)
+        result = (data.get("timeseries") or {}).get("result") or []
+    except Exception:
+        return {}
+    types = {}
+    for item in result:
+        if not isinstance(item, dict):
+            continue
+        for k, v in item.items():
+            if k in ("timestamp", "meta"):
+                continue
+            if isinstance(v, list):
+                types[k] = v
+    return types
+
+
+def _log_eps_raw_diag(ticker):
+    """TASK 94b-diag - two direct GETs against Yahoo's fundamentals-
+    timeseries endpoint (see _EPS_RAW_NARROW_TYPES's own comment above
+    for why), called once from _log_eps_diag's own fresh-fetch-only call
+    site. Prints [eps_raw] (the 4 narrow EPS-diagnostic types) then
+    [eps_raw_full] (all 103 income keys yfinance's own
+    Financials._get_financials_time_series("income", "yearly") call asks
+    for, built as ONE single URL - not yfinance's own chunked fallback -
+    so a truncated/dropped single-shot response is itself diagnostic).
+
+    Never affects the page or the bundle - prints only. No keys/cookies
+    are ever logged (they travel inside YfData's own session/params,
+    never read or printed here). Each GET is independently wrapped in
+    try/except so an HTTP error or a raised exception on either call
+    still logs a line (with http=error) instead of silently vanishing,
+    and can never take the other call - or this function's own caller -
+    down with it."""
+    from yfinance import const as yf_const
+    from yfinance.data import YfData
+
+    narrow_url = _eps_raw_diag_url(ticker, _EPS_RAW_NARROW_TYPES)
+    try:
+        resp = _fetch_eps_raw_timeseries(narrow_url)
+        types = _eps_raw_diag_parse_types(resp.text)
+        type_counts = ",".join(f"{t}:{len(v)}" for t, v in types.items())
+        date_ranges = []
+        for t, entries in types.items():
+            as_of = sorted(
+                e.get("asOfDate") for e in entries if isinstance(e, dict) and e.get("asOfDate")
+            )
+            if as_of:
+                date_ranges.append(f"{t}:{as_of[0]}..{as_of[-1]}")
+        print(
+            f"[eps_raw] {ticker} http={resp.status_code} types={type_counts} "
+            f"dates={','.join(date_ranges)}"
+        )
+    except Exception as e:
+        print(f"[eps_raw] {ticker} http=error error={type(e).__name__}: {e}")
+
+    full_types = tuple("annual" + k for k in yf_const.fundamentals_keys["financials"])
+    full_url = _eps_raw_diag_url(ticker, full_types)
+    try:
+        resp = _fetch_eps_raw_timeseries(full_url)
+        types = _eps_raw_diag_parse_types(resp.text)
+        with_data = sum(1 for v in types.values() if v)
+        has_basic_eps = bool(types.get("annualBasicEPS"))
+        has_diluted_avg_shares = bool(types.get("annualDilutedAverageShares"))
+        print(
+            f"[eps_raw_full] {ticker} http={resp.status_code} returned_types={len(types)} "
+            f"with_data={with_data} has_BasicEPS={has_basic_eps} "
+            f"has_DilutedAverageShares={has_diluted_avg_shares} url_len={len(full_url)} "
+            f"fundamentals_use_chunked={YfData().fundamentals_use_chunked}"
+        )
+    except Exception as e:
+        print(f"[eps_raw_full] {ticker} http=error error={type(e).__name__}: {e}")
+
+
 def _log_eps_diag(ticker, bundle):
     """ONE log line per ticker per process, called once get_bundle()'s own
     bundle is finished being built (after the source - yfinance or EODHD -
@@ -1791,9 +1922,18 @@ def _log_eps_diag(ticker, bundle):
     since by the time get_bundle() actually runs, both modules are
     already fully loaded).
 
+    TASK 94b-diag (4 Dec 2026): also fires _log_eps_raw_diag(ticker) -
+    two direct GETs of Yahoo's own fundamentals-timeseries endpoint
+    (see that function's own docstring) to compare the raw payload
+    Railway's network actually receives against a real browser's. Fresh-
+    fetch only (this function's own call site, inside get_bundle(), only
+    runs when the bundle wasn't served from cache), so this makes at
+    most the same two extra requests per ticker per process that a
+    normal statement fetch already makes zero-to-several of.
+
     NEVER changes behaviour - no change to _eps_series()/_eps_ttm(),
     _ROW_ALIASES, caching, or source selection; this function only reads
-    bundle fields already chosen for the bundle and prints one line.
+    bundle fields already chosen for the bundle and prints lines.
     Wrapped in try/except by its own caller, so any failure here (an
     unexpected income shape, a missing yfinance attribute) can never break
     the page - the diagnostic itself must never become a new liability on
@@ -1848,6 +1988,11 @@ def _log_eps_diag(ticker, bundle):
         f"has_diluted_avg_shares={has_diluted_avg_shares} has_basic_avg_shares={has_basic_avg_shares} "
         f"eps_method={eps_method} q_eps_method={q_eps_method} basis_check={basis_check}"
     )
+
+    try:
+        _log_eps_raw_diag(ticker)
+    except Exception:
+        pass
 
 
 def get_bundle(ticker, force_refresh=False):

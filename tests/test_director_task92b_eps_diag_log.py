@@ -80,6 +80,18 @@ import yfinance as yf
 
 import fundamentals_data as fd
 
+# TASK 94b-diag (4 Dec 2026) added a real-network raw-payload diagnostic
+# call inside _log_eps_diag() itself (_log_eps_raw_diag() - two direct
+# Yahoo fundamentals-timeseries GETs). Out of scope for this file (see
+# its own module docstring above - this file covers [eps_diag]'s own
+# line mechanics only) and covered by that task's own test file
+# (test_director_task94b_eps_raw_diag.py) instead. Stubbed to a no-op
+# for every test below so nothing here pays a real (gracefully-failing
+# in this sandbox, but still a genuine outbound attempt) network round
+# trip - the sweep's own network stub only short-circuits yfinance's
+# cookie/crumb step, not this new call.
+fd._log_eps_raw_diag = lambda *_a, **_kw: None
+
 
 def _parse_eps_diag_line(line):
     """Pulls every 'key=value' token out of one '[eps_diag] ...' line -
