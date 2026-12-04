@@ -514,17 +514,30 @@ def _reference_lookup():
     return lookup
 
 
-def _metric(ref, section, label, ticker, value, fmt, key=None, flagged=False, fallback_comment="", thresholds=None):
+def _metric(ref, section, label, ticker, value, fmt, key=None, flagged=False, fallback_comment="",
+            thresholds=None, extra_note=""):
     """thresholds: normally left None, in which case this pulls the
     workbook's own thresholds for `label` (if any) - pass an explicit list
     of (lo, hi, color, band_label) tuples here only for a metric that has
     no hand-built workbook equivalent at all (e.g. "EBIT to FCF
     Conversion" in _build_fundamentals), where there's no workbook
-    convention to transcribe and Andrew's own bands are used instead."""
+    convention to transcribe and Andrew's own bands are used instead.
+
+    extra_note (TASK 94, 4 Dec 2026): a dynamic, data-dependent sentence
+    ALWAYS appended to whatever "What this measures" text this metric
+    ends up with (the workbook's own reference comment when one exists,
+    else fallback_comment) - unlike fallback_comment, which is only used
+    when the reference has nothing at all. Added so a per-instance fact
+    (e.g. "per-share basis differs from this listing") can be surfaced
+    even on a metric whose workbook reference already has its own,
+    unrelated static comment. Empty by default - every existing caller
+    is unaffected."""
     r = (ref.get(section) or {}).get(label)
     if thresholds is None:
         thresholds = r["thresholds"] if r else None
     comment = (r["comment"] if r and r.get("comment") else None) or fallback_comment
+    if extra_note:
+        comment = f"{comment} {extra_note}".strip() if comment else extra_note
     return {
         "key": key or label,
         "label": label,
@@ -734,26 +747,159 @@ def _latest(df, key):
     return None
 
 
+# -----------------------------------
+# TASK 94 (Director-directed, owner-approved, 4 Dec 2026) - shared EPS
+# resolver, used by EVERY annual and quarterly "basic_eps" reader in
+# this module (and the sole data authority _eps_diag's extended
+# fields read, via fundamentals_data._log_eps_diag()).
+#
+# ROOT CAUSE: Yahoo's income statements no longer carry Basic EPS/
+# Diluted EPS rows at all for most yfinance tickers (confirmed live on
+# KO via TASK 92b's own [eps_diag] log: source=yfinance, 5 annual
+# columns, 55 income rows, has_net_income=True, has_basic_eps=False,
+# has_diluted_eps=False) - so every reader that read that row directly
+# got nothing: _eps_series() returned [] (Earnings Trends/Retained
+# Earnings by year/PE by year+averages/Value vs Book's own IV/BV, all
+# TTM-only), and the quarterly basic_eps reads inside _half_year_
+# cumulative_ttm()/_eps_ttm() failed too (TTM EPS/P-(E-D)/Retained
+# Earnings (TTM) fell back to info["trailingEps"], flagged red *).
+#
+# FIX: one shared per-column resolver, with a strict 3-tier priority:
+#   1. The reported Basic EPS/Diluted EPS row at this column, if
+#      present and numeric - unchanged, Yahoo's own figure.
+#   2. Else Net Income Common Stockholders (fallback Net Income) /
+#      Diluted Average Shares (fallback Basic Average Shares), from
+#      the SAME column - NOT flagged: a real, column-matched weighted-
+#      average share count, the same basis Yahoo's own EPS row would
+#      have used.
+#   3. Else (no average-share row at all) Net Income / today's
+#      sharesOutstanding (passed in by the caller) - FLAGGED estimated,
+#      same approximation this module's old EODHD-only branch already
+#      used (now applied uniformly, regardless of source).
+# Missing net income (or, for tier 3, missing current shares) at a
+# column -> (None, "none") - never a guessed or zeroed value.
+# -----------------------------------
+
+# "Net Income Common Stockholders" tried FIRST (excludes minority
+# interest/preferred dividends - the correct numerator for per-common-
+# share EPS, the same basis Yahoo's own Basic/Diluted EPS row used),
+# falling back to plain "Net Income" - deliberately NOT _ROW_ALIASES
+# ["net_income"] (which tries "Net Income" first) - this ordering is
+# specific to EPS reconstruction, every other net-income reader in
+# this module keeps its own existing precedence unchanged.
+_EPS_NUMERATOR_LABELS = ("Net Income Common Stockholders", "Net Income")
+
+
+def _resolve_eps_at_col(income_df, col, current_shares=None):
+    """(value_or_None, method) for ONE column (a fiscal year or a
+    quarter) of `income_df` - method is "reported"|"computed_avg_
+    shares"|"computed_current_shares"|"none". See this section's own
+    module comment above for the 3-tier priority."""
+    if income_df is None or getattr(income_df, "empty", True):
+        return None, "none"
+
+    def _cell(row_name):
+        try:
+            v = income_df.loc[row_name][col]
+        except Exception:
+            return None
+        return None if (v is None or (isinstance(v, float) and v != v)) else float(v)
+
+    reported_row = _find_row(income_df, _ROW_ALIASES["basic_eps"])
+    if reported_row is not None:
+        v = _cell(reported_row)
+        if v is not None:
+            return v, "reported"
+
+    ni_row = _find_row(income_df, _EPS_NUMERATOR_LABELS)
+    ni = _cell(ni_row) if ni_row is not None else None
+    if ni is not None:
+        shares_row = _find_row(income_df, _ROW_ALIASES["diluted_average_shares"])
+        shares = _cell(shares_row) if shares_row is not None else None
+        if shares:
+            return ni / shares, "computed_avg_shares"
+        if current_shares:
+            return ni / current_shares, "computed_current_shares"
+    return None, "none"
+
+
+def _resolve_eps_sum(income_q, cols, current_shares=None):
+    """(sum_or_None, any_flagged) - the TTM sum: each quarterly column
+    in `cols` ([(col, date), ...], _statement_col_dates()'s own shape)
+    is resolved independently via _resolve_eps_at_col(), then summed.
+    None if ANY column resolves to None (a partial sum would silently
+    understate TTM, same rule _sum_q_row() already follows).
+    any_flagged is True iff any column used the "computed_current_
+    shares" tier (item 5's own "flagged only if any quarter used rule
+    3")."""
+    total = 0.0
+    any_flagged = False
+    for c, _ in cols:
+        v, method = _resolve_eps_at_col(income_q, c, current_shares=current_shares)
+        if v is None:
+            return None, False
+        total += v
+        if method == "computed_current_shares":
+            any_flagged = True
+    return total, any_flagged
+
+
+# Share-class/ADR guard thresholds (item 6) - ratio of our resolved EPS
+# vs info["trailingEps"] outside this band means the per-share basis
+# likely differs from THIS listing: a different share class (e.g.
+# BRK-A vs BRK-B) or an ADR with a ratio != 1 (e.g. TSM 1:5, BP 1:6).
+# This codebase has no ADR-ratio handling anywhere (a pre-existing
+# gap - deliberately NOT built here, per the task's own instruction) -
+# so a mismatch is flagged, never silently rescaled.
+_EPS_BASIS_MISMATCH_HIGH = 1.5
+_EPS_BASIS_MISMATCH_LOW = 0.67
+
+
+def _eps_basis_mismatch(computed_eps, trailing_eps, ticker=None):
+    """True iff `computed_eps` / `trailing_eps` falls outside
+    [_EPS_BASIS_MISMATCH_LOW, _EPS_BASIS_MISMATCH_HIGH] - logs
+    "[eps_diag] <ticker> basis_mismatch ratio=<x>" when it fires. No
+    guard (always False) when either value is missing or trailing_eps
+    is falsy (never divide by zero, never guess)."""
+    if computed_eps is None or not trailing_eps:
+        return False
+    ratio = computed_eps / trailing_eps
+    if ratio > _EPS_BASIS_MISMATCH_HIGH or ratio < _EPS_BASIS_MISMATCH_LOW:
+        print(f"[eps_diag] {ticker or '?'} basis_mismatch ratio={ratio:.4f}")
+        return True
+    return False
+
+
+def _eps_series_detailed(bundle):
+    """[(year, eps_or_None, method), ...] newest-first, FISCAL YEARS
+    ONLY (never TTM) - _eps_series() below is a thin 2-tuple wrapper
+    over this, for the many existing callers that only need (year,
+    value); _build_earnings_trends() uses this directly for its own
+    per-year "was this estimated" display."""
+    income = bundle.get("income")
+    if income is None or getattr(income, "empty", True):
+        return []
+    years = _statement_years(income)
+    shares = (bundle.get("info") or {}).get("sharesOutstanding")
+    out = []
+    for c, y in zip(income.columns, years):
+        v, method = _resolve_eps_at_col(income, c, current_shares=shares)
+        out.append((y, v, method))
+    return out
+
+
 def _eps_series(bundle):
     """[(year, eps_or_None), ...] newest-first, FISCAL YEARS ONLY (never
     TTM - that's layered on separately by every caller that needs it).
-
-    EODHD's statements carry no EPS row at all, so when this bundle's
-    statements came from EODHD, EPS is computed as net_income / current
-    shares outstanding instead (an approximation - historical share counts
-    aren't available - consistent with every other place in this module
-    that has to reuse today's share count for a historical year)."""
-    row = _find_row(bundle["income"], _ROW_ALIASES.get("basic_eps", ["basic_eps"]))
-    if row is not None:
-        return _series(bundle["income"], "basic_eps")
-    if (bundle.get("meta") or {}).get("source") == "eodhd":
-        shares = (bundle.get("info") or {}).get("sharesOutstanding")
-        if shares:
-            return [
-                (y, (v / shares) if v is not None else None)
-                for y, v in _series(bundle["income"], "net_income")
-            ]
-    return []
+    Thin 2-tuple wrapper over _eps_series_detailed() - see that
+    function's own docstring, and this section's module comment above,
+    for the shared resolver this now goes through (TASK 94). Every
+    existing caller keeps working unmodified; EODHD's own old "no EPS
+    row at all" branch is now just the generic tier-2/tier-3 path
+    (unconditional on source, an improvement rather than a behaviour
+    change - EODHD gets the SAME tier-2 avg-shares computation, not
+    just tier-3, whenever its statements carry avg-shares rows)."""
+    return [(y, v) for y, v, _method in _eps_series_detailed(bundle)]
 
 
 # Push 3 (owner-directed, 30 Sep 2026): earnings one-off normalisation -
@@ -1670,7 +1816,7 @@ def _q_row_value(income_q, key, col):
     return float(v)
 
 
-def _half_year_cumulative_ttm(income_q, q_cols, last_annual_end=None):
+def _half_year_cumulative_ttm(income_q, q_cols, last_annual_end=None, current_shares=None):
     """TTM basic EPS for a half-yearly (ASX-style) reporter, reconstructed
     correctly from CUMULATIVE columns - or None when there isn't enough
     to work with (see _eps_ttm: for this reporting cadence, unlike a true
@@ -1723,43 +1869,57 @@ def _half_year_cumulative_ttm(income_q, q_cols, last_annual_end=None):
     Only when there's no annual column at all to anchor on
     (`last_annual_end` is None) does this fall back to the old
     value-ratio heuristic as a last resort, rather than as the primary
-    signal."""
+    signal.
+
+    TASK 94 (4 Dec 2026): every quarterly EPS read here now goes
+    through _resolve_eps_at_col() (the shared resolver - see this
+    module's own TASK 94 comment above _eps_series_detailed()) instead
+    of reading the "Basic EPS" row directly, so a half-yearly reporter
+    whose quarterly statement has no reported EPS row still gets a
+    real TTM reconstruction. Returns (value_or_None, flagged): flagged
+    is True iff any column this function actually used had to fall
+    through to the resolver's current-shares tier."""
     if len(q_cols) < 2:
-        return None
+        return None, False
     newest, prior = q_cols[0], q_cols[1]
-    v_newest = _q_row_value(income_q, "basic_eps", newest[0])
-    v_prior = _q_row_value(income_q, "basic_eps", prior[0])
+    v_newest, m_newest = _resolve_eps_at_col(income_q, newest[0], current_shares=current_shares)
+    v_prior, m_prior = _resolve_eps_at_col(income_q, prior[0], current_shares=current_shares)
     if v_newest is None or v_prior is None:
-        return None
+        return None, False
+    flagged = m_newest == "computed_current_shares" or m_prior == "computed_current_shares"
 
     def _reconstruct_interim():
+        nonlocal flagged
         if len(q_cols) < 3:
             return None
-        v_prior_prior = _q_row_value(income_q, "basic_eps", q_cols[2][0])
+        v_prior_prior, m_prior_prior = _resolve_eps_at_col(
+            income_q, q_cols[2][0], current_shares=current_shares)
         if v_prior_prior is None:
             return None
+        if m_prior_prior == "computed_current_shares":
+            flagged = True
         return v_newest + (v_prior - v_prior_prior)
 
     if last_annual_end is not None:
         gap = (newest[1] - last_annual_end).days
         if 330 <= gap <= 400:
-            return v_newest
+            return v_newest, flagged
         if 150 <= gap <= 215:
-            return _reconstruct_interim()
+            return _reconstruct_interim(), flagged
         # Doesn't match either recognizable shape against the known
         # annual close - don't guess, let the caller fall back.
-        return None
+        return None, False
 
     if v_prior == 0:
-        return None
+        return None, False
     ratio = v_newest / v_prior
     if 1.5 <= ratio <= 3.0:
-        return v_newest
+        return v_newest, flagged
     if ratio < 0 or ratio > 3.0:
         # Doesn't match either recognizable shape (e.g. a loss period
         # flipping the sign) - don't guess, let the caller fall back.
-        return None
-    return _reconstruct_interim()
+        return None, False
+    return _reconstruct_interim(), flagged
 
 
 def _ttm_overlaps_latest_fy(bundle):
@@ -1813,12 +1973,29 @@ def _eps_ttm(bundle, ticker=None):
     count), and to info["trailingEps"] when there is no fresher
     quarterly data at all (e.g. its own quarterly statement is
     unavailable that day - a routine yfinance gap, flagged
-    "quarterly_income_unavailable" in the bundle's meta)."""
+    "quarterly_income_unavailable" in the bundle's meta).
+
+    TASK 94 (4 Dec 2026): both the discrete-quarter sum and the half-
+    yearly reconstruction now go through the shared resolver (see this
+    module's own TASK 94 comment above _eps_series_detailed()) instead
+    of reading the "Basic EPS" row directly - a quarterly statement
+    with no reported EPS row no longer silently loses this figure.
+    Also runs the share-class/ADR guard (item 6): compares the latest
+    COMPUTED EPS (this TTM figure when one was genuinely computed here,
+    else the latest fiscal year from _eps_series()) against info[
+    "trailingEps"] - a ratio outside [0.67, 1.5] means the per-share
+    basis likely differs from this listing (a different share class or
+    an ADR whose ratio isn't 1:1 - this codebase has no ADR-ratio
+    handling, a pre-existing gap, not built here) and flags the result
+    rather than silently rescaling it. Never runs when trailingEps is
+    missing - this NEVER changes which value is returned, only whether
+    it's flagged."""
     info = bundle.get("info") or {}
     fallback = info.get("trailingEps")
     income_q = bundle.get("income_q")
     q_cols = _statement_col_dates(income_q)
     a_cols = _statement_col_dates(bundle.get("income"))
+    shares = info.get("sharesOutstanding")
     # trailingEps is only as fresh as the statements behind it - when the
     # newest ANNUAL column is over a year old (a full new fiscal year has
     # ended and Yahoo hasn't ingested it yet - OCL.AX right after its Aug
@@ -1827,44 +2004,51 @@ def _eps_ttm(bundle, ticker=None):
     # trading the new numbers), the fallback figure is flagged red as a
     # stale estimate rather than presented as current.
     stale_annual = bool(a_cols) and (datetime.date.today() - a_cols[0][1]).days > 365
+
+    value, flagged, computed = None, False, False
     if not q_cols or (a_cols and q_cols[0][1] <= a_cols[0][1]):
-        return fallback, stale_annual
-    gap_days = (q_cols[0][1] - q_cols[1][1]).days if len(q_cols) >= 2 else None
-    n_needed = 2 if (gap_days is not None and gap_days > 135) else 4
-    take = q_cols[:n_needed]
-    period_days = gap_days if gap_days is not None else 90
-    window_days = ((take[0][1] - take[-1][1]).days + period_days) if take else 0
-    short_window = window_days < 330 or len(take) < n_needed
+        value, flagged = fallback, stale_annual
+    else:
+        gap_days = (q_cols[0][1] - q_cols[1][1]).days if len(q_cols) >= 2 else None
+        n_needed = 2 if (gap_days is not None and gap_days > 135) else 4
+        take = q_cols[:n_needed]
+        period_days = gap_days if gap_days is not None else 90
+        window_days = ((take[0][1] - take[-1][1]).days + period_days) if take else 0
+        short_window = window_days < 330 or len(take) < n_needed
 
-    if n_needed == 2:
-        last_annual_end = a_cols[0][1] if a_cols else None
-        cumulative_ttm = _half_year_cumulative_ttm(income_q, q_cols, last_annual_end)
-        if cumulative_ttm is not None:
-            return cumulative_ttm, short_window
-        # Every column in a half-yearly reporter's quarterly statement is
-        # CUMULATIVE (see _half_year_cumulative_ttm's docstring) - there
-        # is no safe naive-sum fallback the way there is for a genuine
-        # discrete-quarter reporter below: summing two cumulative columns
-        # always double-counts the first half, regardless of which case
-        # actually applies. Bug fix: this used to fall through into
-        # exactly that `_sum_q_row` summing when the reconstruction
-        # above returned None - reproducing the same "TTM ~45% too high"
-        # bug the reconstruction exists to prevent, just for whichever
-        # inputs happened to fall outside its classification. Falling
-        # back to the flagged annual figure instead is honest about not
-        # having a reliable fresh number, rather than guessing wrong.
-        return fallback, True
+        if n_needed == 2:
+            last_annual_end = a_cols[0][1] if a_cols else None
+            cumulative_ttm, half_flagged = _half_year_cumulative_ttm(
+                income_q, q_cols, last_annual_end, current_shares=shares)
+            if cumulative_ttm is not None:
+                # Every column in a half-yearly reporter's quarterly
+                # statement is CUMULATIVE (see _half_year_cumulative_
+                # ttm's docstring) - there is no safe naive-sum
+                # fallback the way there is for a genuine discrete-
+                # quarter reporter below: summing two cumulative
+                # columns always double-counts the first half,
+                # regardless of which case actually applies.
+                value, flagged, computed = cumulative_ttm, (short_window or half_flagged), True
+            else:
+                # Falling back to the flagged annual figure is honest
+                # about not having a reliable fresh number, rather
+                # than guessing wrong.
+                value, flagged = fallback, True
+        else:
+            eps_sum, sum_flagged = _resolve_eps_sum(income_q, take, current_shares=shares)
+            if eps_sum is not None:
+                value, flagged, computed = eps_sum, (short_window or sum_flagged), True
+            else:
+                value, flagged = fallback, stale_annual
 
-    eps_sum = _sum_q_row(income_q, "basic_eps", take)
-    if eps_sum is not None:
-        return eps_sum, short_window
+    comparison_basis = value if computed else None
+    if comparison_basis is None:
+        fy = _eps_series(bundle)
+        comparison_basis = fy[0][1] if fy and fy[0][1] is not None else None
+    if _eps_basis_mismatch(comparison_basis, fallback, ticker=ticker):
+        flagged = True
 
-    ni_sum = _sum_q_row(income_q, "net_income", take)
-    shares = info.get("sharesOutstanding")
-    if ni_sum is not None and shares:
-        return ni_sum / shares, True
-
-    return fallback, stale_annual
+    return value, flagged
 
 
 def _interest_expense_ttm(bundle):

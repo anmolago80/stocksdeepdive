@@ -1763,7 +1763,11 @@ _EPS_DIAG_NET_INCOME_LABELS = (
 )
 
 
-def _log_eps_diag(ticker, income, source, statement_years):
+_EPS_DIAG_DILUTED_AVG_SHARES_LABEL = "Diluted Average Shares"
+_EPS_DIAG_BASIC_AVG_SHARES_LABEL = "Basic Average Shares"
+
+
+def _log_eps_diag(ticker, bundle):
     """ONE log line per ticker per process, called once get_bundle()'s own
     bundle is finished being built (after the source - yfinance or EODHD -
     is chosen) - see this module's TASK 92 report: Earnings Trends shows
@@ -1772,13 +1776,35 @@ def _log_eps_diag(ticker, income, source, statement_years):
     page load: the live yfinance version, the actual annual column dates,
     and whether the Basic/Diluted EPS row is present and non-empty.
 
-    NEVER changes behaviour - no change to _eps_series(), _ROW_ALIASES,
-    caching, or source selection; this function only reads `income` (the
-    SAME DataFrame already chosen for the bundle) and prints one line.
+    TASK 94 (4 Dec 2026): extended with the shared EPS resolver's own
+    diagnosis - has_diluted_avg_shares/has_basic_avg_shares (whether the
+    tier-2 computation has what it needs), eps_method/q_eps_method (what
+    the resolver actually did for the latest annual/quarterly column -
+    "reported"|"computed_avg_shares"|"computed_current_shares"|"none"),
+    and basis_check (the share-class/ADR guard's own verdict - "ok"|
+    "mismatch"|"skipped" when trailingEps is missing). Takes the whole
+    `bundle` now (was `income, source, statement_years`) so it can reach
+    auto_compounder_engine's resolver/guard functions and `income_q`/
+    `info` - imported LOCALLY here (never at module level: auto_
+    compounder_engine imports this module, so a module-level import back
+    would be circular; a deferred import inside this function is safe,
+    since by the time get_bundle() actually runs, both modules are
+    already fully loaded).
+
+    NEVER changes behaviour - no change to _eps_series()/_eps_ttm(),
+    _ROW_ALIASES, caching, or source selection; this function only reads
+    bundle fields already chosen for the bundle and prints one line.
     Wrapped in try/except by its own caller, so any failure here (an
     unexpected income shape, a missing yfinance attribute) can never break
     the page - the diagnostic itself must never become a new liability on
     the read path it is trying to explain."""
+    income = bundle.get("income")
+    income_q = bundle.get("income_q")
+    info = bundle.get("info") or {}
+    meta = bundle.get("meta") or {}
+    source = meta.get("source")
+    statement_years = meta.get("statement_years")
+
     idx = [] if income is None or income.empty else list(income.index)
     cols = []
     if income is not None and not income.empty:
@@ -1792,11 +1818,35 @@ def _log_eps_diag(ticker, income, source, statement_years):
     eps_row = next((lbl for lbl in _EPS_DIAG_EPS_LABELS if lbl in idx), None)
     eps_nonnull = int(income.loc[eps_row].notna().sum()) if eps_row is not None else 0
     has_net_income = any(lbl in idx for lbl in _EPS_DIAG_NET_INCOME_LABELS)
+    has_diluted_avg_shares = _EPS_DIAG_DILUTED_AVG_SHARES_LABEL in idx
+    has_basic_avg_shares = _EPS_DIAG_BASIC_AVG_SHARES_LABEL in idx
+
+    import auto_compounder_engine as _ace
+
+    shares = info.get("sharesOutstanding")
+    eps_method = "none"
+    if income is not None and not income.empty:
+        _, eps_method = _ace._resolve_eps_at_col(income, income.columns[0], current_shares=shares)
+    q_eps_method = "none"
+    if income_q is not None and not income_q.empty:
+        _, q_eps_method = _ace._resolve_eps_at_col(income_q, income_q.columns[0], current_shares=shares)
+
+    trailing_eps = info.get("trailingEps")
+    if not trailing_eps:
+        basis_check = "skipped"
+    else:
+        ttm_value, _ttm_flagged = _ace._eps_ttm(bundle, ticker=ticker)
+        basis_check = "ok" if ttm_value is None else (
+            "mismatch" if _ace._eps_basis_mismatch(ttm_value, trailing_eps, ticker=ticker) else "ok"
+        )
+
     print(
         f"[eps_diag] {ticker} source={source} statement_years={statement_years} "
         f"yfinance={getattr(yf, '__version__', 'unknown')} annual_cols={cols} "
         f"has_basic_eps={has_basic_eps} has_diluted_eps={has_diluted_eps} "
-        f"eps_nonnull={eps_nonnull} has_net_income={has_net_income} n_income_rows={len(idx)}"
+        f"eps_nonnull={eps_nonnull} has_net_income={has_net_income} n_income_rows={len(idx)} "
+        f"has_diluted_avg_shares={has_diluted_avg_shares} has_basic_avg_shares={has_basic_avg_shares} "
+        f"eps_method={eps_method} q_eps_method={q_eps_method} basis_check={basis_check}"
     )
 
 
@@ -2231,7 +2281,7 @@ def get_bundle(ticker, force_refresh=False):
         },
     }
     try:
-        _log_eps_diag(ticker, income, source, statement_years)
+        _log_eps_diag(ticker, bundle)
     except Exception:
         pass
     _write_cache(ticker, bundle)
