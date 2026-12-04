@@ -303,7 +303,14 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # cached tickers (owner saw WMS unchanged after both tasks shipped).
 # Rule going forward: any output change to this file bumps ENGINE_
 # VERSION, same as every prior bump above.
-ENGINE_VERSION = 57
+# 57->58 (Director-directed, 4 Dec 2026, TASK 94c): new "computed_
+# period_end_shares" EPS-resolver tier (NI / balance-sheet "Ordinary
+# Shares Number" at the matching period end) changes _resolve_eps_at_
+# col()'s own output for any ticker Yahoo withholds per-share rows
+# from (confirmed live, MCD - a residential browser gets them, Railway
+# doesn't) - a real value/flag/note change for those tickers, so the
+# cache must invalidate for them exactly like every prior bump above.
+ENGINE_VERSION = 58
 
 
 def _valuation_source_hash():
@@ -775,7 +782,7 @@ def _latest(df, key):
 # cumulative_ttm()/_eps_ttm() failed too (TTM EPS/P-(E-D)/Retained
 # Earnings (TTM) fell back to info["trailingEps"], flagged red *).
 #
-# FIX: one shared per-column resolver, with a strict 3-tier priority:
+# FIX: one shared per-column resolver, with a strict priority:
 #   1. The reported Basic EPS/Diluted EPS row at this column, if
 #      present and numeric - unchanged, Yahoo's own figure.
 #   2. Else Net Income Common Stockholders (fallback Net Income) /
@@ -783,11 +790,23 @@ def _latest(df, key):
 #      the SAME column - NOT flagged: a real, column-matched weighted-
 #      average share count, the same basis Yahoo's own EPS row would
 #      have used.
-#   3. Else (no average-share row at all) Net Income / today's
-#      sharesOutstanding (passed in by the caller) - FLAGGED estimated,
-#      same approximation this module's old EODHD-only branch already
-#      used (now applied uniformly, regardless of source).
-# Missing net income (or, for tier 3, missing current shares) at a
+#   3. (TASK 94c, 4 Dec 2026) Else Net Income / the balance sheet's
+#      own "Ordinary Shares Number" at the closest period end within
+#      _PERIOD_END_SHARES_MAX_DAYS of this column's own date - NOT
+#      flagged: a real, dated share count, just not the SAME statement
+#      a weighted-average row would have come from. Root cause (live,
+#      MCD, 4 Dec 2026, [eps_raw]/[eps_raw_full]): Yahoo's own
+#      timeseries endpoint withholds annualBasicEPS/DilutedEPS/
+#      DilutedAverageShares from Railway's server IP specifically (a
+#      residential browser gets them for the same ticker) - not
+#      fixable on our side, so this tier exists for every ticker
+#      Yahoo does this to, not just a statement-shape edge case.
+#   4. Else (no average-share row, no dated balance-sheet share count)
+#      Net Income / today's sharesOutstanding (passed in by the
+#      caller) - FLAGGED estimated, same approximation this module's
+#      old EODHD-only branch already used (now applied uniformly,
+#      regardless of source).
+# Missing net income (or, for tier 4, missing current shares) at a
 # column -> (None, "none") - never a guessed or zeroed value.
 # -----------------------------------
 
@@ -800,12 +819,65 @@ def _latest(df, key):
 # this module keeps its own existing precedence unchanged.
 _EPS_NUMERATOR_LABELS = ("Net Income Common Stockholders", "Net Income")
 
+# TASK 94c (4 Dec 2026) - a balance-sheet column counts as "the same
+# period end" as an income-statement column when their own dates are
+# within this many days of each other (annual statements occasionally
+# carry a few days' drift in their own reported period-end date across
+# a company's different filings/sources).
+_PERIOD_END_SHARES_MAX_DAYS = 10
 
-def _resolve_eps_at_col(income_df, col, current_shares=None):
+
+def _ordinary_shares_near(balance_df, col):
+    """TASK 94c (4 Dec 2026) - the balance sheet's own "Ordinary Shares
+    Number" value at whichever of `balance_df`'s own columns has a
+    period-end date CLOSEST to `col`'s own date (an income-statement
+    column), and within _PERIOD_END_SHARES_MAX_DAYS of it. None when
+    `balance_df` is missing/empty, `col`'s own date can't be parsed
+    (same YYYY-MM-DD regex _statement_col_dates() uses), there's no
+    "Ordinary Shares Number" row at all, or no balance-sheet column
+    falls within the match window - never a guessed value from the
+    wrong period."""
+    if balance_df is None or getattr(balance_df, "empty", True):
+        return None
+    m = re.search(r"((?:19|20)\d{2})-(\d{2})-(\d{2})", str(col))
+    if not m:
+        return None
+    col_date = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    row_name = _find_row(balance_df, _ROW_ALIASES["ordinary_shares_number"])
+    if row_name is None:
+        return None
+    best_value, best_gap = None, None
+    for bcol, bdate in _statement_col_dates(balance_df):
+        gap = abs((bdate - col_date).days)
+        if gap > _PERIOD_END_SHARES_MAX_DAYS:
+            continue
+        if best_gap is not None and gap >= best_gap:
+            continue
+        try:
+            v = balance_df.loc[row_name][bcol]
+        except Exception:
+            continue
+        if v is None or (isinstance(v, float) and v != v):
+            continue
+        best_value, best_gap = float(v), gap
+    return best_value
+
+
+def _resolve_eps_at_col(income_df, col, current_shares=None, balance_df=None):
     """(value_or_None, method) for ONE column (a fiscal year or a
     quarter) of `income_df` - method is "reported"|"computed_avg_
-    shares"|"computed_current_shares"|"none". See this section's own
-    module comment above for the 3-tier priority."""
+    shares"|"computed_period_end_shares"|"computed_current_shares"|
+    "none". See this section's own module comment above for the
+    priority order. `balance_df` (TASK 94c): the balance sheet to
+    check for tier 3's own "Ordinary Shares Number" - this codebase
+    fetches only the ANNUAL balance sheet (no quarterly one, anywhere -
+    "no new Yahoo calls" per this task's own instruction), so callers
+    pass the same annual balance sheet for both annual and quarterly/
+    TTM columns; the ±_PERIOD_END_SHARES_MAX_DAYS window means this
+    tier naturally never fires for a quarterly column whose own date
+    doesn't happen to land on (or very near) the annual balance's own
+    date - it simply falls through to tier 4, exactly as if no
+    balance_df had been passed at all."""
     if income_df is None or getattr(income_df, "empty", True):
         return None, "none"
 
@@ -829,12 +901,15 @@ def _resolve_eps_at_col(income_df, col, current_shares=None):
         shares = _cell(shares_row) if shares_row is not None else None
         if shares:
             return ni / shares, "computed_avg_shares"
+        period_end_shares = _ordinary_shares_near(balance_df, col)
+        if period_end_shares:
+            return ni / period_end_shares, "computed_period_end_shares"
         if current_shares:
             return ni / current_shares, "computed_current_shares"
     return None, "none"
 
 
-def _resolve_eps_sum(income_q, cols, current_shares=None):
+def _resolve_eps_sum(income_q, cols, current_shares=None, balance_df=None):
     """(sum_or_None, any_flagged) - the TTM sum: each quarterly column
     in `cols` ([(col, date), ...], _statement_col_dates()'s own shape)
     is resolved independently via _resolve_eps_at_col(), then summed.
@@ -842,11 +917,12 @@ def _resolve_eps_sum(income_q, cols, current_shares=None):
     understate TTM, same rule _sum_q_row() already follows).
     any_flagged is True iff any column used the "computed_current_
     shares" tier (item 5's own "flagged only if any quarter used rule
-    3")."""
+    3") - "computed_period_end_shares" (TASK 94c) is never flagged,
+    same as "computed_avg_shares"."""
     total = 0.0
     any_flagged = False
     for c, _ in cols:
-        v, method = _resolve_eps_at_col(income_q, c, current_shares=current_shares)
+        v, method = _resolve_eps_at_col(income_q, c, current_shares=current_shares, balance_df=balance_df)
         if v is None:
             return None, False
         total += v
@@ -892,9 +968,10 @@ def _eps_series_detailed(bundle):
         return []
     years = _statement_years(income)
     shares = (bundle.get("info") or {}).get("sharesOutstanding")
+    balance = bundle.get("balance")
     out = []
     for c, y in zip(income.columns, years):
-        v, method = _resolve_eps_at_col(income, c, current_shares=shares)
+        v, method = _resolve_eps_at_col(income, c, current_shares=shares, balance_df=balance)
         out.append((y, v, method))
     return out
 
@@ -1862,7 +1939,7 @@ def _q_row_value(income_q, key, col):
     return float(v)
 
 
-def _half_year_cumulative_ttm(income_q, q_cols, last_annual_end=None, current_shares=None):
+def _half_year_cumulative_ttm(income_q, q_cols, last_annual_end=None, current_shares=None, balance_df=None):
     """TTM basic EPS for a half-yearly (ASX-style) reporter, reconstructed
     correctly from CUMULATIVE columns - or None when there isn't enough
     to work with (see _eps_ttm: for this reporting cadence, unlike a true
@@ -1928,8 +2005,8 @@ def _half_year_cumulative_ttm(income_q, q_cols, last_annual_end=None, current_sh
     if len(q_cols) < 2:
         return None, False
     newest, prior = q_cols[0], q_cols[1]
-    v_newest, m_newest = _resolve_eps_at_col(income_q, newest[0], current_shares=current_shares)
-    v_prior, m_prior = _resolve_eps_at_col(income_q, prior[0], current_shares=current_shares)
+    v_newest, m_newest = _resolve_eps_at_col(income_q, newest[0], current_shares=current_shares, balance_df=balance_df)
+    v_prior, m_prior = _resolve_eps_at_col(income_q, prior[0], current_shares=current_shares, balance_df=balance_df)
     if v_newest is None or v_prior is None:
         return None, False
     flagged = m_newest == "computed_current_shares" or m_prior == "computed_current_shares"
@@ -1939,7 +2016,7 @@ def _half_year_cumulative_ttm(income_q, q_cols, last_annual_end=None, current_sh
         if len(q_cols) < 3:
             return None
         v_prior_prior, m_prior_prior = _resolve_eps_at_col(
-            income_q, q_cols[2][0], current_shares=current_shares)
+            income_q, q_cols[2][0], current_shares=current_shares, balance_df=balance_df)
         if v_prior_prior is None:
             return None
         if m_prior_prior == "computed_current_shares":
@@ -2069,6 +2146,7 @@ def _eps_ttm_core(bundle, ticker=None):
     q_cols = _statement_col_dates(income_q)
     a_cols = _statement_col_dates(bundle.get("income"))
     shares = info.get("sharesOutstanding")
+    balance = bundle.get("balance")
     # trailingEps is only as fresh as the statements behind it - when the
     # newest ANNUAL column is over a year old (a full new fiscal year has
     # ended and Yahoo hasn't ingested it yet - OCL.AX right after its Aug
@@ -2092,7 +2170,7 @@ def _eps_ttm_core(bundle, ticker=None):
         if n_needed == 2:
             last_annual_end = a_cols[0][1] if a_cols else None
             cumulative_ttm, half_flagged = _half_year_cumulative_ttm(
-                income_q, q_cols, last_annual_end, current_shares=shares)
+                income_q, q_cols, last_annual_end, current_shares=shares, balance_df=balance)
             if cumulative_ttm is not None:
                 # Every column in a half-yearly reporter's quarterly
                 # statement is CUMULATIVE (see _half_year_cumulative_
@@ -2108,7 +2186,7 @@ def _eps_ttm_core(bundle, ticker=None):
                 # than guessing wrong.
                 value, flagged = fallback, True
         else:
-            eps_sum, sum_flagged = _resolve_eps_sum(income_q, take, current_shares=shares)
+            eps_sum, sum_flagged = _resolve_eps_sum(income_q, take, current_shares=shares, balance_df=balance)
             if eps_sum is not None:
                 value, flagged, computed = eps_sum, (short_window or sum_flagged), True
             else:
@@ -4080,6 +4158,13 @@ def _build_retained_earnings(bundle, ticker, ref):
     elif _latest_eps_method == "computed_avg_shares":
         eps_ttm_note = ("Calculated from net income / weighted average shares (Yahoo no "
                          "longer reports EPS directly).")
+    elif _latest_eps_method == "computed_period_end_shares":
+        # TASK 94c (4 Dec 2026): Yahoo withholds the per-share rows from
+        # Railway's own server IP specifically (confirmed live via
+        # [eps_raw]/[eps_raw_full] on MCD - a residential browser gets
+        # them for the same ticker) - not fixable on our side.
+        eps_ttm_note = ("Calculated from net income / period-end shares (Yahoo does not "
+                         "supply EPS to our server).")
     else:
         eps_ttm_note = ""
 

@@ -21,15 +21,24 @@ dates, whether "Basic EPS"/"Diluted EPS" is present, how many non-null
 values the (preferred Basic, else Diluted) EPS row carries, whether a
 Net Income row is present, the total row count, and (TASK 94) whether
 Diluted/Basic Average Shares is present, the resolver's own annual/
-quarterly method, and the share-class/ADR guard's verdict. The call
-site wraps it in its own try/except so a diagnostic failure can never
-break a page.
+quarterly method, and the share-class/ADR guard's verdict. (TASK 94c,
+4 Dec 2026) also whether the balance sheet carries an "Ordinary Shares
+Number" row (has_ord_shares_annual/has_ord_shares_q - the new tier-3
+resolver's own input). The call site wraps it in its own try/except so
+a diagnostic failure can never break a page.
 
 TASK 94 signature change: _log_eps_diag(ticker, income, source,
 statement_years) -> _log_eps_diag(ticker, bundle) - it now reaches into
 auto_compounder_engine's resolver/guard (local import, since auto_
 compounder_engine imports fundamentals_data) and needs income_q/info
 too, which only the whole bundle carries.
+
+TASK 94b-diag's own real-network raw-payload diagnostic (_log_eps_raw_
+diag(), two direct Yahoo fundamentals-timeseries GETs this function
+briefly also called) is REMOVED by TASK 94c (4 Dec 2026, diagnostic
+done - root cause confirmed live) - none of this file's own fixtures
+ever exercised it (no mocking of it was ever needed here), so nothing
+in this file changes as a result.
 
 Covers:
   PART 1: _log_eps_diag() field correctness on a yfinance-shaped fixture
@@ -79,18 +88,6 @@ import pandas as pd
 import yfinance as yf
 
 import fundamentals_data as fd
-
-# TASK 94b-diag (4 Dec 2026) added a real-network raw-payload diagnostic
-# call inside _log_eps_diag() itself (_log_eps_raw_diag() - two direct
-# Yahoo fundamentals-timeseries GETs). Out of scope for this file (see
-# its own module docstring above - this file covers [eps_diag]'s own
-# line mechanics only) and covered by that task's own test file
-# (test_director_task94b_eps_raw_diag.py) instead. Stubbed to a no-op
-# for every test below so nothing here pays a real (gracefully-failing
-# in this sandbox, but still a genuine outbound attempt) network round
-# trip - the sweep's own network stub only short-circuits yfinance's
-# cookie/crumb step, not this new call.
-fd._log_eps_raw_diag = lambda *_a, **_kw: None
 
 
 def _parse_eps_diag_line(line):
@@ -156,6 +153,10 @@ check("1l: eps_method=reported (the row is present at the latest column)",
       _fields["eps_method"] == "reported")
 check("1m: basis_check=skipped (no trailingEps in this fixture's info)",
       _fields["basis_check"] == "skipped")
+check("1n: has_ord_shares_annual=False (this _bundle() helper carries no 'balance' key at all)",
+      _fields["has_ord_shares_annual"] == "False")
+check("1o: has_ord_shares_q=False (no quarterly balance sheet is fetched anywhere in this codebase)",
+      _fields["has_ord_shares_q"] == "False")
 
 # ======================================================================
 # PART 2: EODHD-shaped fixture - no EPS row at all (same case
