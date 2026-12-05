@@ -4396,6 +4396,13 @@ EN = {
     "top100.country_netherlands": "Netherlands",
     "top100.country_switzerland": "Switzerland",
     "top100.country_sweden": "Sweden",
+    # TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share - Norway
+    # joins the continental-Europe grouping (top100_render._EUROPE_
+    # COUNTRIES), same "same treatment as OMX Stockholm 30 everywhere"
+    # instruction this task gave for Sweden's own equivalent entry
+    # just above - this key backs the per-country line inside that
+    # collapsed "Europe" bucket, not a standalone tab.
+    "top100.country_norway": "Norway",
     # Rule 6's plain count line, demonym form when known (Canada/
     # United Kingdom/Japan/Europe today); market_count_line_generic is
     # the fallback for any future market without one yet on file.
@@ -8492,6 +8499,9 @@ ES = {
     "top100.country_netherlands": "Países Bajos",
     "top100.country_switzerland": "Suiza",
     "top100.country_sweden": "Suecia",
+    # TASK 93 (Director-directed, 4 Dec 2026) - see the EN block's own
+    # comment for this key.
+    "top100.country_norway": "Noruega",
     "top100.demonym_canada": "canadienses",
     "top100.demonym_united_kingdom": "británicas",
     "top100.demonym_japan": "japonesas",

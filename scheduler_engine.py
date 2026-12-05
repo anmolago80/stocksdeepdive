@@ -2139,6 +2139,14 @@ def _run_quote_recorder_stockholm(log):
     quote_recorder.run_stockholm_recorder(log=log)
 
 
+def _run_quote_recorder_oslo(log):
+    """Oslo Børs mid-session quote sampler (TASK 93, Director-directed,
+    4 Dec 2026) - see _run_quote_recorder_euronext above, same
+    contract."""
+    import quote_recorder
+    quote_recorder.run_oslo_recorder(log=log)
+
+
 def _mark_top100_pending(scan_day, finished_at, reason):
     """Top 100 trigger window fix (owner-approved, 30 Sep 2026, from
     instruction_top100_trigger_window.md): called once a nightly scan
@@ -4850,6 +4858,35 @@ def _loop(log):
                                 _release_job_lock("quote_recorder_stockholm")
                         else:
                             log("[scheduler] Stockholm quote recorder skipped - another process "
+                                "already holds the lock")
+
+                # TASK 93 (Director-directed, 4 Dec 2026): Oslo Børs -
+                # same per-market due-check/job-lock/attempts shape as
+                # every other quote recorder block above.
+                if (quote_recorder is not None
+                        and quote_recorder.is_due_now(quote_recorder.MARKET_OSLO, now=now)
+                        and state.get("last_quote_recorder_oslo_date") != today):
+                    attempts = state.get("quote_recorder_oslo_attempts", {})
+                    n_today = attempts.get(today, 0)
+                    if n_today < _DAILY_JOB_RETRY_CAP:
+                        if _acquire_job_lock("quote_recorder_oslo", log):
+                            try:
+                                state = _load_state()
+                                state["quote_recorder_oslo_attempts"] = {today: n_today + 1}
+                                _save_state(state)
+                                log(f"[scheduler] starting Oslo quote recorder "
+                                    f"[attempt {n_today + 1}/{_DAILY_JOB_RETRY_CAP} today]")
+                                _record_job("quote_recorder_oslo", log, _run_quote_recorder_oslo,
+                                            log_error=_log_error)
+                                state = _load_state()
+                                state["last_quote_recorder_oslo_date"] = today
+                                _save_state(state)
+                            except Exception as e:
+                                _log_error(f"[scheduler] Oslo quote recorder failed: {e}")
+                            finally:
+                                _release_job_lock("quote_recorder_oslo")
+                        else:
+                            log("[scheduler] Oslo quote recorder skipped - another process "
                                 "already holds the lock")
 
                 # Mega-batch Part 10: nightly off-site DB backup - same

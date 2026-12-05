@@ -86,17 +86,22 @@ _FR_PRIORITY = ["CAC 40"]
 _NL_PRIORITY = ["AEX"]
 _CH_PRIORITY = ["SMI"]
 _SE_PRIORITY = ["OMX Stockholm 30"]
+# TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share - "same
+# treatment as OMX Stockholm 30 everywhere" per the Director's own
+# instruction, same one-country/one-priority-list shape as every
+# market above.
+_NO_PRIORITY = ["Oslo All Share"]
 
 
 def market_for(ticker):
     """"United Kingdom"/"Canada"/"Japan"/"Australia"/"Germany"/
-    "France"/"Netherlands"/"Switzerland"/"Sweden"/"USA" by ticker
-    suffix (.L/.TO/.T/.AX/.DE/.PA/.AS/.SW/.ST, else USA) - the one
-    place this module (and this task's own instruction) decides which
-    country's universes a ticker belongs to. A UK/Canadian/Japanese/
-    European ticker must never be ranked against US or ASX universes
-    - see compute()'s own dispatch, which uses this instead of the old
-    is_au-only two-way check."""
+    "France"/"Netherlands"/"Switzerland"/"Sweden"/"Norway"/"USA" by
+    ticker suffix (.L/.TO/.T/.AX/.DE/.PA/.AS/.SW/.ST/.OL, else USA) -
+    the one place this module (and this task's own instruction)
+    decides which country's universes a ticker belongs to. A UK/
+    Canadian/Japanese/European ticker must never be ranked against US
+    or ASX universes - see compute()'s own dispatch, which uses this
+    instead of the old is_au-only two-way check."""
     t = (ticker or "").upper()
     if t.endswith(".AX"):
         return "Australia"
@@ -116,6 +121,8 @@ def market_for(ticker):
         return "Switzerland"
     if t.endswith(".ST"):
         return "Sweden"
+    if t.endswith(".OL"):
+        return "Norway"
     return "USA"
 
 
@@ -129,6 +136,7 @@ _MARKET_PRIORITY = {
     "Netherlands": _NL_PRIORITY,
     "Switzerland": _CH_PRIORITY,
     "Sweden": _SE_PRIORITY,
+    "Norway": _NO_PRIORITY,
     "USA": _US_PRIORITY,
 }
 _MARKET_ALL_UNIVERSES = {
@@ -141,6 +149,7 @@ _MARKET_ALL_UNIVERSES = {
     "Netherlands": _NL_PRIORITY,
     "Switzerland": _CH_PRIORITY,
     "Sweden": _SE_PRIORITY,
+    "Norway": _NO_PRIORITY,
     "USA": scanner_engine.USA_UNIVERSES,
 }
 

@@ -75,6 +75,14 @@ from datetime import datetime, timezone
 # function's own non-US/non-AU derivation would NOT exclude a USA_
 # UNIVERSES member on its own; see that function's own comment.
 #
+# TASK 93 (Director-directed, 4 Dec 2026): Oslo All Share - "same
+# treatment as OMX Stockholm 30 everywhere" per the Director's own
+# instruction - is deliberately NOT added here either, same single
+# lever, same privacy-only scope: it's public by the same omission the
+# five European markets above already rely on. Still Top-200-excluded
+# regardless, via top100_engine.is_top200_excluded()'s own non-US/
+# non-AU derivation, exactly as already true for all five.
+#
 # IMPORTANT for whoever edits PRIVATE_UNIVERSES/TOP200_EXCLUDED_
 # UNIVERSES on Railway: both are ALREADY set as explicit environment
 # variables there (not unset), which means a set value OVERRIDES this

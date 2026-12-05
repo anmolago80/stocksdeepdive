@@ -303,7 +303,44 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # cached tickers (owner saw WMS unchanged after both tasks shipped).
 # Rule going forward: any output change to this file bumps ENGINE_
 # VERSION, same as every prior bump above.
-ENGINE_VERSION = 57
+# 57->58 (Director-directed, 4 Dec 2026, TASK 94c): new "computed_
+# period_end_shares" EPS-resolver tier (NI / balance-sheet "Ordinary
+# Shares Number" at the matching period end) changes _resolve_eps_at_
+# col()'s own output for any ticker Yahoo withholds per-share rows
+# from (confirmed live, MCD - a residential browser gets them, Railway
+# doesn't) - a real value/flag/note change for those tickers, so the
+# cache must invalidate for them exactly like every prior bump above.
+# 58->59 (Director-directed, owner priority, 4 Dec 2026, TASK 94d -
+# three fixes, one bump for the whole task):
+#   1. _eps_ttm_core() no longer flags/current-shares-approximates a
+#      TTM figure SOLELY because a quarter fell to the current-shares
+#      tier (no quarterly balance sheet to try first) - it now
+#      displays Yahoo's own trailingEps unflagged for that reason
+#      alone, with a new 4th return value (used_reported_ttm) and a
+#      new "EPS (TTM)" note.
+#   2. _value_created()'s shallow-depth "NY*" cumulative bar summed
+#      every available FY (including the oldest) but anchored its own
+#      price window one year short of that - fixed to exclude the
+#      oldest FY from the sum, relabelled "{n_avail-1}Y*".
+#   3. compounder_ui.py's estimated-point convention no longer
+#      recolours a bar red (misleading - red already means negative/
+#      bad elsewhere in this app); it keeps its own series colour plus
+#      diagonal hatching instead (no change to this file, but its own
+#      "estimated" per-point values feeding that UI are unaffected -
+#      listed here since it ships in the same task/bump).
+#   4. New _adr_share_factor(): corrects tier 3's own period-end-shares
+#      divisor for a US-listed ADR whose balance sheet still reports
+#      the LOCAL market's own share count (TSM confirmed live) - a
+#      real value/flag change for every affected ADR ticker's fiscal-
+#      year EPS, TTM EPS, and every series/metric built from them.
+#      Also adds a companion basis check (item 2c): the share-class/
+#      ADR guard now also compares the latest fiscal year's own
+#      resolved EPS against trailingEps (not only the TTM figure), so
+#      an ADR mismatch confined to the annual data (rather than the
+#      TTM) is no longer missed.
+# A real value/flag/note change for every affected ticker, so the
+# cache must invalidate for them exactly like every prior bump above.
+ENGINE_VERSION = 59
 
 
 def _valuation_source_hash():
@@ -775,7 +812,7 @@ def _latest(df, key):
 # cumulative_ttm()/_eps_ttm() failed too (TTM EPS/P-(E-D)/Retained
 # Earnings (TTM) fell back to info["trailingEps"], flagged red *).
 #
-# FIX: one shared per-column resolver, with a strict 3-tier priority:
+# FIX: one shared per-column resolver, with a strict priority:
 #   1. The reported Basic EPS/Diluted EPS row at this column, if
 #      present and numeric - unchanged, Yahoo's own figure.
 #   2. Else Net Income Common Stockholders (fallback Net Income) /
@@ -783,11 +820,23 @@ def _latest(df, key):
 #      the SAME column - NOT flagged: a real, column-matched weighted-
 #      average share count, the same basis Yahoo's own EPS row would
 #      have used.
-#   3. Else (no average-share row at all) Net Income / today's
-#      sharesOutstanding (passed in by the caller) - FLAGGED estimated,
-#      same approximation this module's old EODHD-only branch already
-#      used (now applied uniformly, regardless of source).
-# Missing net income (or, for tier 3, missing current shares) at a
+#   3. (TASK 94c, 4 Dec 2026) Else Net Income / the balance sheet's
+#      own "Ordinary Shares Number" at the closest period end within
+#      _PERIOD_END_SHARES_MAX_DAYS of this column's own date - NOT
+#      flagged: a real, dated share count, just not the SAME statement
+#      a weighted-average row would have come from. Root cause (live,
+#      MCD, 4 Dec 2026, [eps_raw]/[eps_raw_full]): Yahoo's own
+#      timeseries endpoint withholds annualBasicEPS/DilutedEPS/
+#      DilutedAverageShares from Railway's server IP specifically (a
+#      residential browser gets them for the same ticker) - not
+#      fixable on our side, so this tier exists for every ticker
+#      Yahoo does this to, not just a statement-shape edge case.
+#   4. Else (no average-share row, no dated balance-sheet share count)
+#      Net Income / today's sharesOutstanding (passed in by the
+#      caller) - FLAGGED estimated, same approximation this module's
+#      old EODHD-only branch already used (now applied uniformly,
+#      regardless of source).
+# Missing net income (or, for tier 4, missing current shares) at a
 # column -> (None, "none") - never a guessed or zeroed value.
 # -----------------------------------
 
@@ -800,12 +849,147 @@ def _latest(df, key):
 # this module keeps its own existing precedence unchanged.
 _EPS_NUMERATOR_LABELS = ("Net Income Common Stockholders", "Net Income")
 
+# TASK 94c (4 Dec 2026) - a balance-sheet column counts as "the same
+# period end" as an income-statement column when their own dates are
+# within this many days of each other (annual statements occasionally
+# carry a few days' drift in their own reported period-end date across
+# a company's different filings/sources).
+_PERIOD_END_SHARES_MAX_DAYS = 10
 
-def _resolve_eps_at_col(income_df, col, current_shares=None):
+
+def _ordinary_shares_near(balance_df, col):
+    """TASK 94c (4 Dec 2026) - the balance sheet's own "Ordinary Shares
+    Number" value at whichever of `balance_df`'s own columns has a
+    period-end date CLOSEST to `col`'s own date (an income-statement
+    column), and within _PERIOD_END_SHARES_MAX_DAYS of it. None when
+    `balance_df` is missing/empty, `col`'s own date can't be parsed
+    (same YYYY-MM-DD regex _statement_col_dates() uses), there's no
+    "Ordinary Shares Number" row at all, or no balance-sheet column
+    falls within the match window - never a guessed value from the
+    wrong period."""
+    if balance_df is None or getattr(balance_df, "empty", True):
+        return None
+    m = re.search(r"((?:19|20)\d{2})-(\d{2})-(\d{2})", str(col))
+    if not m:
+        return None
+    col_date = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    row_name = _find_row(balance_df, _ROW_ALIASES["ordinary_shares_number"])
+    if row_name is None:
+        return None
+    best_value, best_gap = None, None
+    for bcol, bdate in _statement_col_dates(balance_df):
+        gap = abs((bdate - col_date).days)
+        if gap > _PERIOD_END_SHARES_MAX_DAYS:
+            continue
+        if best_gap is not None and gap >= best_gap:
+            continue
+        try:
+            v = balance_df.loc[row_name][bcol]
+        except Exception:
+            continue
+        if v is None or (isinstance(v, float) and v != v):
+            continue
+        best_value, best_gap = float(v), gap
+    return best_value
+
+
+# TASK 94d (4 Dec 2026, item 2): a US-listed ADR's balance sheet still
+# reports the LOCAL market's own "Ordinary Shares Number" (e.g. TSM's
+# Taiwan-listed count, ~25.9B) while info["sharesOutstanding"] already
+# reflects the ADR-equivalent count (e.g. ~5.19B, 1 ADR = 5 ordinary
+# shares) - tier 3's own period-end-shares divisor (TASK 94c) needs
+# correcting by that ratio or it understates EPS by the same factor.
+# A ratio near 1.0 is ordinary buyback/issuance drift between the two
+# figures' own as-of dates, not a real ADR ratio - only something
+# outside this band is treated as one.
+_ADR_SHARE_FACTOR_MIN = 0.9
+_ADR_SHARE_FACTOR_MAX = 1.1
+
+
+def _adr_share_factor(ticker, info, balance_df):
+    """1.0 (no correction) unless `ticker` is a US-listed ADR whose
+    balance-sheet "Ordinary Shares Number" is in the LOCAL market's own
+    share count, not the ADR-equivalent one info["sharesOutstanding"]
+    already uses - see _ADR_SHARE_FACTOR_MIN/_MAX's own comment above.
+
+    Verified live TSM 4 Dec 2026 ~18:03 UTC: currency=USD (its ADR
+    listing), financialCurrency=TWD (its statements), sharesOutstanding
+    =5,186,472,994, latest annual "Ordinary Shares Number" ~25.9B -
+    tier 3 divided Net Income by the unconverted Taiwan count, giving
+    yearly EPS ~5x too low and unflagged (the existing share-class/ADR
+    basis guard only ever compared the TTM figure against trailingEps,
+    never each fiscal year's own value - see item 2c in
+    _eps_series_estimated()'s own docstring for the companion fix).
+
+    Applies ONLY when ALL of:
+      * `ticker` has no exchange suffix - this codebase's own "US-
+        listed" convention (see alpaca_quotes.py's own comment: every
+        non-US exchange here uses a dot-suffixed ticker, so "." not in
+        ticker needs no separate per-exchange list to keep in sync).
+      * info["currency"] (the listing's own quote currency) is USD.
+      * info["financialCurrency"] (the statements' own currency) is NOT
+        USD - a USD/USD US company (HEI, GOOGL, BRK-B, ...) is never an
+        ADR, whatever its own share count looks like.
+      * `ticker` isn't one half of a known dual-class pair (share_
+        class_engine.SHARE_CLASS_PAIRS) - that's a SEPARATE, already-
+        handled same-currency mechanism, never an ADR ratio.
+      * sharesOutstanding and the latest annual "Ordinary Shares Number"
+        are both available and their ratio falls OUTSIDE [_ADR_SHARE_
+        FACTOR_MIN, _ADR_SHARE_FACTOR_MAX].
+    Any missing/unparseable data along the way returns 1.0 - never
+    guesses."""
+    if not ticker or "." in ticker:
+        return 1.0
+    if (info.get("currency") or "").upper() != "USD":
+        return 1.0
+    if (info.get("financialCurrency") or "").upper() == "USD":
+        return 1.0
+    if any(ticker in pair for pair in share_class_engine.SHARE_CLASS_PAIRS):
+        return 1.0
+    shares_outstanding = info.get("sharesOutstanding")
+    if not shares_outstanding:
+        return 1.0
+    if balance_df is None or getattr(balance_df, "empty", True):
+        return 1.0
+    row_name = _find_row(balance_df, _ROW_ALIASES["ordinary_shares_number"])
+    if row_name is None:
+        return 1.0
+    cols = _statement_col_dates(balance_df)
+    if not cols:
+        return 1.0
+    try:
+        latest_ordinary_shares = balance_df.loc[row_name][cols[0][0]]
+    except Exception:
+        return 1.0
+    if (latest_ordinary_shares is None
+            or (isinstance(latest_ordinary_shares, float) and latest_ordinary_shares != latest_ordinary_shares)
+            or not latest_ordinary_shares):
+        return 1.0
+    ratio = shares_outstanding / latest_ordinary_shares
+    if _ADR_SHARE_FACTOR_MIN <= ratio <= _ADR_SHARE_FACTOR_MAX:
+        return 1.0
+    return ratio
+
+
+def _resolve_eps_at_col(income_df, col, current_shares=None, balance_df=None, share_factor=1.0):
     """(value_or_None, method) for ONE column (a fiscal year or a
     quarter) of `income_df` - method is "reported"|"computed_avg_
-    shares"|"computed_current_shares"|"none". See this section's own
-    module comment above for the 3-tier priority."""
+    shares"|"computed_period_end_shares"|"computed_current_shares"|
+    "none". See this section's own module comment above for the
+    priority order. `balance_df` (TASK 94c): the balance sheet to
+    check for tier 3's own "Ordinary Shares Number" - this codebase
+    fetches only the ANNUAL balance sheet (no quarterly one, anywhere -
+    "no new Yahoo calls" per this task's own instruction), so callers
+    pass the same annual balance sheet for both annual and quarterly/
+    TTM columns; the ±_PERIOD_END_SHARES_MAX_DAYS window means this
+    tier naturally never fires for a quarterly column whose own date
+    doesn't happen to land on (or very near) the annual balance's own
+    date - it simply falls through to tier 4, exactly as if no
+    balance_df had been passed at all. `share_factor` (TASK 94d, item
+    2): the ADR correction _adr_share_factor() computes once per
+    bundle - multiplies tier 3's own period-end-shares divisor ONLY
+    (1.0 is a no-op, so every existing caller that doesn't pass it is
+    unaffected)."""
     if income_df is None or getattr(income_df, "empty", True):
         return None, "none"
 
@@ -829,12 +1013,15 @@ def _resolve_eps_at_col(income_df, col, current_shares=None):
         shares = _cell(shares_row) if shares_row is not None else None
         if shares:
             return ni / shares, "computed_avg_shares"
+        period_end_shares = _ordinary_shares_near(balance_df, col)
+        if period_end_shares:
+            return ni / (period_end_shares * share_factor), "computed_period_end_shares"
         if current_shares:
             return ni / current_shares, "computed_current_shares"
     return None, "none"
 
 
-def _resolve_eps_sum(income_q, cols, current_shares=None):
+def _resolve_eps_sum(income_q, cols, current_shares=None, balance_df=None, share_factor=1.0):
     """(sum_or_None, any_flagged) - the TTM sum: each quarterly column
     in `cols` ([(col, date), ...], _statement_col_dates()'s own shape)
     is resolved independently via _resolve_eps_at_col(), then summed.
@@ -842,11 +1029,15 @@ def _resolve_eps_sum(income_q, cols, current_shares=None):
     understate TTM, same rule _sum_q_row() already follows).
     any_flagged is True iff any column used the "computed_current_
     shares" tier (item 5's own "flagged only if any quarter used rule
-    3")."""
+    3") - "computed_period_end_shares" (TASK 94c) is never flagged,
+    same as "computed_avg_shares". `share_factor` (TASK 94d, item 2):
+    threaded straight through to _resolve_eps_at_col() - see that
+    function's own docstring."""
     total = 0.0
     any_flagged = False
     for c, _ in cols:
-        v, method = _resolve_eps_at_col(income_q, c, current_shares=current_shares)
+        v, method = _resolve_eps_at_col(income_q, c, current_shares=current_shares, balance_df=balance_df,
+                                         share_factor=share_factor)
         if v is None:
             return None, False
         total += v
@@ -881,20 +1072,27 @@ def _eps_basis_mismatch(computed_eps, trailing_eps, ticker=None):
     return False
 
 
-def _eps_series_detailed(bundle):
+def _eps_series_detailed(bundle, ticker=None):
     """[(year, eps_or_None, method), ...] newest-first, FISCAL YEARS
     ONLY (never TTM) - _eps_series() below is a thin 2-tuple wrapper
     over this, for the many existing callers that only need (year,
     value); _build_earnings_trends() uses this directly for its own
-    per-year "was this estimated" display."""
+    per-year "was this estimated" display. `ticker` (TASK 94d, item 2,
+    optional - every caller that omits it keeps factor=1.0, unchanged
+    behaviour): computes the ADR share-count correction via
+    _adr_share_factor() and threads it into tier 3's own divisor."""
     income = bundle.get("income")
     if income is None or getattr(income, "empty", True):
         return []
     years = _statement_years(income)
-    shares = (bundle.get("info") or {}).get("sharesOutstanding")
+    info = bundle.get("info") or {}
+    shares = info.get("sharesOutstanding")
+    balance = bundle.get("balance")
+    share_factor = _adr_share_factor(ticker, info, balance)
     out = []
     for c, y in zip(income.columns, years):
-        v, method = _resolve_eps_at_col(income, c, current_shares=shares)
+        v, method = _resolve_eps_at_col(income, c, current_shares=shares, balance_df=balance,
+                                         share_factor=share_factor)
         out.append((y, v, method))
     return out
 
@@ -939,11 +1137,26 @@ def _eps_series_estimated(bundle, ticker=None):
     `rows` itself (e.g. to also flag a scalar PE-average metric or a
     Retained-Earnings horizon that draws on several of these years at
     once). Never rescales anything - purely an extra disclosure flag
-    alongside values this module already computed."""
-    _, _, basis_mismatch = _eps_ttm_core(bundle, ticker=ticker)
+    alongside values this module already computed.
+
+    TASK 94d (4 Dec 2026, item 2c): the guard above only ever compares
+    _eps_ttm_core()'s own TTM-basis figure against trailingEps - a
+    ticker whose QUARTERLY data resolves cleanly (e.g. via a different
+    tier) while its ANNUAL data specifically suffers an uncorrected
+    ADR mismatch would never trip that check. So this also runs the
+    SAME guard (_eps_basis_mismatch()) directly against the latest
+    fiscal year's own resolved value - if THAT fires, every fiscal
+    year here is marked estimated too, same as the existing TTM-based
+    guard already does."""
+    _, _, basis_mismatch, _ = _eps_ttm_core(bundle, ticker=ticker)
+    detailed = _eps_series_detailed(bundle, ticker=ticker)
+    fallback = (bundle.get("info") or {}).get("trailingEps")
+    latest_fy_value = detailed[0][1] if detailed else None
+    if _eps_basis_mismatch(latest_fy_value, fallback, ticker=ticker):
+        basis_mismatch = True
     rows = [
         (y, v, basis_mismatch or method == "computed_current_shares")
-        for y, v, method in _eps_series_detailed(bundle)
+        for y, v, method in detailed
     ]
     return rows, basis_mismatch
 
@@ -1862,7 +2075,8 @@ def _q_row_value(income_q, key, col):
     return float(v)
 
 
-def _half_year_cumulative_ttm(income_q, q_cols, last_annual_end=None, current_shares=None):
+def _half_year_cumulative_ttm(income_q, q_cols, last_annual_end=None, current_shares=None, balance_df=None,
+                               share_factor=1.0):
     """TTM basic EPS for a half-yearly (ASX-style) reporter, reconstructed
     correctly from CUMULATIVE columns - or None when there isn't enough
     to work with (see _eps_ttm: for this reporting cadence, unlike a true
@@ -1924,12 +2138,17 @@ def _half_year_cumulative_ttm(income_q, q_cols, last_annual_end=None, current_sh
     whose quarterly statement has no reported EPS row still gets a
     real TTM reconstruction. Returns (value_or_None, flagged): flagged
     is True iff any column this function actually used had to fall
-    through to the resolver's current-shares tier."""
+    through to the resolver's current-shares tier. `share_factor`
+    (TASK 94d, item 2): threaded straight through to every
+    _resolve_eps_at_col() call below - see that function's own
+    docstring."""
     if len(q_cols) < 2:
         return None, False
     newest, prior = q_cols[0], q_cols[1]
-    v_newest, m_newest = _resolve_eps_at_col(income_q, newest[0], current_shares=current_shares)
-    v_prior, m_prior = _resolve_eps_at_col(income_q, prior[0], current_shares=current_shares)
+    v_newest, m_newest = _resolve_eps_at_col(income_q, newest[0], current_shares=current_shares,
+                                              balance_df=balance_df, share_factor=share_factor)
+    v_prior, m_prior = _resolve_eps_at_col(income_q, prior[0], current_shares=current_shares,
+                                            balance_df=balance_df, share_factor=share_factor)
     if v_newest is None or v_prior is None:
         return None, False
     flagged = m_newest == "computed_current_shares" or m_prior == "computed_current_shares"
@@ -1939,7 +2158,7 @@ def _half_year_cumulative_ttm(income_q, q_cols, last_annual_end=None, current_sh
         if len(q_cols) < 3:
             return None
         v_prior_prior, m_prior_prior = _resolve_eps_at_col(
-            income_q, q_cols[2][0], current_shares=current_shares)
+            income_q, q_cols[2][0], current_shares=current_shares, balance_df=balance_df, share_factor=share_factor)
         if v_prior_prior is None:
             return None
         if m_prior_prior == "computed_current_shares":
@@ -2000,16 +2219,35 @@ def _eps_ttm(bundle, ticker=None):
     Dec 2026) so every existing caller - there are several, across
     this module, fundamentals_data.py and app.py - keeps working
     completely unchanged; a caller that also needs the share-class/
-    ADR basis-mismatch result on its own (not folded into `flagged`)
-    calls _eps_ttm_core() directly instead."""
-    value, flagged, _basis_mismatch = _eps_ttm_core(bundle, ticker=ticker)
+    ADR basis-mismatch result (or TASK 94d's own "displayed Yahoo's
+    reported trailing EPS" reason) on its own (not folded into
+    `flagged`) calls _eps_ttm_core() directly instead."""
+    value, flagged, _basis_mismatch, _used_reported_ttm = _eps_ttm_core(bundle, ticker=ticker)
     return value, flagged
 
 
 def _eps_ttm_core(bundle, ticker=None):
-    """(value, flagged, basis_mismatch). The TTM EPS every TTM-consuming
-    metric uses - the real implementation; _eps_ttm() above is a thin
-    2-tuple wrapper over this for backward compatibility.
+    """(value, flagged, basis_mismatch, used_reported_ttm). The TTM EPS
+    every TTM-consuming metric uses - the real implementation; _eps_
+    ttm() above is a thin 2-tuple wrapper over this for backward
+    compatibility.
+
+    TASK 94d (Director-directed, owner priority, 4 Dec 2026):
+    `used_reported_ttm` is True when the quarterly sum/half-year
+    reconstruction was flagged ONLY because a quarter fell to the
+    "computed_current_shares" tier (never because of a short window or
+    stale annual data) AND info["trailingEps"] is present - this
+    codebase has no quarterly balance sheet, so a quarter with no
+    reported EPS/avg-shares row and no matching period-end balance
+    date ALWAYS falls to that tier, which previously flagged every
+    such TTM bar red even though Yahoo's own trailingEps (unlike the
+    withheld per-share statement rows - see TASK 94c) IS available to
+    Railway. When this fires, `value` is trailingEps itself (not the
+    current-shares approximation) and `flagged` is False for this
+    reason alone - but the basis-mismatch guard below still compares
+    the GENUINELY COMPUTED quarterly sum against trailingEps (never
+    trailingEps against itself), so a real share-class/ADR mismatch
+    still flags red exactly as before.
 
     TASK 94a (Director review, 4 Dec 2026): `basis_mismatch` is the
     share-class/ADR guard's own result ON ITS OWN, separate from
@@ -2069,6 +2307,13 @@ def _eps_ttm_core(bundle, ticker=None):
     q_cols = _statement_col_dates(income_q)
     a_cols = _statement_col_dates(bundle.get("income"))
     shares = info.get("sharesOutstanding")
+    balance = bundle.get("balance")
+    # TASK 94d (item 2): the ADR share-count correction - 1.0 (no-op)
+    # for every ticker except a US-listed ADR (see _adr_share_factor()'s
+    # own docstring). Threaded into the quarterly/half-year resolvers
+    # below so a genuinely-computed TTM for an ADR isn't itself wrong
+    # by the same factor its fiscal-year figures were.
+    share_factor = _adr_share_factor(ticker, info, balance)
     # trailingEps is only as fresh as the statements behind it - when the
     # newest ANNUAL column is over a year old (a full new fiscal year has
     # ended and Yahoo hasn't ingested it yet - OCL.AX right after its Aug
@@ -2079,6 +2324,12 @@ def _eps_ttm_core(bundle, ticker=None):
     stale_annual = bool(a_cols) and (datetime.date.today() - a_cols[0][1]).days > 365
 
     value, flagged, computed = None, False, False
+    # TASK 94d: the genuinely-computed quarterly/half-year sum, kept
+    # separate from `value` - rule 1 below can swap the DISPLAYED
+    # figure to trailingEps without ever losing the real computed
+    # number the basis-mismatch guard still needs to compare against.
+    computed_basis = None
+    used_reported_ttm = False
     if not q_cols or (a_cols and q_cols[0][1] <= a_cols[0][1]):
         value, flagged = fallback, stale_annual
     else:
@@ -2092,37 +2343,76 @@ def _eps_ttm_core(bundle, ticker=None):
         if n_needed == 2:
             last_annual_end = a_cols[0][1] if a_cols else None
             cumulative_ttm, half_flagged = _half_year_cumulative_ttm(
-                income_q, q_cols, last_annual_end, current_shares=shares)
+                income_q, q_cols, last_annual_end, current_shares=shares, balance_df=balance,
+                share_factor=share_factor)
             if cumulative_ttm is not None:
-                # Every column in a half-yearly reporter's quarterly
-                # statement is CUMULATIVE (see _half_year_cumulative_
-                # ttm's docstring) - there is no safe naive-sum
-                # fallback the way there is for a genuine discrete-
-                # quarter reporter below: summing two cumulative
-                # columns always double-counts the first half,
-                # regardless of which case actually applies.
-                value, flagged, computed = cumulative_ttm, (short_window or half_flagged), True
+                computed_basis = cumulative_ttm
+                if half_flagged and not short_window and fallback is not None:
+                    # TASK 94d (4 Dec 2026): flagged ONLY because a
+                    # half-year column fell to computed_current_shares
+                    # (not a short window) - Yahoo's own trailingEps
+                    # IS available to Railway, so show that instead of
+                    # the current-shares approximation, unflagged for
+                    # this reason. The guard below still checks the
+                    # REAL computed figure (computed_basis), never
+                    # trailingEps against itself.
+                    value, flagged, computed = fallback, False, False
+                    used_reported_ttm = True
+                else:
+                    # Every column in a half-yearly reporter's
+                    # quarterly statement is CUMULATIVE (see _half_
+                    # year_cumulative_ttm's own docstring) - there is
+                    # no safe naive-sum fallback the way there is for
+                    # a genuine discrete-quarter reporter below:
+                    # summing two cumulative columns always double-
+                    # counts the first half, regardless of which case
+                    # actually applies.
+                    value, flagged, computed = cumulative_ttm, (short_window or half_flagged), True
             else:
                 # Falling back to the flagged annual figure is honest
                 # about not having a reliable fresh number, rather
                 # than guessing wrong.
                 value, flagged = fallback, True
         else:
-            eps_sum, sum_flagged = _resolve_eps_sum(income_q, take, current_shares=shares)
+            eps_sum, sum_flagged = _resolve_eps_sum(income_q, take, current_shares=shares, balance_df=balance,
+                                                     share_factor=share_factor)
             if eps_sum is not None:
-                value, flagged, computed = eps_sum, (short_window or sum_flagged), True
+                computed_basis = eps_sum
+                if sum_flagged and not short_window and fallback is not None:
+                    # TASK 94d (4 Dec 2026): same rule as the half-year
+                    # branch above - flagged ONLY because a quarter
+                    # fell to computed_current_shares, not a short
+                    # window. This codebase has no quarterly balance
+                    # sheet (TASK 94c), so a quarter with no reported
+                    # EPS/avg-shares row and no matching period-end
+                    # balance date ALWAYS lands here - previously
+                    # flagging red even though Yahoo's own trailingEps
+                    # is available to Railway (unlike the withheld
+                    # per-share statement rows this whole chain exists
+                    # to work around).
+                    value, flagged, computed = fallback, False, False
+                    used_reported_ttm = True
+                else:
+                    value, flagged, computed = eps_sum, (short_window or sum_flagged), True
             else:
                 value, flagged = fallback, stale_annual
 
-    comparison_basis = value if computed else None
+    comparison_basis = computed_basis if computed_basis is not None else (value if computed else None)
     if comparison_basis is None:
-        fy = _eps_series(bundle)
+        # TASK 94d (item 2): ticker-aware (_eps_series_detailed(), not
+        # the plain _eps_series() wrapper) so a ticker with NO fresher
+        # quarterly data at all (q_cols empty - this whole TTM branch
+        # never ran) still compares the CORRECTED latest FY value
+        # (ADR share factor applied) against trailingEps, not the
+        # unconverted one - otherwise an ADR with no quarterly
+        # statement would always trip a false mismatch here.
+        fy = _eps_series_detailed(bundle, ticker=ticker)
         comparison_basis = fy[0][1] if fy and fy[0][1] is not None else None
     basis_mismatch = _eps_basis_mismatch(comparison_basis, fallback, ticker=ticker)
     if basis_mismatch:
         flagged = True
 
-    return value, flagged, basis_mismatch
+    return value, flagged, basis_mismatch, used_reported_ttm
 
 
 def _interest_expense_ttm(bundle):
@@ -3850,7 +4140,7 @@ def _build_value_vs_book(bundle, ticker, ref, dcf_result):
 # Retained Earnings
 # -----------------------------------
 
-def _value_created(bundle, retained_ttm, price_now, retained_ttm_estimated=False):
+def _value_created(bundle, retained_ttm, price_now, retained_ttm_estimated=False, ticker=None):
     """Value Created per $ Retained, at 2Y/5Y/10Y/TTM horizons - decoded
     from the workbook (Dividend Ratio!CB:CM). Each horizon's "retained"
     figure is a sum of (EPS_y - DPS_y) over FISCAL YEARS ONLY (never
@@ -3871,11 +4161,14 @@ def _value_created(bundle, retained_ttm, price_now, retained_ttm_estimated=False
       "1Y"  - the TTM year alone: TTM retained earnings vs the price
               change since the last fiscal year-end.
       "2Y"  - the true 2-FY window (same formula as the workbook's 2Y).
-      "NY*" - one cumulative max-available bar (e.g. "4Y*"): TTM retained
-              plus every available FY, price change from the oldest
-              year-end to today - starred, with "_years_available" carried
-              so the UI caption can spell the span out. Skipped when it
-              would duplicate 2Y.
+      "NY*" - one cumulative max-available bar (e.g. "3Y*" when 4 FYs
+              are on file): TTM retained plus every available FY
+              EXCEPT the oldest (TASK 94d fix, 4 Dec 2026 - see that
+              branch's own comment for why the oldest is excluded),
+              price change from the oldest FY's own year-end to today
+              - starred, with "_years_available" carried so the UI
+              caption can spell the span out. Skipped when it would
+              duplicate 2Y (n_avail <= 3).
     A negative value on a covered window is real data and still renders -
     the workbook allows it too.
 
@@ -3889,8 +4182,13 @@ def _value_created(bundle, retained_ttm, price_now, retained_ttm_estimated=False
     the horizon sums used an estimated EPS (see _eps_series_estimated()
     - a per-year "computed_current_shares" fallback, or the share-
     class/ADR basis guard firing for this bundle as a whole). Never
-    rescales anything - purely an extra disclosure flag."""
-    _eps_rows, _ = _eps_series_estimated(bundle)
+    rescales anything - purely an extra disclosure flag.
+
+    `ticker` (TASK 94d, item 2, optional - omitted, every caller keeps
+    the unaffected factor=1.0 behaviour) is threaded straight through
+    to _eps_series_estimated() below, for the ADR share-count
+    correction."""
+    _eps_rows, _ = _eps_series_estimated(bundle, ticker=ticker)
     eps_series = [(y, v) for y, v, _est in _eps_rows if v is not None]
     estimated_by_year = {y: est for y, v, est in _eps_rows if v is not None}
     dps_by_year = _dividends_per_share_by_year(bundle.get("dividends") or {})
@@ -3997,42 +4295,68 @@ def _value_created(bundle, retained_ttm, price_now, retained_ttm_estimated=False
         entry = _fy_window(2, "2Y")
         if entry:
             out["2Y"] = entry
-        if n_avail > 2 and retained_ttm is not None and price_now is not None:
-            # B2.2 fix (27 Sep 2026, owner-directed): same retained_ttm
-            # double-count guard as the full-depth TTM branch above -
-            # eps_series[0] (the newest FY) is already included in this
-            # sum, so adding retained_ttm on top when it overlaps that
-            # same period double-counts it. start_price is NOT changed
-            # here - eps_series[-1] genuinely is the oldest year this
-            # bundle has, there is no earlier year-end to anchor to (see
-            # this branch's own "max-available cumulative" docstring).
-            fy_sum = sum(eps - dps_by_year.get(y, 0.0) for y, eps in eps_series)
+        if n_avail > 3 and retained_ttm is not None and price_now is not None:
+            # TASK 94d fix (Director review, 4 Dec 2026, CONFIRMED BUG -
+            # same mismatch class B2.2 already fixed in _fy_window()
+            # above): the retained-earnings sum used to include EVERY
+            # available FY, including the OLDEST one (eps_series[-1]),
+            # while start_price anchored at that SAME oldest FY's OWN
+            # year-end - one year short of what the sum actually
+            # covered (verified live on WMS: the old "4Y*" summed
+            # FY2023 into retained earnings, but the window's own price
+            # span started AT FY2023's end, so FY2023's contribution to
+            # the sum had no matching price movement behind it at all).
+            #
+            # Fix: exclude the oldest FY from the sum (fy_only =
+            # eps_series[:-1]) - start_price stays exactly where it
+            # was, at eps_series[-1]'s own year-end, which is now
+            # correctly "the year just before the oldest FY the sum
+            # actually includes", the same anchor-one-year-earlier
+            # pattern _fy_window() already uses. The label drops from
+            # "{n_avail}Y*" to "{n_avail-1}Y*" to match what the sum
+            # now genuinely covers (that many FYs, plus TTM); when
+            # n_avail is exactly 4, that's "3Y*" - skipped entirely
+            # when n_avail is 3 (new label would be "2Y*", a confusing
+            # near-duplicate of the already-separate "2Y" bar's own
+            # 2-FY window) via the n_avail > 3 guard above, replacing
+            # the old n_avail > 2 guard.
+            fy_only = eps_series[:-1]
+            fy_sum = sum(eps - dps_by_year.get(y, 0.0) for y, eps in fy_only)
             re_val = fy_sum if _ttm_overlaps_latest_fy(bundle) else (retained_ttm + fy_sum)
             start_price = year_end_prices.get(eps_series[-1][0])
             if re_val not in (None, 0) and start_price is not None:
-                out[f"{n_avail}Y*"] = {
+                out[f"{n_avail - 1}Y*"] = {
                     "retained_earnings": re_val,
                     "value_created": (price_now - start_price) / re_val,
                     "window": f"{_fy_end(eps_series[-1][0])} \u2192 today",
                     "estimated": retained_ttm_estimated or any(
-                        estimated_by_year.get(y, False) for y, _ in eps_series),
+                        estimated_by_year.get(y, False) for y, _ in fy_only),
                 }
 
     if not out:
         return None
-    out["_years_available"] = n_avail
+    # TASK 94d: when the NY* bar exists, it now sums n_avail-1 FYs (the
+    # oldest is excluded - see that branch's own fix comment above),
+    # so the UI's own "* cumulative over N year(s) of statement
+    # history available" caption (compounder_ui.py, reads this exact
+    # field) must say n_avail-1 too, or it would contradict the bar's
+    # own corrected label/sum. No other horizon ever ends in "*", so
+    # this never fires outside that one branch.
+    out["_years_available"] = n_avail - 1 if any(h.endswith("*") for h in out) else n_avail
     return out
 
 
-def _ten_year_retained(bundle):
+def _ten_year_retained(bundle, ticker=None):
     """(value, years_used, estimated). Sum of (EPS_y - DPS_y) over up to
     10 fiscal years, excluding TTM. `estimated` (TASK 94a, Director
     review, 4 Dec 2026) is True if ANY of the fiscal years summed used
     an estimated EPS - either that specific year's own "computed_
     current_shares" fallback tier, or the share-class/ADR basis guard
     firing for this bundle as a whole (see _eps_series_estimated()'s
-    own docstring)."""
-    rows = [(y, v, est) for y, v, est in _eps_series_estimated(bundle)[0] if v is not None][:10]
+    own docstring). `ticker` (TASK 94d, item 2, optional) threads
+    through to _eps_series_estimated() for the ADR share-count
+    correction."""
+    rows = [(y, v, est) for y, v, est in _eps_series_estimated(bundle, ticker=ticker)[0] if v is not None][:10]
     if not rows:
         return None, 0, False
     dps_by_year = _dividends_per_share_by_year(bundle.get("dividends") or {})
@@ -4065,21 +4389,35 @@ def _build_retained_earnings(bundle, ticker, ref):
 
     # TASK 94a (Director review, 4 Dec 2026, item 2): "What this
     # measures" note for the EPS (TTM) figure itself - which of the
-    # two reasons (if either) this figure isn't a plainly-reported
-    # Basic/Diluted EPS row. Guard-fired takes priority (the more
-    # urgent explanation - the whole per-share basis may not even
-    # match this listing) over the plainer "we computed this" note;
-    # neither fires for a reported-row company, which gets no note at
-    # all, same as before this task.
-    _, _, _eps_basis_mismatch_now = _eps_ttm_core(bundle, ticker=ticker)
-    _fy_detailed_now = _eps_series_detailed(bundle)
+    # reasons (if any) this figure isn't a plainly-reported Basic/
+    # Diluted EPS row. Guard-fired takes priority (the more urgent
+    # explanation - the whole per-share basis may not even match this
+    # listing) over every other note; neither fires for a reported-row
+    # company, which gets no note at all, same as before this task.
+    _, _, _eps_basis_mismatch_now, _used_reported_ttm_now = _eps_ttm_core(bundle, ticker=ticker)
+    _fy_detailed_now = _eps_series_detailed(bundle, ticker=ticker)
     _latest_eps_method = _fy_detailed_now[0][2] if _fy_detailed_now else None
     if _eps_basis_mismatch_now:
         eps_ttm_note = ("Per-share basis differs from this listing (share class / ADR) - "
                          "treat as estimated.")
+    elif _used_reported_ttm_now:
+        # TASK 94d (4 Dec 2026): the quarterly sum was flagged ONLY
+        # because a quarter fell to the current-shares tier (no
+        # quarterly balance sheet to try the period-end tier against -
+        # see TASK 94c) - Yahoo's own trailingEps IS available to
+        # Railway, so this figure is that reported value, not a
+        # current-shares approximation.
+        eps_ttm_note = "Yahoo's reported trailing EPS."
     elif _latest_eps_method == "computed_avg_shares":
         eps_ttm_note = ("Calculated from net income / weighted average shares (Yahoo no "
                          "longer reports EPS directly).")
+    elif _latest_eps_method == "computed_period_end_shares":
+        # TASK 94c (4 Dec 2026): Yahoo withholds the per-share rows from
+        # Railway's own server IP specifically (confirmed live via
+        # [eps_raw]/[eps_raw_full] on MCD - a residential browser gets
+        # them for the same ticker) - not fixable on our side.
+        eps_ttm_note = ("Calculated from net income / period-end shares (Yahoo does not "
+                         "supply EPS to our server).")
     else:
         eps_ttm_note = ""
 
@@ -4102,11 +4440,11 @@ def _build_retained_earnings(bundle, ticker, ref):
     # 1.62 - 0.93 = 0.69), the format never did. A negative value here is
     # a real, possible result (trailing payout > 100%), not a bug.
     add("Retained Earnings (TTM)", retained_ttm, "cur", flagged=True)
-    ten_yr_re, ten_yr_n, ten_yr_estimated = _ten_year_retained(bundle)
+    ten_yr_re, ten_yr_n, ten_yr_estimated = _ten_year_retained(bundle, ticker=ticker)
     add("10Y Retained Earnings (From Last FY)", ten_yr_re, "cur",
         flagged=(ten_yr_n < 10) or ten_yr_estimated)
 
-    value_created = _value_created(bundle, retained_ttm, price, retained_ttm_estimated=eps_ttm_flagged)
+    value_created = _value_created(bundle, retained_ttm, price, retained_ttm_estimated=eps_ttm_flagged, ticker=ticker)
     return {"metrics": metrics, "value_created": {ticker: value_created} if value_created else {}}
 
 
