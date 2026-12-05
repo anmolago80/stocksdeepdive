@@ -347,7 +347,7 @@ check("6b: _normalized_eps()'s own value is a real number (not None)", _norm.get
 _vc = ace._value_created(_ko_bundle, retained_ttm=_ko_ttm, price_now=50.0)
 check("6c: _value_created() runs without exception", _vc is None or isinstance(_vc, dict))
 
-_tyr, _tyr_n = ace._ten_year_retained(_ko_bundle)
+_tyr, _tyr_n, _tyr_estimated = ace._ten_year_retained(_ko_bundle)
 check("6d: _ten_year_retained() uses the real 5-year series (n=5, not 0)", _tyr_n == 5)
 check("6e: _ten_year_retained()'s value is real (not None)", _tyr is not None)
 

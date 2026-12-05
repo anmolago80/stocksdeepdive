@@ -38,8 +38,13 @@ BUNDLE = {
 }
 
 
-def _fake_eps_series(bundle):
-    return FY_EPS
+# TASK 94a (Director review, 4 Dec 2026): _build_earnings_trends() now
+# reads through _eps_series_estimated() (rows, basis_mismatch), not
+# _eps_series() directly - mocked here instead, same fake EPS values,
+# "estimated"/basis_mismatch always False (this file's own fixtures
+# predate and are unrelated to that task).
+def _fake_eps_series_estimated(bundle, ticker=None):
+    return [(y, v, False) for y, v in FY_EPS], False
 
 
 def _fake_year_end_prices(prices_10y, statement_df=None):
@@ -47,7 +52,7 @@ def _fake_year_end_prices(prices_10y, statement_df=None):
 
 
 def _run(ttm_value, ttm_overlaps):
-    with mock.patch.object(ace, "_eps_series", side_effect=_fake_eps_series), \
+    with mock.patch.object(ace, "_eps_series_estimated", side_effect=_fake_eps_series_estimated), \
          mock.patch.object(ace, "_eps_ttm", return_value=(ttm_value, False)), \
          mock.patch.object(ace, "_year_end_prices", side_effect=_fake_year_end_prices), \
          mock.patch.object(ace, "_ttm_overlaps_latest_fy", return_value=ttm_overlaps), \

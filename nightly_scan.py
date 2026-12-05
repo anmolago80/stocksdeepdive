@@ -2606,14 +2606,15 @@ def run_rising_stars_job(log=print, run_night=None, now=None):
                 if k != "ticker":
                     merged[k] = v
         all_data[ticker] = merged
-    result = rising_stars_engine.ranked_rising_stars(all_data)
+    result = rising_stars_engine.ranked_rising_stars(all_data, log=log)
 
     skipped_total = sum(skipped_reasons.values())
     skip_detail = ", ".join(f"{v} {k}" for k, v in sorted(skipped_reasons.items())) or "none"
     top5 = ", ".join(r["ticker"] for r in result["ranked"][:5])
     log(f"[rising_stars] {run_night}: prefilter {len(survivors)}, fetched {fetched}, "
         f"cached {cached}, skipped {skipped_total} ({skip_detail}), "
-        f"passed all gates {result['passed_all_count']}; top: {top5 or 'none'}")
+        f"passed all gates {result['passed_all_count']}, errors={result['errors']}; "
+        f"top: {top5 or 'none'}")
 
 
 def run_sector_topup(tickers, log=print):

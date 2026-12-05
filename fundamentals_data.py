@@ -1765,6 +1765,32 @@ _EPS_DIAG_NET_INCOME_LABELS = (
 
 _EPS_DIAG_DILUTED_AVG_SHARES_LABEL = "Diluted Average Shares"
 _EPS_DIAG_BASIC_AVG_SHARES_LABEL = "Basic Average Shares"
+# TASK 94c (4 Dec 2026) - mirrors auto_compounder_engine._ROW_ALIASES
+# ["ordinary_shares_number"] exactly, same "mirror, don't cross-import"
+# convention every label constant in this diagnostic already follows.
+_EPS_DIAG_ORDINARY_SHARES_LABEL = "Ordinary Shares Number"
+# TASK 94d (4 Dec 2026) - short codes for _resolve_eps_at_col()'s own
+# method strings, for the new fy_methods= log field below (one FY
+# column's own resolver tier can differ from another's - eps_method
+# alone only ever showed the LATEST column's).
+_EPS_DIAG_METHOD_ABBR = {
+    "reported": "rep", "computed_avg_shares": "avg",
+    "computed_period_end_shares": "pe", "computed_current_shares": "cur",
+    "none": "non",
+}
+
+
+# TASK 94b-diag (4 Dec 2026, now REMOVED by TASK 94c): a temporary raw-
+# payload diagnostic (direct Yahoo fundamentals-timeseries GETs,
+# logged as "[eps_raw]"/"[eps_raw_full]") confirmed the root cause live
+# on MCD: Railway's own request gets http=200 with ONLY annualTotal
+# Revenue back (has_BasicEPS=False, has_DilutedAverageShares=False);
+# the identical request from a residential browser returns them. Yahoo
+# withholds per-share series from Railway's server IP specifically -
+# not fixable on our side. Diagnostic done, so the two GETs/helpers
+# that made it are removed here along with their own tests; see TASK
+# 94c's own _resolve_eps_at_col() tier below for the fix this evidence
+# led to.
 
 
 def _log_eps_diag(ticker, bundle):
@@ -1780,20 +1806,46 @@ def _log_eps_diag(ticker, bundle):
     diagnosis - has_diluted_avg_shares/has_basic_avg_shares (whether the
     tier-2 computation has what it needs), eps_method/q_eps_method (what
     the resolver actually did for the latest annual/quarterly column -
-    "reported"|"computed_avg_shares"|"computed_current_shares"|"none"),
-    and basis_check (the share-class/ADR guard's own verdict - "ok"|
-    "mismatch"|"skipped" when trailingEps is missing). Takes the whole
-    `bundle` now (was `income, source, statement_years`) so it can reach
-    auto_compounder_engine's resolver/guard functions and `income_q`/
-    `info` - imported LOCALLY here (never at module level: auto_
-    compounder_engine imports this module, so a module-level import back
-    would be circular; a deferred import inside this function is safe,
-    since by the time get_bundle() actually runs, both modules are
-    already fully loaded).
+    "reported"|"computed_avg_shares"|"computed_period_end_shares"|
+    "computed_current_shares"|"none"), and basis_check (the share-class/
+    ADR guard's own verdict - "ok"|"mismatch"|"skipped" when trailingEps
+    is missing). Takes the whole `bundle` now (was `income, source,
+    statement_years`) so it can reach auto_compounder_engine's resolver/
+    guard functions and `income_q`/`info` - imported LOCALLY here (never
+    at module level: auto_compounder_engine imports this module, so a
+    module-level import back would be circular; a deferred import inside
+    this function is safe, since by the time get_bundle() actually runs,
+    both modules are already fully loaded).
+
+    TASK 94c (4 Dec 2026): has_ord_shares_annual/has_ord_shares_q - does
+    the balance sheet carry an "Ordinary Shares Number" row the new
+    tier-3 resolver (NI / period-end shares) can use. This codebase
+    fetches only the ANNUAL balance sheet (bundle["balance"]) - no
+    quarterly one, anywhere - so has_ord_shares_q reads bundle.get(
+    "balance_q"), which is always None today and so always logs False;
+    it stays here, honestly reflecting that real gap, so it starts
+    reflecting real data the moment (if ever) a future task adds a
+    quarterly balance fetch, with zero further change to this function.
+
+    TASK 94d (4 Dec 2026, log-only add-on): fy_methods - the resolver's
+    own method for EVERY annual column, newest first, abbreviated
+    (rep=reported, avg=computed_avg_shares, pe=computed_period_end_
+    shares, cur=computed_current_shares, non=none) - eps_method above
+    only ever showed the LATEST column's own method, so a company
+    whose tier varies year to year (e.g. a recent IPO with no prior-
+    year average-share row) was invisible until now.
+
+    TASK 94d (4 Dec 2026, item 2/5, log-only add-on): share_factor -
+    the ADR share-count correction auto_compounder_engine._adr_share_
+    factor() computed for this ticker (1.0000 for everyone except a
+    US-listed ADR - see that function's own docstring), threaded into
+    this diagnostic's own resolver calls above so eps_method/q_eps_
+    method/fy_methods reflect the SAME tier-3 divisor the real EPS
+    resolution now uses.
 
     NEVER changes behaviour - no change to _eps_series()/_eps_ttm(),
     _ROW_ALIASES, caching, or source selection; this function only reads
-    bundle fields already chosen for the bundle and prints one line.
+    bundle fields already chosen for the bundle and prints lines.
     Wrapped in try/except by its own caller, so any failure here (an
     unexpected income shape, a missing yfinance attribute) can never break
     the page - the diagnostic itself must never become a new liability on
@@ -1821,15 +1873,35 @@ def _log_eps_diag(ticker, bundle):
     has_diluted_avg_shares = _EPS_DIAG_DILUTED_AVG_SHARES_LABEL in idx
     has_basic_avg_shares = _EPS_DIAG_BASIC_AVG_SHARES_LABEL in idx
 
+    balance = bundle.get("balance")
+    balance_idx = [] if balance is None or getattr(balance, "empty", True) else list(balance.index)
+    has_ord_shares_annual = _EPS_DIAG_ORDINARY_SHARES_LABEL in balance_idx
+    balance_q = bundle.get("balance_q")
+    balance_q_idx = [] if balance_q is None or getattr(balance_q, "empty", True) else list(balance_q.index)
+    has_ord_shares_q = _EPS_DIAG_ORDINARY_SHARES_LABEL in balance_q_idx
+
     import auto_compounder_engine as _ace
 
     shares = info.get("sharesOutstanding")
+    # TASK 94d (4 Dec 2026, item 5) - the same ADR share-count
+    # correction _eps_series_detailed()/_eps_ttm_core() now apply
+    # (item 2), threaded here too so this diagnostic's own eps_method/
+    # q_eps_method/fy_methods reflect the SAME resolver calls those
+    # functions actually make, not an unconnected tier-3 divisor.
+    share_factor = _ace._adr_share_factor(ticker, info, balance)
     eps_method = "none"
+    fy_methods = []
     if income is not None and not income.empty:
-        _, eps_method = _ace._resolve_eps_at_col(income, income.columns[0], current_shares=shares)
+        _, eps_method = _ace._resolve_eps_at_col(income, income.columns[0], current_shares=shares,
+                                                  balance_df=balance, share_factor=share_factor)
+        for c in income.columns:
+            _, _fy_m = _ace._resolve_eps_at_col(income, c, current_shares=shares, balance_df=balance,
+                                                 share_factor=share_factor)
+            fy_methods.append(_EPS_DIAG_METHOD_ABBR.get(_fy_m, _fy_m))
     q_eps_method = "none"
     if income_q is not None and not income_q.empty:
-        _, q_eps_method = _ace._resolve_eps_at_col(income_q, income_q.columns[0], current_shares=shares)
+        _, q_eps_method = _ace._resolve_eps_at_col(
+            income_q, income_q.columns[0], current_shares=shares, balance_df=balance, share_factor=share_factor)
 
     trailing_eps = info.get("trailingEps")
     if not trailing_eps:
@@ -1846,7 +1918,9 @@ def _log_eps_diag(ticker, bundle):
         f"has_basic_eps={has_basic_eps} has_diluted_eps={has_diluted_eps} "
         f"eps_nonnull={eps_nonnull} has_net_income={has_net_income} n_income_rows={len(idx)} "
         f"has_diluted_avg_shares={has_diluted_avg_shares} has_basic_avg_shares={has_basic_avg_shares} "
-        f"eps_method={eps_method} q_eps_method={q_eps_method} basis_check={basis_check}"
+        f"has_ord_shares_annual={has_ord_shares_annual} has_ord_shares_q={has_ord_shares_q} "
+        f"eps_method={eps_method} q_eps_method={q_eps_method} basis_check={basis_check} "
+        f"fy_methods={','.join(fy_methods)} share_factor={share_factor:.4f}"
     )
 
 
