@@ -81,7 +81,13 @@ Covers (matching the task's own test list):
   PART 4: compounder_ui.py's own chart renderers (_cp_year_bar_chart/
           _cp_pe_ratio_chart/_cp_value_created_chart) consume the new
           "estimated" per-point/per-horizon data without raising, and
-          actually apply the red colour + starred label/legend.
+          apply the starred label (TASK 94a) - TASK 94d (4 Dec 2026,
+          Director review) later REMOVED the red recolour this file
+          originally also checked for (red already means negative/
+          bad elsewhere in this app, so recolouring an estimated-but-
+          not-necessarily-bad point/horizon red was misleading) in
+          favour of diagonal hatching (marker_pattern_shape="/"),
+          updated here to match.
 
 Run: python3 tests/test_director_task94a_eps_estimated_propagation.py
 """
@@ -305,8 +311,10 @@ _fig_eps_brkb = cui._cp_year_bar_chart("BRKBFIX", _brkb_series and {"BRKBFIX": _
 check("4a: EPS by Year chart renders for the BRK-B-shaped series without raising",
       _fig_eps_brkb is not None)
 _bar0 = _fig_eps_brkb.data[0]
-check("4b: at least one bar is coloured red (#fb7185) for an estimated point",
-      "#fb7185" in list(_bar0.marker.color))
+check("4b: TASK 94d - an estimated bar keeps its NORMAL series colour (no red recolour)",
+      "#fb7185" not in list(_bar0.marker.color))
+check("4b2: TASK 94d - at least one bar gets diagonal hatching (marker_pattern_shape='/') "
+      "for an estimated point instead", "/" in list(_bar0.marker.pattern.shape))
 check("4c: at least one x-axis category label carries the estimated '*' suffix",
       any(str(x).endswith("*") for x in _bar0.x))
 
@@ -321,14 +329,21 @@ check("4f: no x-axis label carries a '*' suffix for the KO-shaped series",
 _fig_pe = cui._cp_pe_ratio_chart("BRKBFIX", {"BRKBFIX": _brkb_series}, _ref1.get("pe_ratio_refs", {}))
 check("4g: PE Ratio by Year chart renders for the BRK-B-shaped series without raising",
       _fig_pe is not None)
-check("4h: PE Ratio by Year chart also colours its bars red for the estimated points",
-      "#fb7185" in list(_fig_pe.data[0].marker.color))
+check("4h: TASK 94d - PE Ratio by Year chart does NOT recolour its bars red for the "
+      "estimated points (keeps normal colour, uses hatching instead)",
+      "#fb7185" not in list(_fig_pe.data[0].marker.color))
+check("4h2: TASK 94d - PE Ratio by Year chart DOES apply diagonal hatching for the "
+      "estimated points", "/" in list(_fig_pe.data[0].marker.pattern.shape))
 
 _fig_vc = cui._cp_value_created_chart("BRKBFIX", _brkb_re["value_created"])
 check("4i: Value Created chart renders for the BRK-B-shaped horizons without raising",
       _fig_vc is not None)
-check("4j: Value Created chart colours both its bar traces red for an estimated horizon",
-      "#fb7185" in list(_fig_vc.data[0].marker.color) and "#fb7185" in list(_fig_vc.data[1].marker.color))
+check("4j: TASK 94d - Value Created chart does NOT recolour either bar trace red for an "
+      "estimated horizon (each keeps its own normal series colour)",
+      "#fb7185" not in list(_fig_vc.data[0].marker.color) and "#fb7185" not in list(_fig_vc.data[1].marker.color))
+check("4j2: TASK 94d - Value Created chart DOES apply diagonal hatching to both bar "
+      "traces for an estimated horizon",
+      "/" in list(_fig_vc.data[0].marker.pattern.shape) and "/" in list(_fig_vc.data[1].marker.pattern.shape))
 
 _fig_vc_ko = cui._cp_value_created_chart("KOFIX", _ko_re["value_created"])
 if _fig_vc_ko is not None:

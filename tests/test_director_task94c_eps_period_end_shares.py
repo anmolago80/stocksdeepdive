@@ -333,7 +333,7 @@ _brkb_bundle = {
     # NI / 1.5 shares gives a huge number, wildly outside [0.67, 1.5] x trailingEps.
     "info": {"currentPrice": 300.0, "sharesOutstanding": 1.5, "trailingEps": 4.0},
 }
-_, _, _brkb_basis_mismatch = ace._eps_ttm_core(_brkb_bundle, ticker="BRKB")
+_, _, _brkb_basis_mismatch, _ = ace._eps_ttm_core(_brkb_bundle, ticker="BRKB")
 check("6: the basis-mismatch guard still fires for a wildly-off period-end-shares computation",
       _brkb_basis_mismatch is True)
 
