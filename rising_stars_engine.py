@@ -40,6 +40,27 @@ capex_scaling()'s own docstring below for the exact pass rule. Gate
 order (and therefore the funnel/near-miss order) is now 1, 2, 3, 3b,
 4, 5, 6 - GATE_FUNCTIONS below is the single source of truth for that
 order, read automatically by top100_render.py's own gate_order.
+
+TASK 90e (Director-directed, owner-approved, 5 Dec 2026, CRASH FIX -
+verified live 5 Dec 00:36 UTC, the whole nightly run lost to "'>=' not
+supported between instances of 'complex' and 'float'"): three fixes,
+no gate thresholds/scoring/scheduler-time change.
+  1. gate_revenue_growth(): a negative revenue_annual[0] or [3] used
+     to produce a complex number (a negative base to a fractional
+     power) - now "no_data" instead, same as every other missing-
+     input case.
+  2. ranked_rising_stars(): each ticker's gate evaluation now runs
+     inside its own try/except - one ticker's error can never again
+     take down the whole run. Logged as "[rising_stars] <ticker> gate
+     error: ..." and counted in the new "errors" return field (also
+     surfaced in run_rising_stars_job()'s own summary log line).
+  3. gate_dilution(): Yahoo no longer sends diluted_average_shares_
+     annual to Railway at all (every non-IPO ticker would otherwise
+     fail "no_data") - falls back to the balance sheet's own
+     "Ordinary Shares Number" annual series (same row TASK 94c's EPS
+     resolver uses), read ONLY from fundamentals_data.peek_cached_
+     bundle()'s NO-FETCH disk-cache peek - no new Yahoo call. See
+     _diluted_shares_fallback_annual()'s own docstring.
 """
 
 import datetime
@@ -331,12 +352,27 @@ def _historical_index(n_years_available, years_back):
 
 
 def gate_revenue_growth(data):
+    """TASK 90e (Director-directed, owner-approved, 5 Dec 2026, CRASH
+    FIX - verified live 5 Dec 00:36 UTC: "'>=' not supported between
+    instances of 'complex' and 'float'", the whole nightly run lost):
+    revenue_annual[0]/revenue_annual[3] raised to a fractional power
+    (1/3) returns a COMPLEX number whenever the ratio is negative -
+    i.e. whenever exactly one of the two years is a loss/negative-
+    revenue figure (the other positive). A negative revenue_annual[3]
+    alone used to slip past the old guard (which only ever checked
+    "not in (None, 0)" - True for a negative value too). Both years
+    must now be POSITIVE (not just non-zero) before the power is
+    taken - "no_data" otherwise, same as every other gate's own
+    missing-input rule; never guessed, never silently coerced to a
+    real number (e.g. via abs())."""
     g = RISING_STARS_GATES
     revenue_annual = _annual_or_none(data, "total_revenue_annual")
     ttm_growth = data.get("revenue_growth")
     has_3y_history = revenue_annual is not None and len(revenue_annual) >= 4 \
         and revenue_annual[3] not in (None, 0)
     if has_3y_history:
+        if revenue_annual[0] is None or revenue_annual[0] <= 0 or revenue_annual[3] <= 0:
+            return {"passed": False, "reason": "no_data", "value": None}
         cagr_3y = (revenue_annual[0] / revenue_annual[3]) ** (1 / 3) - 1
         if ttm_growth is None:
             return {"passed": False, "reason": "no_data", "value": None}
@@ -522,6 +558,49 @@ def _years_since_listing(data):
     return (now - listed).days / 365.25
 
 
+def _diluted_shares_fallback_annual(data):
+    """TASK 90e (Director-directed, owner-approved, 5 Dec 2026):
+    Yahoo no longer sends diluted_average_shares_annual to Railway at
+    all (verified live - [eps_diag] has_diluted_avg_shares=False on
+    every ticker), so gate_dilution() below would fail "no_data" for
+    every non-IPO company even without the gate_revenue_growth crash.
+    Falls back to the balance sheet's own "Ordinary Shares Number"
+    annual series - the SAME row TASK 94c's EPS resolver already uses
+    (auto_compounder_engine._ROW_ALIASES["ordinary_shares_number"]).
+
+    NO NEW YAHOO CALL: `data["ticker"]` (every snapshot dict carries
+    one - rising_stars_store._snapshot_row_to_dict()'s own shape) is
+    looked up ONLY via fundamentals_data.peek_cached_bundle() - a
+    read-only, NO-FETCH peek at whatever fundamentals bundle already
+    happens to be cached on disk for that ticker (e.g. from a user
+    having viewed its Deep Dive page), NEVER a live fetch of its own -
+    the exact same convention the Admin Dashboard's operating-income
+    audit already relies on. Imported locally (not at module level)
+    to keep this module's own "pure, 3-source-only" contract visibly
+    scoped to this one deliberate exception, same reasoning
+    fundamentals_data._log_eps_diag()'s own local auto_compounder_
+    engine import already follows.
+
+    Returns None (no fallback available) when there's no ticker on
+    `data`, no cached bundle for it at all, or that bundle's balance
+    sheet carries no "Ordinary Shares Number" row with any non-null
+    value - gate_dilution() then falls through to its original "no_
+    data" behaviour, exactly as before this task."""
+    ticker = data.get("ticker")
+    if not ticker:
+        return None
+    import fundamentals_data
+    bundle = fundamentals_data.peek_cached_bundle(ticker)
+    if not bundle:
+        return None
+    import auto_compounder_engine
+    series = auto_compounder_engine._series(bundle.get("balance"), "ordinary_shares_number")
+    if not series:
+        return None
+    values = [v for _, v in series][:_MAX_ANNUAL_YEARS]
+    return values if any(v for v in values) else None
+
+
 def gate_dilution(data):
     """TASK 90d (Director-directed, owner-approved, 4 Dec 2026, "IPO
     dilution artifact" fix - owner's gate funnel showed 4 -> 0 at this
@@ -547,10 +626,19 @@ def gate_dilution(data):
         dilution failure.
     Unchanged (no first_trade_date/most_recent_quarter on file, or
     listed >= dilution_max_history_years ago - e.g. a long-listed heavy
-    diluter) -> the original, unrestricted behaviour."""
+    diluter) -> the original, unrestricted behaviour.
+
+    TASK 90e (5 Dec 2026): when diluted_average_shares_annual is
+    missing (now the common case - see _diluted_shares_fallback_
+    annual()'s own docstring), falls back to the balance-sheet
+    "Ordinary Shares Number" annual series. Every branch below reads
+    `diluted_annual` the same way regardless of which source it came
+    from - no other change to this gate's own logic."""
     g = RISING_STARS_GATES
     shares_now = data.get("shares_outstanding")
     diluted_annual = _annual_or_none(data, "diluted_average_shares_annual")
+    if not diluted_annual:
+        diluted_annual = _diluted_shares_fallback_annual(data)
     if shares_now is None:
         return {"passed": False, "reason": "no_data", "value": {"missing": "shares_outstanding"}}
 
@@ -771,7 +859,7 @@ def rising_stars_score(survivor_data):
     return out
 
 
-def ranked_rising_stars(all_tickers_data):
+def ranked_rising_stars(all_tickers_data, log=print):
     """`all_tickers_data`: {ticker: merged gate-input dict} for EVERY
     prefilter-survivor-with-income-cache ticker (gate_* functions
     themselves decide pass/fail, including "no_data"). Returns
@@ -785,14 +873,35 @@ def ranked_rising_stars(all_tickers_data):
     concentrate rather than one combined total, "near_misses": [{
     "ticker", "failed_gate", "value"} - value is the failed gate's own
     result["value"] dict (e.g. {"dilution_cagr": ...} or {"missing":
-    "OCF"}), for a ticker that failed EXACTLY one gate)."""
+    "OCF"}), for a ticker that failed EXACTLY one gate), "errors": the
+    count of tickers whose gate evaluation itself raised (TASK 90e
+    below).
+
+    TASK 90e (Director-directed, owner-approved, 5 Dec 2026, CRASH FIX
+    - verified live 5 Dec 00:36 UTC, the whole nightly run lost to one
+    ticker's gate_revenue_growth complex-number error): each ticker's
+    evaluate_gates() call is now wrapped in its own try/except - ONE
+    ticker can never again kill the whole run. On error, logs
+    "[rising_stars] <ticker> gate error: <type>: <msg>" (`log`,
+    default print, matching every other function in this module),
+    counts it in the returned "errors" total, and moves on to the next
+    ticker - that ticker contributes to NEITHER the funnel/no_data_by_
+    gate counts NOR survivors/near_misses (its gate results are
+    unknown, not "failed"), same as if it had simply not been in
+    `all_tickers_data` at all."""
     gate_names = [name for name, _ in GATE_FUNCTIONS]
     funnel = {name: 0 for name in gate_names}
     no_data_by_gate = {name: 0 for name in gate_names}
     survivors = {}
     near_misses = []
+    errors = 0
     for ticker, data in all_tickers_data.items():
-        result = evaluate_gates(data)
+        try:
+            result = evaluate_gates(data)
+        except Exception as e:
+            log(f"[rising_stars] {ticker} gate error: {type(e).__name__}: {e}")
+            errors += 1
+            continue
         # Funnel counts, IN GATE ORDER - cumulative "still alive after
         # this gate" counts (so the owner can see exactly where
         # candidates fall off), never short-circuited (every gate ran).
@@ -820,5 +929,5 @@ def ranked_rising_stars(all_tickers_data):
     top_n = RISING_STARS_GATES["top_n"]
     return {
         "ranked": ranked[:top_n], "funnel": funnel, "no_data_by_gate": no_data_by_gate,
-        "near_misses": near_misses, "passed_all_count": len(survivors),
+        "near_misses": near_misses, "passed_all_count": len(survivors), "errors": errors,
     }
