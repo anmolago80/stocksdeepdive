@@ -39,12 +39,22 @@ Covers:
 
 Run: python3 tests/test_director_task93a_oseax_real_format.py
 """
+import datetime
 import os
 import sys
 import tempfile
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# TASK 93b follow-up (Director-directed, 10 Dec 2026, test-only fix):
+# a hard-coded "03 Dec 2026" freshness date bit-rots exactly like the
+# TASK 77 fixture did - once real time passes more than
+# _OSEAX_FRESHNESS_MAX_WEEKDAYS (5) weekdays beyond it, the "a clean
+# pass" checks below start failing even though nothing in the
+# production code changed. Computed from "today" instead so this
+# file never goes stale on its own.
+_TODAY_DATE_LINE = datetime.datetime.now(datetime.timezone.utc).strftime("%d %b %Y")
 
 TESTVOL = tempfile.mkdtemp(prefix="task93a_test_")
 os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = TESTVOL
@@ -77,7 +87,7 @@ class _FakeResp:
 _CANARIES = ["EQNR", "DNB", "KOG", "MOWI", "KCC"]
 
 
-def _real_shaped_csv(n_filler_rows=150, date_line="03 Dec 2026", include_cadeler_dup=True,
+def _real_shaped_csv(n_filler_rows=150, date_line=None, include_cadeler_dup=True,
                       include_non_nok=True, include_non_oslo=True):
     """Builds a Euronext-XOSL-shaped file: 3 title lines, ";"-delimited
     header (Symbol;ISIN;Name;Market;Currency;Turnover), the 5 canary
@@ -89,7 +99,7 @@ def _real_shaped_csv(n_filler_rows=150, date_line="03 Dec 2026", include_cadeler
     the ";" delimiter."""
     lines = [
         "European Equities",
-        date_line,
+        date_line or _TODAY_DATE_LINE,
         "All datapoints provided as of end of last active trading day",
         "Symbol;ISIN;Name;Market;Currency;Turnover",
     ]
@@ -117,14 +127,16 @@ def _real_shaped_csv(n_filler_rows=150, date_line="03 Dec 2026", include_cadeler
 # ======================================================================
 print("PART 1: delimiter + header location + date line")
 
+_today = datetime.datetime.now(datetime.timezone.utc)
 _csv_text = _real_shaped_csv()
 with mock.patch.object(se, "requests") as _mock_requests:
     _mock_requests.get.return_value = _FakeResp(_csv_text)
     df, file_date = se._fetch_oseax_raw()
 check("1a: _fetch_oseax_raw() parses the REAL (3-title-line, ';'-delimited) shape, never None",
       df is not None and not df.empty)
-check("1b: the file's own date line is captured correctly (03 Dec 2026)",
-      file_date is not None and file_date.year == 2026 and file_date.month == 12 and file_date.day == 3)
+check("1b: the file's own date line is captured correctly",
+      file_date is not None and file_date.year == _today.year
+      and file_date.month == _today.month and file_date.day == _today.day)
 check("1c: a quoted field containing a literal ';' did not break column alignment "
       "(QUOT.OL is present, with exactly one Ticker column)",
       "QUOT.OL" in set(df["Ticker"]) and list(df.columns) == ["Ticker", "Sector"])
@@ -133,7 +145,7 @@ check("1c: a quoted field containing a literal ';' did not break column alignmen
 # shape) must still parse too - the delimiter is DETECTED, not assumed
 # to always be ";".
 _comma_lines = [
-    "European Equities", "03 Dec 2026", "All datapoints provided as of end of last active trading day",
+    "European Equities", _TODAY_DATE_LINE, "All datapoints provided as of end of last active trading day",
     "Symbol,ISIN,Name,Market,Currency,Turnover",
 ]
 for t in _CANARIES:
@@ -170,7 +182,7 @@ check("2c: every kept Ticker ends in .OL (Symbol + .OL via the existing normalis
 # ASCII "Oslo Bors" spelling (no ø) must ALSO be recognised - "contains
 # Oslo B" is deliberately not anchored to the accented spelling.
 _ascii_lines = [
-    "European Equities", "03 Dec 2026", "x",
+    "European Equities", _TODAY_DATE_LINE, "x",
     "Symbol;ISIN;Name;Market;Currency;Turnover",
 ]
 for t in _CANARIES:
@@ -216,7 +228,7 @@ check("4d: too few rows (10 total) fails row_count", _checks_few["row_count"]["o
 
 # Missing canaries.
 _no_canary_lines = [
-    "European Equities", "03 Dec 2026", "x", "Symbol;ISIN;Name;Market;Currency;Turnover",
+    "European Equities", _TODAY_DATE_LINE, "x", "Symbol;ISIN;Name;Market;Currency;Turnover",
 ]
 for i in range(160):
     _no_canary_lines.append(f"NOCAN{i:04d};NO0030{i:05d};No Canary {i};Oslo Børs;NOK;{100000 + i}")
