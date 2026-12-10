@@ -92,6 +92,7 @@ import nightly_scan
 import peer_context
 import ranking_engine
 import resolver_engine
+import rising_stars_store
 import scan_store
 import scanner_engine
 import scheduler_engine
@@ -6297,6 +6298,12 @@ def submit_nightly_batch(pool=None, model=MODEL_TOP100, log=print, force=False):
     special-casing anywhere below this line. A caller that passes its
     own `pool` (refresh_all() does) controls this explicitly instead.
 
+    Rising Stars queue (TASK 98, 10 Dec 2026): a ticker queued via
+    rising_stars_store.queue_research_rescore() is injected as its own
+    entrant (reason "rising_stars_queued") AFTER the one-off queue
+    above - see that block's own comment for the full mechanism and why
+    it needs its own queue rather than reusing top100_oneoff_queue.
+
     Audit fixes, Commit 1 (30 Sep 2026, owner-directed): a hard daily
     spend cap, checked right after `entrants` is known (so a batch that
     would push the day over either limit is refused before any request
@@ -6449,6 +6456,33 @@ def submit_nightly_batch(pool=None, model=MODEL_TOP100, log=print, force=False):
             _oneoff_added.append(_ticker)
         if _oneoff_added:
             log(f"[top100] one-off queue: {', '.join(_oneoff_added)} added to tonight's batch")
+    # TASK 98 (Director-directed, 10 Dec 2026): the Rising Stars top-20
+    # research-scoring queue (rising_stars_store.queue_research_
+    # rescore(), populated by nightly_scan.run_rising_stars_job()'s own
+    # item-1 block). A SEPARATE queue from the one-off queue just above
+    # (not a reuse of top100_oneoff_queue) because a Rising Stars
+    # entrant is typically OUTSIDE tonight's `pool` entirely (it's a
+    # smaller/emerging name, not a Top 200 constituent) - this queue
+    # carries its own company_name rather than requiring a `pool` row
+    # to exist, so it's never silently dropped the way an out-of-pool
+    # one-off ticker would be. Reuses the exact same "ADD a ticker that
+    # wouldn't otherwise be picked, never duplicate, always pop-and-
+    # clear" shape as the one-off queue above. Top 200's own normal/
+    # force selection above this block is completely untouched - this
+    # only ever ADDS entrants, never removes or reorders any.
+    _rs_queued = rising_stars_store.pop_research_rescore_queue()
+    if _rs_queued:
+        _already_entrant_tickers = {row["ticker"] for row, _reason in entrants}
+        _rs_added = []
+        for _rs_entry in _rs_queued:
+            _ticker = _rs_entry["ticker"]
+            if _ticker in _already_entrant_tickers:
+                continue
+            _rs_row = {"ticker": _ticker, "company_name": _rs_entry.get("company_name"), "sector": None}
+            entrants.append((_rs_row, "rising_stars_queued"))
+            _rs_added.append(_ticker)
+        if _rs_added:
+            log(f"[top100] rising stars queue: {', '.join(_rs_added)} added to tonight's batch")
     if not entrants:
         log(f"[top100] every pooled company already scored under the current rubric for {model} "
             "- nothing to submit")

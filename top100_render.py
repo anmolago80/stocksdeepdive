@@ -3382,18 +3382,39 @@ def _rising_stars_op_margin_text(om_gate_value):
     return f"{om_gate_value['operating_margin_now'] * 100:.1f}% vs {om_gate_value['operating_margin_past'] * 100:.1f}%"
 
 
+def _rising_stars_research_score(ticker):
+    """TASK 98 (10 Dec 2026): a Rising Stars ticker's own Research
+    Score, looked up DIRECTLY by ticker - top100_store.latest_score_
+    for_ticker() + top100_engine.composite_score(), the same pair of
+    calls fundamentals_data._log_eps_diag()-style diagnostics and
+    top100_engine's own admin panels already use for an arbitrary
+    ticker. Replaces the old `enriched`-pool-only lookup (pool_row.get(
+    "composite")), which only ever worked for a Rising Stars ticker
+    that ALSO happened to be in tonight's Top 200 pool - most Rising
+    Stars entrants (smaller/emerging names) are not, so the Research
+    Score column was blank for nearly everyone before this fix. None
+    (blank, never 0) when this ticker has never been scored at all."""
+    score_row = top100_store.latest_score_for_ticker(ticker, top100_engine.MODEL_TOP100)
+    if score_row is None:
+        return None
+    return top100_engine.composite_score(score_row)
+
+
 def _rising_stars_dataframe(ranked, all_data, enriched, lang):
     """One row per `ranked` entry (rising_stars_engine.ranked_rising_
     stars()'s own top-20 list, already sorted by score descending) -
     Rank/Ticker/Name/Rising Stars Score/Revenue growth/Gross margin/
     Owner earnings before growth/Op margin now vs 2y ago/Runway/
     Dilution %/yr/Research Score/Price, per the task's own item 3
-    column list. Research Score/Price come from `enriched`
-    (render_top100_page()'s own current_pool()-plus-composite
-    enrichment - current_pool()'s OWN raw rows never carry
-    "composite", only _enriched_pool() computes it, same source
-    TASK 85/87's own risk-reward table already reads) - blank, never
-    0, for a ticker outside tonight's Top 200 pool."""
+    column list. Price comes from `enriched` (render_top100_page()'s
+    own current_pool()-plus-composite enrichment - same source TASK
+    85/87's own risk-reward table already reads) - blank for a ticker
+    outside tonight's Top 200 pool, which this codebase has no other
+    live price source for. Research Score (TASK 98, 10 Dec 2026) is
+    now looked up directly per ticker (_rising_stars_research_score())
+    rather than only from `enriched` - see that function's own
+    docstring for why the old pool-only lookup left it blank for
+    almost every Rising Stars entrant."""
     pool_by_ticker = {r["ticker"]: r for r in enriched}
     rows = []
     for i, r in enumerate(ranked, start=1):
@@ -3421,13 +3442,150 @@ def _rising_stars_dataframe(ranked, all_data, enriched, lang):
                 if gates["dilution"]["value"] and gates["dilution"]["value"].get("dilution_cagr") is not None
                 else None
             ),
-            "research_score": pool_row.get("composite"),
+            "research_score": _rising_stars_research_score(ticker),
             "price": pool_row.get("price"),
         })
     return pd.DataFrame(rows, columns=[
         "rank", "ticker", "company_name", "score", "revenue_growth", "gross_margin",
         "owner_earnings", "op_margin_text", "runway_text", "dilution_pct", "research_score", "price",
     ])
+
+
+def _rising_stars_stat_html(label, value):
+    """One small label/value pair for a Rising Stars card's own stat
+    row - blank (renders nothing) when `value` is empty/None, same
+    "never show a placeholder for missing data" rule the rest of this
+    module's cards already follow."""
+    if value in (None, ""):
+        return ""
+    return (
+        f"<span style='color:#8aa0b8;'>{html.escape(label)}:</span> "
+        f"<span style='color:#e6edf5;font-weight:600;'>{html.escape(str(value))}</span>"
+    )
+
+
+def _rising_stars_card_html(row, lang):
+    """TASK 98 item 2 (Director-directed, 10 Dec 2026): one Rising
+    Stars card - ticker, name, Rising Stars score, research score, and
+    the key gate values, in the same dark-card visual language the
+    Top 200 shelf/rated cards already use (border/background/text
+    colours match _render_row()/_shelf_row_html()) - no single
+    existing component fits this card's own data shape (the rated
+    card expects ten AI-rubric dimension chips; the unrated shelf row
+    has no research-score concept at all), so this is its own small,
+    purpose-built renderer rather than a forced reuse of either."""
+    ticker = row["ticker"]
+    company_name = row.get("company_name") or ""
+    research_score = row.get("research_score")
+    research_score_html = (
+        f"<span style='background:#1b2e4a;color:#7fd0ff;border-radius:6px;padding:2px 8px;"
+        f"font-weight:700;font-size:12px;'>{_t('col_research_score', lang)}: {research_score:.1f}</span>"
+        if research_score is not None else
+        f"<span style='color:#5b6b85;font-size:12px;'>{_t('col_research_score', lang)}: -</span>"
+    )
+    stats = " &nbsp;·&nbsp; ".join(filter(None, [
+        _rising_stars_stat_html(
+            _t("rising_stars_col_revenue_growth", lang),
+            f"{row['revenue_growth']:.0f}%" if row.get("revenue_growth") is not None else None,
+        ),
+        _rising_stars_stat_html(
+            _t("rising_stars_col_gross_margin", lang),
+            f"{row['gross_margin']:.0f}%" if row.get("gross_margin") is not None else None,
+        ),
+        _rising_stars_stat_html(_t("rising_stars_col_op_margin", lang), row.get("op_margin_text")),
+        _rising_stars_stat_html(_t("rising_stars_col_runway", lang), row.get("runway_text")),
+        _rising_stars_stat_html(
+            _t("rising_stars_col_dilution", lang),
+            f"{row['dilution_pct']:+.1f}%" if row.get("dilution_pct") is not None else None,
+        ),
+    ]))
+    return (
+        "<div style='border:1px solid #2a3f63;border-radius:10px;padding:10px 14px;"
+        "margin-bottom:8px;background:#111b2e;'>"
+        "<div style='display:flex;justify-content:space-between;align-items:center;'>"
+        f"<div><b style='color:#e6edf5;font-size:15px;'>{html.escape(ticker)}</b> "
+        f"<span style='color:#8aa0b8;font-size:12.5px;'>{html.escape(company_name)}</span></div>"
+        "<div style='display:flex;gap:8px;align-items:center;'>"
+        f"<span style='background:#17331f;color:#6fe0a0;border-radius:6px;padding:2px 8px;"
+        f"font-weight:700;font-size:12px;'>{_t('rising_stars_score_col', lang)}: {row['score']:.1f}</span>"
+        f"{research_score_html}"
+        "</div></div>"
+        f"<div style='margin-top:6px;font-size:12.5px;'>{stats}</div>"
+        "</div>"
+    )
+
+
+def _render_rising_stars_cards(df, lang):
+    """Renders every row of `df` (_rising_stars_dataframe()'s own
+    output, already sorted by score descending, capped at 20 by
+    rising_stars_engine.ranked_rising_stars() itself) as a card - no
+    size limit beyond that existing cap (the task's own "large
+    companies like MU stay" instruction: this never filters by market
+    cap or any other size signal, only by Rising Stars rank)."""
+    st.markdown("".join(_rising_stars_card_html(row, lang) for row in df.to_dict("records")),
+                unsafe_allow_html=True)
+
+
+def _rising_stars_export_row(rank, row):
+    """One row of the Rising Stars Excel export - the SAME columns the
+    on-screen table shows (per the task's own item 3 spec: "the
+    table's columns + research score + every gate value" - research
+    score and every one of the 6 gate values are already present as
+    their own table column, so this is a direct 1:1 mapping, English
+    labels, no reshaping)."""
+    return {
+        "Rank": rank,
+        "Ticker": row["ticker"],
+        "Company": row.get("company_name"),
+        "Rising Stars Score": row.get("score"),
+        "Revenue Growth %": row.get("revenue_growth"),
+        "Gross Margin %": row.get("gross_margin"),
+        "Owner Earnings": row.get("owner_earnings"),
+        "Op Margin (now vs 2y ago)": row.get("op_margin_text"),
+        "Cash Runway": row.get("runway_text"),
+        "Dilution %/yr": row.get("dilution_pct"),
+        "Research Score": row.get("research_score"),
+        "Price": row.get("price"),
+    }
+
+
+_RISING_STARS_EXPORT_COLUMNS = [
+    "Rank", "Ticker", "Company", "Rising Stars Score", "Revenue Growth %",
+    "Gross Margin %", "Owner Earnings", "Op Margin (now vs 2y ago)",
+    "Cash Runway", "Dilution %/yr", "Research Score", "Price",
+]
+
+
+def _render_rising_stars_export_button(df, lang):
+    """TASK 98 item 3 (10 Dec 2026): the owner-only "⬇ Download
+    (Excel)" pill for the Rising Stars tab - same button HTML/style/
+    placement as _render_top200_export_button() (copied rather than
+    called directly: that function's own signature is tightly coupled
+    to Top 200's quality_moat_map/top200_rank_map/qos_rank_map/
+    streak_start_map params, none of which apply here), reusing data_
+    export_engine.build_top200_tab_workbook() itself via its new
+    `columns`/`sheet_title` params (TASK 98) rather than a second
+    workbook-building function. Row count always equals len(df) - the
+    exact list the table/cards above show, never re-queried."""
+    if not _is_owner_for_refresh() or df.empty:
+        return
+    rows = [_rising_stars_export_row(i, row) for i, row in enumerate(df.to_dict("records"), start=1)]
+    xlsx_bytes = data_export_engine.build_top200_tab_workbook(
+        rows, columns=_RISING_STARS_EXPORT_COLUMNS, sheet_title="Rising Stars",
+    )
+    b64 = base64.b64encode(xlsx_bytes).decode("ascii")
+    file_name = data_export_engine.top200_export_filename("rising_stars")
+    label = html.escape(_t("export_button", lang))
+    st.markdown(
+        "<div style='display:flex;justify-content:flex-end;margin-bottom:8px;'>"
+        "<a href='data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;"
+        f"base64,{b64}' download='{html.escape(file_name)}' "
+        "style='display:inline-flex;align-items:center;gap:5px;border-radius:999px;"
+        "padding:4px 14px;font-size:11.5px;font-weight:700;background:transparent;"
+        "border:1px solid #2a3f63;color:#8aa0b8;text-decoration:none;cursor:pointer;'>"
+        f"⬇ {label}</a></div>",
+        unsafe_allow_html=True,
+    )
 
 
 def _rising_stars_column_config(lang):
@@ -3545,6 +3703,17 @@ def _render_rising_stars_tab_inner(enriched, lang):
     very first nightly run has ever populated a snapshot, shows the
     task's own plain "Building" caption instead of an empty table.
 
+    TASK 98 (Director-directed, 10 Dec 2026): the top 20 now ALSO
+    render as cards (_render_rising_stars_cards(), reusing _rising_
+    stars_dataframe()'s own already-computed research score and gate
+    values - no separate data-building path) above the unchanged
+    sortable table, plus the same owner-only Excel download every
+    other Top 200 tab already has (_render_rising_stars_export_
+    button()). No size limit on which companies get a card - a large
+    company (e.g. MU) stays. Top 200 selection, Value Score, its AI
+    batch, and the Rising Stars gates/scoring themselves are
+    completely untouched by this task.
+
     Called only through _render_rising_stars_tab()'s own try/except
     wrapper just above - never directly from render_top100_page()."""
     all_data = _rising_stars_all_data()
@@ -3559,6 +3728,14 @@ def _render_rising_stars_tab_inner(enriched, lang):
         st.caption(_t("rising_stars_building", lang))
     else:
         df = _rising_stars_dataframe(ranked, all_data, enriched, lang)
+        # TASK 98 items 2/3 (10 Dec 2026): cards (reusing the research-
+        # score/gate-value data the table below already computes, no
+        # size limit - a large company like MU stays) plus the same
+        # owner-only Excel download every other Top 200 tab already
+        # offers, same button style/placement. The sortable table stays
+        # exactly as it was, right below the cards.
+        _render_rising_stars_export_button(df, lang)
+        _render_rising_stars_cards(df, lang)
         st.dataframe(
             df, column_config=_rising_stars_column_config(lang),
             hide_index=True, height=38 * min(len(df) + 1, 21),

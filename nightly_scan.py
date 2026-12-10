@@ -2498,6 +2498,75 @@ def run_universe_scan(universe, max_tickers=None, log=print, run_night=None, can
     return payload
 
 
+_RS_RESCORE_MAX_AGE_DAYS = 7
+
+
+def queue_rising_stars_research_scoring(top20, all_data, log=print, now=None):
+    """TASK 98 item 1 (Director-directed, 10 Dec 2026): research-score
+    the Rising Stars top 20, called from run_rising_stars_job() right
+    after that night's own ranking - after Top 200's own nightly
+    selection has already run. `top20`: ranked_rising_stars()'s own
+    "ranked" list, already sliced to the top 20 by the caller.
+    `all_data`: the same {ticker: merged dict} the ranking itself was
+    built from (for each ticker's own company_name).
+
+    Reuses an existing research score (same ticker, < 7 days old)
+    instead of re-rating - top100_store.latest_score_for_ticker() +
+    its own `scored_at` column. A ticker needing a fresh score is
+    QUEUED (rising_stars_store.queue_research_rescore()) rather than
+    scored synchronously - every AI rating in this codebase goes
+    through the async Batches API (submit tonight, poll_and_ingest_
+    batch() ingests later), so there is no "rate one ticker now"
+    primitive to call here; top100_engine.submit_nightly_batch() (the
+    very next time it runs - see its own "Rising Stars queue"
+    docstring section) picks the queue up and submits it alongside Top
+    200's own entrants. The `cost` this logs is therefore a PRE-
+    SUBMISSION ESTIMATE (the same order-of-magnitude figure every other
+    pre-submission log line in top100_engine.py already shows), not a
+    settled billed figure - the real cost lands later, in top100_
+    engine's own ingest-time cost log.
+
+    Logs "[rising_stars_ai] rated=<n> reused=<n> cost=<$>" exactly
+    once, always (even when top20 is empty - rated=0 reused=0 cost=
+    $0.0000). Returns (rated_count, reused_count) for a caller/test
+    that wants the raw counts without re-parsing the log line.
+
+    Deferred import: top100_engine imports this module (nightly_scan)
+    at its own top level, so importing top100_engine back at OUR
+    module level would be circular - safe here, inside the function,
+    since by the time this job actually runs both modules are already
+    fully loaded (same convention fundamentals_data.py's own deferred
+    auto_compounder_engine import already uses for the same reason)."""
+    import top100_engine
+
+    now = now or datetime.now(timezone.utc)
+    rated = 0
+    reused = 0
+    needs_rating = []
+    for r in top20:
+        ticker = r["ticker"]
+        score_row = top100_store.latest_score_for_ticker(ticker, top100_engine.MODEL_TOP100)
+        is_fresh = False
+        if score_row is not None:
+            try:
+                scored_at = datetime.fromisoformat(score_row["scored_at"])
+                if scored_at.tzinfo is None:
+                    scored_at = scored_at.replace(tzinfo=timezone.utc)
+                is_fresh = (now - scored_at).days < _RS_RESCORE_MAX_AGE_DAYS
+            except Exception:
+                is_fresh = False
+        if is_fresh:
+            reused += 1
+            continue
+        rated += 1
+        company_name = (all_data.get(ticker) or {}).get("company_name") or ticker
+        rising_stars_store.queue_research_rescore(ticker, company_name)
+        needs_rating.append({"ticker": ticker, "company_name": company_name})
+    est_cost = top100_engine.estimate_degenerate_resend_cost_usd(needs_rating) if needs_rating else 0.0
+    log(f"[rising_stars_ai] rated={rated} reused={reused} cost=${est_cost:.4f}")
+    return rated, reused
+
+
 def run_rising_stars_job(log=print, run_night=None, now=None):
     """TASK 90 (Director-directed, owner-approved 3 Dec 2026) - "Top
     20 Rising Stars": the ONE deliberate, capped exception to the
@@ -2607,6 +2676,7 @@ def run_rising_stars_job(log=print, run_night=None, now=None):
                     merged[k] = v
         all_data[ticker] = merged
     result = rising_stars_engine.ranked_rising_stars(all_data, log=log)
+    queue_rising_stars_research_scoring(result["ranked"][:20], all_data, log=log)
 
     skipped_total = sum(skipped_reasons.values())
     skip_detail = ", ".join(f"{v} {k}" for k, v in sorted(skipped_reasons.items())) or "none"
