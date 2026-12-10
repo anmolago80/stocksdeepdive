@@ -3340,27 +3340,6 @@ _RISING_STARS_GATE_LABEL_KEYS = {
 }
 
 
-def _rising_stars_all_data():
-    """Merges rising_stars_store's own snapshot (every ticker ever
-    captured, free, nightly) with its income cache (only pre-filter
-    survivors the conditional job actually fetched) into one {ticker:
-    merged dict} - the exact shape rising_stars_engine.evaluate_
-    gates()/ranked_rising_stars() both expect. Pure read of already-
-    stored data - no live computation, no Yahoo call, no Claude call."""
-    snapshots = rising_stars_store.all_snapshots()
-    income_cache = rising_stars_store.all_income_cache()
-    out = {}
-    for ticker, snap in snapshots.items():
-        merged = dict(snap)
-        cache = income_cache.get(ticker)
-        if cache:
-            for k, v in cache.items():
-                if k != "ticker":
-                    merged[k] = v
-        out[ticker] = merged
-    return out
-
-
 def _rising_stars_runway_text(runway_gate_value, lang):
     """"FCF+" when the gate's own value shows FCF>=0 (runway_years is
     None in that case - never a fabricated year count for a company
@@ -3400,49 +3379,39 @@ def _rising_stars_research_score(ticker):
     return top100_engine.composite_score(score_row)
 
 
-def _rising_stars_dataframe(ranked, all_data, enriched, lang):
-    """One row per `ranked` entry (rising_stars_engine.ranked_rising_
-    stars()'s own top-20 list, already sorted by score descending) -
-    Rank/Ticker/Name/Rising Stars Score/Revenue growth/Gross margin/
-    Owner earnings before growth/Op margin now vs 2y ago/Runway/
-    Dilution %/yr/Research Score/Price, per the task's own item 3
-    column list. Price comes from `enriched` (render_top100_page()'s
-    own current_pool()-plus-composite enrichment - same source TASK
-    85/87's own risk-reward table already reads) - blank for a ticker
-    outside tonight's Top 200 pool, which this codebase has no other
-    live price source for. Research Score (TASK 98, 10 Dec 2026) is
-    now looked up directly per ticker (_rising_stars_research_score())
-    rather than only from `enriched` - see that function's own
-    docstring for why the old pool-only lookup left it blank for
-    almost every Rising Stars entrant."""
+def _rising_stars_dataframe(saved_rows, enriched, lang):
+    """TASK 90f (10 Dec 2026): `saved_rows` is rising_stars_store.
+    get_saved_run()["rows"] - the nightly job's OWN already-evaluated
+    display rows (rising_stars_engine.build_ranked_rows(), computed
+    once at job time). This function only applies per-language text
+    formatting (op_margin_text/runway_text, EN/ES) to each row's raw
+    gate-value dicts and attaches Price from `enriched` (render_
+    top100_page()'s own current_pool()-plus-composite enrichment -
+    current_pool()'s OWN raw rows never carry "composite", only
+    _enriched_pool() computes it, same source TASK 85/87's own risk-
+    reward table already reads) - blank, never 0, for a ticker outside
+    tonight's Top 200 pool. No gate evaluation happens here anymore -
+    see build_ranked_rows()'s own docstring for why. Research Score
+    (TASK 98, 10 Dec 2026) is looked up directly per ticker
+    (_rising_stars_research_score()) rather than from `enriched` - see
+    that function's own docstring for why the old pool-only lookup
+    left it blank for almost every Rising Stars entrant."""
     pool_by_ticker = {r["ticker"]: r for r in enriched}
     rows = []
-    for i, r in enumerate(ranked, start=1):
-        ticker = r["ticker"]
-        data = all_data.get(ticker, {})
-        gates = rising_stars_engine.evaluate_gates(data)["gates"]
-        owner_earnings_value = gates["owner_earnings_before_growth"]["value"]
-        owner_earnings = owner_earnings_value["owner_earnings"][0] if owner_earnings_value else None
-        pool_row = pool_by_ticker.get(ticker) or {}
+    for row in saved_rows:
+        pool_row = pool_by_ticker.get(row["ticker"]) or {}
         rows.append({
-            "rank": i,
-            "ticker": ticker,
-            "company_name": data.get("company_name") or "",
-            "score": r["score"],
-            "revenue_growth": (data.get("revenue_growth") * 100) if data.get("revenue_growth") is not None else None,
-            "gross_margin": (data.get("gross_margins") * 100) if data.get("gross_margins") is not None else None,
-            "owner_earnings": owner_earnings,
-            "op_margin_text": _rising_stars_op_margin_text(gates["operating_margin_improvement"]["value"]),
-            "runway_text": _rising_stars_runway_text(gates["cash_runway"]["value"], lang),
-            # TASK 90d (4 Dec 2026): .get(), not direct indexing - a
-            # "recent_ipo" pass can carry a value dict with no
-            # "dilution_cagr" key at all (nothing measurable).
-            "dilution_pct": (
-                gates["dilution"]["value"].get("dilution_cagr") * 100
-                if gates["dilution"]["value"] and gates["dilution"]["value"].get("dilution_cagr") is not None
-                else None
-            ),
-            "research_score": _rising_stars_research_score(ticker),
+            "rank": row["rank"],
+            "ticker": row["ticker"],
+            "company_name": row["company_name"],
+            "score": row["score"],
+            "revenue_growth": row["revenue_growth"],
+            "gross_margin": row["gross_margin"],
+            "owner_earnings": row["owner_earnings"],
+            "op_margin_text": _rising_stars_op_margin_text(row.get("op_margin_value")),
+            "runway_text": _rising_stars_runway_text(row.get("runway_value"), lang),
+            "dilution_pct": row["dilution_pct"],
+            "research_score": _rising_stars_research_score(row["ticker"]),
             "price": pool_row.get("price"),
         })
     return pd.DataFrame(rows, columns=[
@@ -3703,6 +3672,20 @@ def _render_rising_stars_tab_inner(enriched, lang):
     very first nightly run has ever populated a snapshot, shows the
     task's own plain "Building" caption instead of an empty table.
 
+    TASK 90f (10 Dec 2026, FIX): reads rising_stars_store.get_saved_
+    run() - the nightly job's own already-computed result - instead
+    of ever recomputing ranked_rising_stars()/evaluate_gates() live
+    here. That live recompute is what broke after TASK 97's
+    BUNDLE_VERSION bump: gate_dilution()'s TASK 90e fallback depended
+    on fundamentals_data.peek_cached_bundle(), a disk cache the bump
+    silently invalidated for every ticker at once, so every candidate
+    failed dilution "no_data" on every page view even though that
+    night's 00:30 UTC job itself had already passed 17. Rendering a
+    FROZEN saved result removes that live dependency entirely, and
+    the job itself no longer depends on peek_cached_bundle() either
+    going forward - see rising_stars_engine.extract_balance_sheet_
+    shares_annual()'s own docstring.
+
     TASK 98 (Director-directed, 10 Dec 2026): the top 20 now ALSO
     render as cards (_render_rising_stars_cards(), reusing _rising_
     stars_dataframe()'s own already-computed research score and gate
@@ -3716,30 +3699,26 @@ def _render_rising_stars_tab_inner(enriched, lang):
 
     Called only through _render_rising_stars_tab()'s own try/except
     wrapper just above - never directly from render_top100_page()."""
-    all_data = _rising_stars_all_data()
+    saved = rising_stars_store.get_saved_run()
     st.caption(_t("rising_stars_caption", lang))
-    if not all_data:
+    if not saved or not saved.get("rows"):
         st.caption(_t("rising_stars_building", lang))
         return
 
-    result = rising_stars_engine.ranked_rising_stars(all_data)
-    ranked = result["ranked"]
-    if not ranked:
-        st.caption(_t("rising_stars_building", lang))
-    else:
-        df = _rising_stars_dataframe(ranked, all_data, enriched, lang)
-        # TASK 98 items 2/3 (10 Dec 2026): cards (reusing the research-
-        # score/gate-value data the table below already computes, no
-        # size limit - a large company like MU stays) plus the same
-        # owner-only Excel download every other Top 200 tab already
-        # offers, same button style/placement. The sortable table stays
-        # exactly as it was, right below the cards.
-        _render_rising_stars_export_button(df, lang)
-        _render_rising_stars_cards(df, lang)
-        st.dataframe(
-            df, column_config=_rising_stars_column_config(lang),
-            hide_index=True, height=38 * min(len(df) + 1, 21),
-        )
+    st.caption(_t("rising_stars_run_date", lang, date=saved["run_night"]))
+    df = _rising_stars_dataframe(saved["rows"], enriched, lang)
+    # TASK 98 items 2/3 (10 Dec 2026): cards (reusing the research-
+    # score/gate-value data the table below already computes, no
+    # size limit - a large company like MU stays) plus the same
+    # owner-only Excel download every other Top 200 tab already
+    # offers, same button style/placement. The sortable table stays
+    # exactly as it was, right below the cards.
+    _render_rising_stars_export_button(df, lang)
+    _render_rising_stars_cards(df, lang)
+    st.dataframe(
+        df, column_config=_rising_stars_column_config(lang),
+        hide_index=True, height=38 * min(len(df) + 1, 21),
+    )
 
     if _is_owner_for_refresh():
         # TASK 90d (4 Dec 2026, item 4): how many prefilter-eligible
@@ -3757,7 +3736,7 @@ def _render_rising_stars_tab_inner(enriched, lang):
         with st.expander(_t("rising_stars_funnel_expander", lang), expanded=False):
             st.markdown(
                 _rising_stars_funnel_html(
-                    result["funnel"], result["no_data_by_gate"], result["near_misses"],
+                    saved["funnel"], saved["no_data_by_gate"], saved["near_misses"],
                     awaiting_count, lang,
                 ),
                 unsafe_allow_html=True,
