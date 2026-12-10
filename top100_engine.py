@@ -3504,6 +3504,47 @@ def pool_changes(current=None, previous=None, excluded=None, candidates=None):
     return {"new": new, "dropped": dropped}
 
 
+def qos_changes(current_tickers=None, previous_tickers=None, as_of=None):
+    """TASK 99 (Director-directed, owner-approved, 10 Dec 2026) - the
+    Quality on sale tab's own "what changed" box. {"new": [{"ticker",
+    "date_joined"}, ...], "dropped": [{"ticker", "reason"}, ...]} -
+    same new/dropped SHAPE as pool_changes() above, but diffs
+    top100_store's own stored top100_qos_pool snapshots (current_qos_
+    pool_tickers()/previous_qos_pool_tickers()) rather than recomputing
+    quality_on_sale_candidates() live - cheap, and independent of
+    whether the Quality on sale TAB itself is even rendered this page
+    view.
+
+    `current_tickers`/`previous_tickers`/`as_of` default to top100_
+    store's own current_qos_pool_tickers()/previous_qos_pool_tickers()/
+    latest_qos_as_of() when omitted (tests pass their own fixtures
+    instead).
+
+    Unlike pool_changes()'s own selection_diag-backed reasons,
+    top100_qos_pool stores ONLY (as_of, ticker) - no per-ticker
+    exclusion diagnostic exists for Quality on sale, so a dropped
+    entry's own "reason" is always None here (never a guessed one) -
+    "with reason where known" degrades honestly to "not known" rather
+    than inventing a diagnostic this store doesn't have."""
+    current_tickers = (
+        top100_store.current_qos_pool_tickers() if current_tickers is None else current_tickers
+    )
+    previous_tickers = (
+        top100_store.previous_qos_pool_tickers() if previous_tickers is None else previous_tickers
+    )
+    as_of = top100_store.latest_qos_as_of() if as_of is None else as_of
+
+    new = [
+        {"ticker": ticker, "date_joined": as_of}
+        for ticker in sorted(current_tickers - previous_tickers)
+    ]
+    dropped = [
+        {"ticker": ticker, "reason": None}
+        for ticker in sorted(previous_tickers - current_tickers)
+    ]
+    return {"new": new, "dropped": dropped}
+
+
 # -----------------------------------------------------------------
 # AI scoring: dimensions, weights, prompt.
 # -----------------------------------------------------------------
