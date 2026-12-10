@@ -1109,6 +1109,44 @@ def current_qos_streak_start_dates(tickers, limit=POOL_SNAPSHOT_RETENTION):
     return starts
 
 
+def latest_qos_as_of():
+    """TASK 99 (Director-directed, owner-approved, 10 Dec 2026): the
+    most recent Quality on sale pool snapshot's own "YYYY-MM-DD", or
+    None if save_quality_on_sale_pool() has never recorded one yet -
+    same shape as latest_as_of() above, against top100_qos_pool."""
+    dates = _distinct_qos_as_of_dates(limit=1)
+    return dates[0] if dates else None
+
+
+def current_qos_pool_tickers():
+    """TASK 99: the most recent Quality on sale pool snapshot's own
+    ticker membership - set(), never a richer row shape (top100_qos_
+    pool only ever stores (as_of, ticker) - see that table's own
+    comment). set() if no snapshot has ever been saved."""
+    as_of = latest_qos_as_of()
+    if not as_of:
+        return set()
+    with _conn() as conn:
+        return {r[0] for r in conn.execute(
+            "SELECT ticker FROM top100_qos_pool WHERE as_of = ?", (as_of,)
+        ).fetchall()}
+
+
+def previous_qos_pool_tickers():
+    """TASK 99: the SECOND-most-recent Quality on sale pool snapshot's
+    own ticker membership, for the "what changed" box's own new/
+    dropped diff against current_qos_pool_tickers() - set() when fewer
+    than two snapshots exist yet, same "day one" convention previous_
+    pool() uses for the Top 200 pool."""
+    dates = _distinct_qos_as_of_dates(limit=2)
+    if len(dates) < 2:
+        return set()
+    with _conn() as conn:
+        return {r[0] for r in conn.execute(
+            "SELECT ticker FROM top100_qos_pool WHERE as_of = ?", (dates[1],)
+        ).fetchall()}
+
+
 # -----------------------------------------------------------------
 # Scores (AI qualitative scoring cache).
 # -----------------------------------------------------------------
