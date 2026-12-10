@@ -94,6 +94,7 @@ _SCHEMA_MODULES = [
     ("sector_cache_store", "_conn"), ("share_link_store", "_conn"),
     ("snapshot_store", "_conn"), ("stress_engine", "_conn"),
     ("tools_store", "_conn"), ("top100_store", "_conn"),
+    ("trend_score_store", "_conn"),
     ("watchlist_store", "_conn"),
     ("portfolio_health_engine", "_health_runs_conn"),
 ]
