@@ -174,7 +174,11 @@ _MCD_BALANCE = pd.DataFrame(
 v, m = ace._resolve_eps_at_col(_MCD_INCOME, pd.Timestamp("2023-12-31"), current_shares=742.0, balance_df=_MCD_BALANCE)
 check("2a: MCD/PEP-shaped (no EPS row, no avg-shares row, balance has matching Ordinary Shares Number) -> "
       "computed_period_end_shares", m == "computed_period_end_shares")
-check("2b: value = NI / period-end shares (8000 / 740)", abs(v - (8000.0 / 740.0)) < 1e-9)
+check("2b: value = NI / period-end shares - TASK 96 item 1 (10 Dec 2026): now the "
+      "OPENING/CLOSING average (740+750)/2 = 745, not closing (740) alone, since "
+      "_MCD_BALANCE carries both this column's own closing date (2023-12-31, 740) and "
+      "the prior fiscal year's own closing = opening (2022-12-31, 750)",
+      abs(v - (8000.0 / 745.0)) < 1e-9)
 
 v2, m2 = ace._resolve_eps_at_col(_MCD_INCOME, pd.Timestamp("2023-12-31"), current_shares=742.0, balance_df=None)
 check("2c: balance_df missing entirely -> falls through to tier 4 (computed_current_shares)",
@@ -214,7 +218,9 @@ _mcd_bundle = {
 _fy_detailed = ace._eps_series_detailed(_mcd_bundle)
 check("3a: annual FY column gets computed_period_end_shares when bundle['balance'] has a matching date",
       _fy_detailed[0][2] == "computed_period_end_shares")
-check("3b: the FY value matches NI / period-end shares", abs(_fy_detailed[0][1] - (8000.0 / 740.0)) < 1e-9)
+check("3b: the FY value matches NI / period-end shares - TASK 96 item 1: the opening/"
+      "closing average (745), same as CHECK 2b above",
+      abs(_fy_detailed[0][1] - (8000.0 / 745.0)) < 1e-9)
 
 # TASK 94c's own limitation (no quarterly balance sheet anywhere in
 # this codebase, "no new Yahoo calls"): a quarterly TTM sum only gets
@@ -223,7 +229,8 @@ check("3b: the FY value matches NI / period-end shares", abs(_fy_detailed[0][1] 
 # other 3 quarters still fall through to current_shares, exactly as
 # before this task. Proven by comparing the resolved TOTAL with and
 # without balance_df: only the matching quarter's own contribution
-# changes (740 period-end shares vs 742 current shares).
+# changes (the period-end divisor - TASK 96: the opening/closing
+# average, 745 here - vs 742 current shares).
 _mcd_q = pd.DataFrame(
     {
         pd.Timestamp("2023-12-31"): [2100.0], pd.Timestamp("2023-09-30"): [1900.0],

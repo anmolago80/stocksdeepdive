@@ -1910,6 +1910,19 @@ def _log_eps_diag(ticker, bundle):
         _, q_eps_method = _ace._resolve_eps_at_col(
             income_q, income_q.columns[0], current_shares=shares, balance_df=balance, share_factor=share_factor)
 
+    # TASK 96 item 6 (10 Dec 2026, log-only add-on) - which tier-3 sub-
+    # choice (_period_end_shares_divisor(), item 1/2) the LATEST annual
+    # column actually used, mirroring eps_method's own "latest column
+    # only" scope; "current" when the latest column fell all the way
+    # to tier 4 instead (no period-end shares at all). None whenever
+    # neither tier fired (reported/avg-shares/no-data).
+    eps_divisor = None
+    if income is not None and not income.empty:
+        if eps_method == "computed_period_end_shares":
+            _, eps_divisor = _ace._period_end_shares_divisor(balance, income.columns[0], share_factor)
+        elif eps_method == "computed_current_shares":
+            eps_divisor = "current"
+
     trailing_eps = info.get("trailingEps")
     if not trailing_eps:
         basis_check = "skipped"
@@ -1919,6 +1932,44 @@ def _log_eps_diag(ticker, bundle):
             "mismatch" if _ace._eps_basis_mismatch(ttm_value, trailing_eps, ticker=ticker) else "ok"
         )
 
+    # TASK 96 item 5 (10 Dec 2026, INVESTIGATE FIRST, log-only) - the
+    # Director's own WMS live report (TTM shows 5.64 vs TradingView
+    # 5.26, q_eps_method=computed_current_shares, basis_check=ok, yet
+    # TASK 94d's trailingEps-display substitution did not apply) asked
+    # for used_reported_ttm/the flag reasons/trailingEps's own value,
+    # plus which net-income row the quarterly TTM sum actually used
+    # (the Director's own hint: "looks like continuing ops 435.75M vs
+    # NI 405.49M"). This sandbox has no live network access to confirm
+    # against real WMS data, so these are logged for the Director's own
+    # next live run to read directly, rather than guessed at here.
+    # used_reported_ttm True would mean the DISPLAYED TTM figure IS
+    # trailingEps itself (so a 5.64-vs-5.26 gap would be a cross-vendor
+    # difference, not a bug here); False means 5.64 is the genuinely
+    # COMPUTED quarterly sum - and q_ni_row naming a continuing-
+    # operations-style label (rather than the plain "Net Income" row)
+    # for the latest quarter would confirm _EPS_NUMERATOR_LABELS'
+    # substring fallback picked the wrong row for this ticker's own
+    # quarterly statement (the exact ambiguity fcf_valuation_engine.
+    # _row_with_label()'s own docstring, Addendum 2 item 7, already
+    # flags as a risk for this fallback pattern).
+    _, _, _ttm_basis_mismatch_diag, used_reported_ttm = _ace._eps_ttm_core(bundle, ticker=ticker)
+    q_ni_row = None
+    q_ni_value = None
+    if income_q is not None and not income_q.empty:
+        q_ni_row = _ace._find_row(income_q, _ace._EPS_NUMERATOR_LABELS)
+        if q_ni_row is not None:
+            try:
+                q_ni_value = float(income_q.loc[q_ni_row][income_q.columns[0]])
+            except Exception:
+                q_ni_value = None
+
+    # Space-free for every token (same convention this whole log line
+    # already follows, e.g. annual_cols=[...] is the one deliberate
+    # exception the test's own parser special-cases) - a raw repr of a
+    # row LABEL like "Net Income Continuous Operations" would otherwise
+    # embed spaces and corrupt the simple space-split key=value parser.
+    q_ni_row_token = q_ni_row.replace(" ", "_") if q_ni_row else None
+
     print(
         f"[eps_diag] {ticker} source={source} statement_years={statement_years} "
         f"yfinance={getattr(yf, '__version__', 'unknown')} annual_cols={cols} "
@@ -1927,7 +1978,9 @@ def _log_eps_diag(ticker, bundle):
         f"has_diluted_avg_shares={has_diluted_avg_shares} has_basic_avg_shares={has_basic_avg_shares} "
         f"has_ord_shares_annual={has_ord_shares_annual} has_ord_shares_q={has_ord_shares_q} "
         f"eps_method={eps_method} q_eps_method={q_eps_method} basis_check={basis_check} "
-        f"fy_methods={','.join(fy_methods)} share_factor={share_factor:.4f}"
+        f"fy_methods={','.join(fy_methods)} share_factor={share_factor:.4f} "
+        f"eps_divisor={eps_divisor} used_reported_ttm={used_reported_ttm} trailing_eps={trailing_eps} "
+        f"q_ni_row={q_ni_row_token} q_ni_value={q_ni_value}"
     )
 
 

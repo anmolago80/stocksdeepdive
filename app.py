@@ -17078,7 +17078,7 @@ def _render_scan_results(page_label, state_prefix, empty_message,
                 # column below. Never a live fetch; a cold cache just
                 # means "-" for this row, same as FCF Base Source.
                 _scan_eps_meta = (
-                    auto_compounder_engine._normalized_eps(_scan_bundle) if _scan_bundle else None
+                    auto_compounder_engine._normalized_eps(_scan_bundle, ticker=ticker) if _scan_bundle else None
                 )
 
                 intrinsic_value, intrinsic_src, dcf_growth, iv_meta = resolve_intrinsic_value(

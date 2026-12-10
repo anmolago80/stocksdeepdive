@@ -81,7 +81,9 @@ _csl_normalized = ace._normalized_eps({"income": CSL_INCOME, "info": {}, "income
 assert _csl_normalized["source"] == "median5_clean", _csl_normalized
 assert _csl_normalized["distorted_years"] == [0], _csl_normalized
 assert abs(_csl_normalized["raw"] - (-7.51)) < 1e-9, _csl_normalized
-assert abs(_csl_normalized["value"] - 7.80) < 1e-9, _csl_normalized   # median of [7.20,7.50,7.80,8.20]
+assert abs(_csl_normalized["value"] - 7.65) < 1e-9, _csl_normalized   # TASK 96 item 3 (10 Dec 2026):
+# TRUE median of an EVEN count [7.20,7.50,7.80,8.20] = (7.50+7.80)/2 = 7.65, not the old
+# code's 7.80 (sorted_clean[len//2] always picked the UPPER of the two middle values).
 print(f"[csl_normalized_eps] one negative year (-$7.51, a one-off write-down) flagged distorted, "
       f"EBITDA stayed flat -> normalised EPS = ${_csl_normalized['value']:.2f} (median of the 4 "
       f"clean years), raw latest-year EPS ${_csl_normalized['raw']:.2f} kept for the caption OK")
@@ -104,8 +106,9 @@ assert "pe_trailing" in _methods, (_methods, _reasons)
 assert _methods["pe_trailing"] > 0, _methods["pe_trailing"]
 assert "pe_trailing" not in _reasons
 print(f"[csl_before_after_pe_trailing] BEFORE (raw -$7.51 EPS x avg P/E {_avg_pe_csl:.2f}) = "
-      f"${_pe_trailing_before:.2f} (negative, the exact live symptom) -> AFTER (normalised $7.80 "
-      f"EPS x same avg P/E) = ${_methods['pe_trailing']:.2f} (positive) OK")
+      f"${_pe_trailing_before:.2f} (negative, the exact live symptom) -> AFTER (normalised "
+      f"${_csl_normalized['value']:.2f} EPS x same avg P/E) = ${_methods['pe_trailing']:.2f} "
+      "(positive) OK")
 
 # PE Forward: Yahoo's own forwardEps (9.00) used as the STARTING point
 # - unaffected by the trailing-EPS write-down - then compounded the
@@ -141,7 +144,10 @@ print(f"[csl_average_of_3_methods] {len(_non_price)} non-price methods present "
 _pe_trailing_inputs = _fv["valuation_inputs"]["CSLTEST"]["pe_trailing"]
 _eps_basis = next((i for i in _pe_trailing_inputs if i["label"] == "EPS Basis"), None)
 assert _eps_basis is not None, _pe_trailing_inputs
-assert "Normalised" in _eps_basis["value"] and "7.80" in _eps_basis["value"] and "-7.51" in _eps_basis["value"], _eps_basis
+assert "Normalised" in _eps_basis["value"] and "7.65" in _eps_basis["value"] and "-7.51" in _eps_basis["value"], _eps_basis
+# TASK 96 item 3 (10 Dec 2026): the normalised figure is now the TRUE
+# median 7.65, not the old code's upper-middle-biased 7.80 - see CHECK
+# just above _csl_normalized's own definition for the full reasoning.
 print(f"[csl_caption] EPS Basis caption: {_eps_basis['value']!r} OK")
 
 # eps_meta provenance fields.

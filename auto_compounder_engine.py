@@ -352,7 +352,22 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # converted at all; every genuinely-foreign-currency ticker (e.g. TSM)
 # converts exactly as before. A real OCF/FCF/EPS/PE/Fair Value change
 # for every affected ticker, so the cache must invalidate.
-ENGINE_VERSION = 60
+#
+# TASK 96 (10 Dec 2026, Director-directed, WMS/TSM live cases): item 1 -
+# the computed_period_end_shares tier's own divisor is now an opening/
+# closing average (closing alone when opening is missing, or when a
+# closing/opening jump looks structural - item 2's own close_jump
+# safeguard); item 3 - _normalized_eps()'s median is now a TRUE median
+# (averages the two middle clean values on an even count, instead of
+# always picking the upper one); item 4 - ticker is now threaded through
+# _normalized_eps()/_avg_pe_4pt()/_pe_avg_3y_by_eps() (every remaining
+# caller of _eps_series()/_eps_ttm() that wasn't already ticker-aware),
+# so the ADR share-count correction actually applies to them (TSM live
+# bug: these previously computed per-local-share, not per-ADR-share). A
+# real EPS/PE/Fair Value change for any ticker whose tier-3 divisor,
+# median parity, or ADR correction was affected, so the cache must
+# invalidate.
+ENGINE_VERSION = 61
 
 
 def _valuation_source_hash():
@@ -983,6 +998,69 @@ def _adr_share_factor(ticker, info, balance_df):
     return ratio
 
 
+def _period_end_shares_divisor(balance_df, col, share_factor=1.0):
+    """(divisor_or_None, eps_divisor_tag) for the computed_period_end_
+    shares tier - tag is "open_close_avg"|"close"|"close_jump"|None
+    (None only when there's no closing figure at all, i.e. the tier
+    itself can't fire).
+
+    TASK 96 item 1 (Director-directed, 10 Dec 2026, WMS live case):
+    _ordinary_shares_near()'s single CLOSING (this column's own fiscal-
+    year-end) share count understates the true weighted-average shares
+    outstanding for a steady-buyback company - WMS: Yahoo's own reported
+    basic EPS FY Mar23-Mar26 = 6.16/6.52/5.81/5.48, but dividing by the
+    closing count alone gave 6.42/6.58/5.80/5.53 (closing shares are
+    LOWER than the year's own average once buybacks have been running
+    all year, understating the divisor and so overstating EPS).
+    Averaging OPENING (the prior fiscal year's own closing balance -
+    i.e. the share count at the START of this fiscal year) with this
+    column's own CLOSING balance approximates the weighted average much
+    more closely, without needing monthly share-count data this
+    codebase doesn't have. Opening is looked up via _ordinary_shares_
+    near() too, against the date exactly one year before `col`'s own
+    date - the same balance sheet, just matched against a different
+    target date.
+
+    Item 2 safeguard: a closing/opening ratio outside [_EPS_BASIS_
+    MISMATCH_LOW, _EPS_BASIS_MISMATCH_HIGH] (the SAME 0.67/1.5 band the
+    share-class/ADR guard already uses, reused here for the same
+    "something structural happened, don't just average it away"
+    reasoning) means a split, merger or a big one-off share issuance
+    happened during the year - averaging would badly misstate BOTH
+    halves of that year, so this falls back to closing alone instead
+    ("close_jump").
+
+    No opening figure at all (first reported year, or the prior year's
+    own balance-sheet column isn't within _PERIOD_END_SHARES_MAX_DAYS of
+    the target date) -> closing alone ("close"), the exact TASK 94c
+    behaviour this task extends, unchanged.
+
+    `share_factor` (TASK 94d's ADR correction) is applied to the FINAL
+    divisor, after averaging/the safeguard - never to opening/closing
+    individually before the ratio check, so the close/open RATIO itself
+    (which drives the close_jump safeguard) is never distorted by a
+    constant multiplicative factor that cancels out in that ratio
+    anyway."""
+    closing = _ordinary_shares_near(balance_df, col)
+    if not closing:
+        return None, None
+    opening = None
+    m = re.search(r"((?:19|20)\d{2})-(\d{2})-(\d{2})", str(col))
+    if m:
+        try:
+            prior_year_date = datetime.date(int(m.group(1)) - 1, int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            prior_year_date = None
+        if prior_year_date is not None:
+            opening = _ordinary_shares_near(balance_df, prior_year_date.isoformat())
+    if opening:
+        ratio = closing / opening
+        if ratio > _EPS_BASIS_MISMATCH_HIGH or ratio < _EPS_BASIS_MISMATCH_LOW:
+            return closing * share_factor, "close_jump"
+        return ((opening + closing) / 2.0) * share_factor, "open_close_avg"
+    return closing * share_factor, "close"
+
+
 def _resolve_eps_at_col(income_df, col, current_shares=None, balance_df=None, share_factor=1.0):
     """(value_or_None, method) for ONE column (a fiscal year or a
     quarter) of `income_df` - method is "reported"|"computed_avg_
@@ -1001,7 +1079,15 @@ def _resolve_eps_at_col(income_df, col, current_shares=None, balance_df=None, sh
     2): the ADR correction _adr_share_factor() computes once per
     bundle - multiplies tier 3's own period-end-shares divisor ONLY
     (1.0 is a no-op, so every existing caller that doesn't pass it is
-    unaffected)."""
+    unaffected).
+
+    TASK 96 item 1 (10 Dec 2026): tier 3's own divisor now comes from
+    _period_end_shares_divisor() above - an opening/closing average
+    when both are available (closing alone otherwise, or when a
+    close/open jump looks structural) - see that function's own
+    docstring for the full WMS-driven reasoning. Transparent to this
+    function's own return shape (still (value, method), never a
+    3-tuple)."""
     if income_df is None or getattr(income_df, "empty", True):
         return None, "none"
 
@@ -1025,9 +1111,9 @@ def _resolve_eps_at_col(income_df, col, current_shares=None, balance_df=None, sh
         shares = _cell(shares_row) if shares_row is not None else None
         if shares:
             return ni / shares, "computed_avg_shares"
-        period_end_shares = _ordinary_shares_near(balance_df, col)
-        if period_end_shares:
-            return ni / (period_end_shares * share_factor), "computed_period_end_shares"
+        period_end_divisor, _eps_divisor_tag = _period_end_shares_divisor(balance_df, col, share_factor)
+        if period_end_divisor:
+            return ni / period_end_divisor, "computed_period_end_shares"
         if current_shares:
             return ni / current_shares, "computed_current_shares"
     return None, "none"
@@ -1109,7 +1195,7 @@ def _eps_series_detailed(bundle, ticker=None):
     return out
 
 
-def _eps_series(bundle):
+def _eps_series(bundle, ticker=None):
     """[(year, eps_or_None), ...] newest-first, FISCAL YEARS ONLY (never
     TTM - that's layered on separately by every caller that needs it).
     Thin 2-tuple wrapper over _eps_series_detailed() - see that
@@ -1119,8 +1205,13 @@ def _eps_series(bundle):
     row at all" branch is now just the generic tier-2/tier-3 path
     (unconditional on source, an improvement rather than a behaviour
     change - EODHD gets the SAME tier-2 avg-shares computation, not
-    just tier-3, whenever its statements carry avg-shares rows)."""
-    return [(y, v) for y, v, _method in _eps_series_detailed(bundle)]
+    just tier-3, whenever its statements carry avg-shares rows).
+
+    `ticker` (TASK 96 item 4, 10 Dec 2026): threaded straight through to
+    _eps_series_detailed() so the ADR share-count correction applies -
+    None (the default, unchanged for every caller that omits it) keeps
+    factor=1.0 exactly as before this task."""
+    return [(y, v) for y, v, _method in _eps_series_detailed(bundle, ticker=ticker)]
 
 
 def _eps_series_estimated(bundle, ticker=None):
@@ -1195,7 +1286,7 @@ EPS_ONEOFF_WINDOW_YEARS = 5
 EPS_ONEOFF_MIN_CLEAN_YEARS = 3
 
 
-def _normalized_eps(bundle):
+def _normalized_eps(bundle, ticker=None):
     """Push 3 (owner-directed, 30 Sep 2026): normalised diluted EPS - the
     median of the last EPS_ONEOFF_WINDOW_YEARS (5) fiscal years' diluted
     EPS, EXCLUDING years flagged as a one-off distortion (net income/
@@ -1230,8 +1321,28 @@ def _normalized_eps(bundle):
     is marked distorted and this simply reflects the (correctly low, or
     itself None-guarded downstream by the negative-earnings check) raw
     figures - same "purely additive, never masks a real decline"
-    philosophy as the FCF mechanism."""
-    eps_series = _eps_series(bundle)  # [(year, eps_or_None), ...] newest-first, fiscal years only
+    philosophy as the FCF mechanism.
+
+    `ticker` (TASK 96 item 4, 10 Dec 2026, TSM live bug): threaded into
+    _eps_series() below so the ADR share-count correction (_adr_share_
+    factor(), TASK 94d) actually applies here - this call used to pass
+    NO ticker at all, so an ADR's own fiscal-year EPS values (and
+    therefore this normalised figure, and the forward-EPS sanity check
+    that compares against it) were computed per-LOCAL-share rather than
+    per-ADR-share. Verified live TSM 9 Dec 21:26 UTC: "[forward_eps] TSM
+    rejected forwardEps=23.42 vs normalised EPS=1.36 (17.2x)" while
+    [eps_diag] showed TSM's own share_factor=0.2000 - the 17.2x gap is
+    almost exactly 1/0.2, i.e. this function's own normalised EPS was
+    off by the ADR ratio. None (the default, unchanged for any caller
+    that omits it) keeps factor=1.0 exactly as before this task.
+
+    TASK 96 item 3 (10 Dec 2026, WMS live case): the median below is now
+    a TRUE median - for an EVEN count of clean years, the average of
+    the two middle values (WMS: (5.80+6.42)/2 = 6.11, not the old code's
+    6.42 - sorted_clean[len//2] always picked the UPPER of the two
+    middle values on an even count, silently biasing high). Odd counts
+    are completely unchanged (the single middle value, same as before)."""
+    eps_series = _eps_series(bundle, ticker=ticker)  # [(year, eps_or_None), ...] newest-first, fiscal years only
     values = [v for _, v in eps_series]
     raw = values[0] if values and values[0] is not None else None
 
@@ -1255,7 +1366,11 @@ def _normalized_eps(bundle):
 
     if len(clean_values) >= EPS_ONEOFF_MIN_CLEAN_YEARS:
         sorted_clean = sorted(clean_values)
-        median_value = sorted_clean[len(sorted_clean) // 2]
+        n_clean = len(sorted_clean)
+        if n_clean % 2 == 0:
+            median_value = (sorted_clean[n_clean // 2 - 1] + sorted_clean[n_clean // 2]) / 2.0
+        else:
+            median_value = sorted_clean[n_clean // 2]
         growth_series = [
             (y, v) for i, (y, v) in enumerate(eps_series)
             if v is not None and i not in window_distorted
@@ -1266,7 +1381,7 @@ def _normalized_eps(bundle):
             "source": "median5_clean", "growth_series": growth_series,
         }
 
-    ttm_value, _ttm_flagged = _eps_ttm(bundle)
+    ttm_value, _ttm_flagged = _eps_ttm(bundle, ticker=ticker)
     if ttm_value is not None and ttm_value > 0:
         return {
             "value": ttm_value, "raw": raw,
@@ -2656,7 +2771,7 @@ def _cov_corr(a_series, b_series):
     return cov, corr, var_a
 
 
-def _avg_pe_4pt(bundle):
+def _avg_pe_4pt(bundle, ticker=None):
     """"PE Ratio Average": the workbook's real AU = AVERAGE(AQ:AT), i.e.
     AVERAGE(PE_TTM, PE_lastFY, PE_prevFY, PE_prevFY2) - the 4 most recent
     P/E points only (TTM + the last 3 fiscal years), NOT an all-years
@@ -2670,15 +2785,20 @@ def _avg_pe_4pt(bundle):
     not 3; the prior version here was one fiscal year short. Renamed
     from _avg_pe_3pt to _avg_pe_4pt to match. Still skips non-positive-
     EPS years/TTM; still falls back to info["trailingPE"] only if
-    nothing is computable."""
+    nothing is computable.
+
+    `ticker` (TASK 96 item 4, 10 Dec 2026): threaded into _eps_ttm()/
+    _eps_series() so an ADR's own PE points use the ADR-corrected EPS,
+    not the per-local-share figure - None (unchanged for every caller
+    that omits it) keeps the old, pre-TASK-96 behaviour."""
     info = bundle.get("info") or {}
     price_now = info.get("currentPrice") or info.get("regularMarketPrice")
-    trailing_eps, _ = _eps_ttm(bundle)
+    trailing_eps, _ = _eps_ttm(bundle, ticker=ticker)
     year_end_prices = _year_end_prices(bundle["prices_10y"], bundle["income"])
     pes = []
     if price_now and trailing_eps and trailing_eps > 0:
         pes.append(price_now / trailing_eps)
-    for y, eps in _eps_series(bundle)[:3]:
+    for y, eps in _eps_series(bundle, ticker=ticker)[:3]:
         if eps is not None and eps > 0:
             p = year_end_prices.get(y)
             if p is not None:
@@ -2688,18 +2808,21 @@ def _avg_pe_4pt(bundle):
     return info.get("trailingPE")
 
 
-def _pe_avg_3y_by_eps(bundle):
+def _pe_avg_3y_by_eps(bundle, ticker=None):
     """"PE Ratio Average 3 Years": current price divided by the AVERAGE OF
     THE 3 MOST RECENT EPS VALUES (EPS_TTM, EPS_lastFY, EPS_prevFY) - a
     different figure from _avg_pe_4pt ("PE Ratio Average", an average of 4
     separate P/E ratios: TTM + the last 3 fiscal years). Both are real,
     distinct workbook metrics - this one is NOT affected by TASK 74's
-    3pt->4pt widening of _avg_pe_4pt."""
+    3pt->4pt widening of _avg_pe_4pt.
+
+    `ticker` (TASK 96 item 4, 10 Dec 2026): same ADR-correction
+    threading as _avg_pe_4pt() above."""
     info = bundle.get("info") or {}
     price_now = info.get("currentPrice") or info.get("regularMarketPrice")
-    trailing_eps, _ = _eps_ttm(bundle)
+    trailing_eps, _ = _eps_ttm(bundle, ticker=ticker)
     eps_points = [trailing_eps] if trailing_eps is not None else []
-    eps_points += [v for _, v in _eps_series(bundle)[:2] if v is not None]
+    eps_points += [v for _, v in _eps_series(bundle, ticker=ticker)[:2] if v is not None]
     if not price_now or not eps_points:
         return None
     avg_eps = sum(eps_points) / len(eps_points)
@@ -4688,8 +4811,8 @@ def _build_earnings_trends(bundle, ticker, ref):
             if mean_old:
                 add("10Y Growth (3Y AVG)", (mean_new - mean_old) / abs(mean_old), "pct", flagged=overlap)
 
-    avg_pe = _avg_pe_4pt(bundle)
-    pe_avg_3y_by_eps = _pe_avg_3y_by_eps(bundle)
+    avg_pe = _avg_pe_4pt(bundle, ticker=ticker)
+    pe_avg_3y_by_eps = _pe_avg_3y_by_eps(bundle, ticker=ticker)
     # TASK 94a (Director review, 4 Dec 2026, item 1): "PE Ratio Average"
     # draws on TTM + the first 3 FY points (_avg_pe_4pt's own "last 4
     # points" window); "PE Ratio Average 3 Years" on TTM + the first 2
@@ -5771,14 +5894,18 @@ def _build_fair_value(bundle, ticker, dcf_result, canonical_dcf_result=None):
     "dcf" row, same as dcf_result.get("value") being None always has."""
     b = _basics(bundle)
     info, price = b["info"], b["price"]
-    trailing_eps, _ = _eps_ttm(bundle)
+    trailing_eps, _ = _eps_ttm(bundle, ticker=ticker)
     g_earn = dcf_result.get("growth")
-    avg_pe = _avg_pe_4pt(bundle)
+    avg_pe = _avg_pe_4pt(bundle, ticker=ticker)
 
     # Push 3 (owner-directed, 30 Sep 2026): computed ONCE, shared by all
     # three EPS-driven methods below (PE Forward/PE Trailing/Equity 10y)
-    # - see _normalized_eps()'s own docstring.
-    normalized_eps = _normalized_eps(bundle)
+    # - see _normalized_eps()'s own docstring. TASK 96 item 4 (10 Dec
+    # 2026, TSM live bug): ticker threaded through so the ADR share-
+    # count correction applies here too - this is the exact call site
+    # the Director's own live evidence named ("[forward_eps] TSM
+    # rejected forwardEps=23.42 vs normalised EPS=1.36 (17.2x)").
+    normalized_eps = _normalized_eps(bundle, ticker=ticker)
     method_reasons = {}
 
     pe_forward_result = _safe(

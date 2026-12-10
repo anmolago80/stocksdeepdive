@@ -162,8 +162,11 @@ check("_pe_avg_3y_by_eps still exists, untouched by this task", hasattr(ace, "_p
 check("_fair_pe_5y still exists, untouched by this task", hasattr(ace, "_fair_pe_5y"))
 check("_pe_forward_method still exists, untouched by this task", hasattr(ace, "_pe_forward_method"))
 _src_3y = inspect.getsource(ace._pe_avg_3y_by_eps)
-check("_pe_avg_3y_by_eps()'s own EPS-averaging logic is untouched (still [:2], 3 EPS points)",
-      "_eps_series(bundle)[:2]" in _src_3y)
+check("_pe_avg_3y_by_eps()'s own EPS-averaging logic is untouched (still [:2], 3 EPS "
+      "points) - TASK 96 (10 Dec 2026) added a ticker=ticker kwarg to this same "
+      "_eps_series() call (ADR share-count correction threading), so this now checks "
+      "for the call + slice separately rather than one exact literal substring",
+      "_eps_series(bundle" in _src_3y and "[:2]" in _src_3y)
 
 # ======================================================================
 # PART A: chart reference-line labels renamed to the workbook's names -
