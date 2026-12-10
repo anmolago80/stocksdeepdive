@@ -30,6 +30,7 @@ gets invented that Andrew didn't already write down himself.
 import hashlib
 import json
 import os
+import re
 import sys
 from datetime import date, datetime, timezone
 
@@ -243,10 +244,16 @@ METRIC_META = {
         (1.5, None, "red", "Aggressive leverage"),
     ]),
     ("Stock Analysis", "CG"): dict(format="num"),
-    ("Stock Analysis", "CH"): dict(format="x"),
-    # CJ "Variance and Standard Deviation" intentionally dropped (Andrew's
+    # CH "Variance and Standard Deviation" intentionally dropped (Andrew's
     # call - the column mixes two stats into one text-ish cell and isn't
-    # useful as a card); see EXCLUDE_COLUMNS below.
+    # useful as a card); see EXCLUDE_COLUMNS below. TASK 100 (10 Dec
+    # 2026, FIX - owner's header export): this entry used to exist here
+    # (format="x") AND the sheet was also excluded at "CJ" - two
+    # different, both-wrong column letters, caused by the exact same
+    # kind of drift SHARE_PRICE_GROWTH_COLS had. The real "Variance and
+    # Standard Deviation" header is at CH, which is now excluded below
+    # instead of formatted here (CJ doesn't exist in the current sheet -
+    # excluding it was always a no-op).
 
     ("IV2BV", "AP"): dict(format="x", thresholds=[
         (None, 1.5, "red", "Weak value creation"),
@@ -287,7 +294,7 @@ METRIC_META = {
 # Columns that DO have an Excel comment (so they'd normally be picked up
 # automatically) but that Andrew asked to drop from the app entirely.
 EXCLUDE_COLUMNS = {
-    ("Stock Analysis", "CJ"),  # "Variance and Standard Deviation" - not useful as a card
+    ("Stock Analysis", "CH"),  # "Variance and Standard Deviation" - not useful as a card
     # Workbook schema update (owner, 8 Sep): Cost of Capital Analysis's
     # new AK-AP columns (Market, Risk Free Rate, Country Risk Premium,
     # Beta, Cost of Equity CAPM, After-Tax Cost of Debt) get their OWN
@@ -359,11 +366,55 @@ PLAIN_EXTRA = {
 }
 
 # Fundamentals follow-up: Andrew asked for a share price growth chart. The
-# workbook already computes this itself (Stock Analysis BV:CE, one column
-# per year 2026 down to 2017) as (this year's avg price - last year's avg
-# price) / last year's avg price - reusing it rather than deriving our own
-# growth figure from the monthly Price Calc series.
-SHARE_PRICE_GROWTH_COLS = [get_column_letter(c) for c in range(74, 84)]  # BV..CE
+# workbook already computes this itself (Stock Analysis, "Share Price
+# Growth" row-2 category, one column per year) as (this year's avg price -
+# last year's avg price) / last year's avg price - reusing it rather than
+# deriving our own growth figure from the monthly Price Calc series.
+#
+# TASK 100 (Director-directed, owner-approved, 10 Dec 2026, FIX - owner-
+# verified against the real workbook): this used to be a fixed BV..CE
+# letter range (10 columns). The real sheet's "Share Price Growth" block
+# starts at BU (row-2 label) with 9 year columns (2026 down to 2018, row
+# 3), followed immediately by "10y Average"/"Covariance (SP500)" (CD/CE -
+# neither a year) - the fixed range both MISSED 2026 (BU) and plotted CD/
+# CE as if they were years, producing an absurd aggregate (owner-reported:
+# "+6,361,560%" on the chart). _share_price_growth_columns() below finds
+# the block by its own row-2 label instead, so it can never drift this
+# way again even if the block moves or resizes.
+def _share_price_growth_columns(ws_v, warnings):
+    """Locates the Stock Analysis sheet's "Share Price Growth" block by
+    its row-2 category label (never a fixed letter range or column
+    count): the FIRST column whose row-2 text is "Share Price Growth",
+    then every column to its right whose row-3 header is a 4-digit year,
+    stopping at the first one that isn't (today that's CD, "10y
+    Average" - but this never hardcodes that letter either, so a future
+    resize/reorder of the block is handled automatically).
+
+    Returns [] (and logs a warning) if the row-2 label can't be found at
+    all, rather than silently building Share Price Growth data from the
+    wrong columns."""
+    start_col = None
+    for c in range(1, ws_v.max_column + 1):
+        v = ws_v.cell(row=2, column=c).value
+        if isinstance(v, str) and v.strip() == "Share Price Growth":
+            start_col = c
+            break
+    if start_col is None:
+        warnings.append(
+            "Stock Analysis 'Share Price Growth': couldn't find that row-2 category "
+            "label anywhere in the sheet - no Share Price Growth chart data was built "
+            "this run. If the label was renamed, this needs fixing in code to match."
+        )
+        return []
+    cols = []
+    c = start_col
+    while True:
+        v = ws_v.cell(row=3, column=c).value
+        if not (isinstance(v, (str, int, float)) and re.fullmatch(r"\d{4}", str(v).strip())):
+            break
+        cols.append(get_column_letter(c))
+        c += 1
+    return cols
 
 # Earnings Trends follow-up: two more reference lines for the PE Ratio by
 # Year chart - "PE ratio (Current price to 3y average EPS)" (AV, already a
@@ -758,18 +809,25 @@ def _cp_normalize_header(text):
     return _cp_re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
-def _cp_header_letter_map(ws_c):
-    """Scan the Company Potential header rows once per build and return
-    {normalized_header_text: [column_letters]} so columns below can be
-    resolved by their actual current header text rather than assuming a
-    fixed letter forever. A header can map to more than one letter (the
-    sheet has at least one genuine duplicate) - callers decide what to do
-    with that via _cp_resolve_column()."""
+def _cp_header_letter_map(ws_c, sheet_name="Company Potential"):
+    """Scan `sheet_name`'s own header rows (HEADER_ROWS[sheet_name]) once
+    per build and return {normalized_header_text: [column_letters]} so
+    columns below can be resolved by their actual current header text
+    rather than assuming a fixed letter forever. A header can map to more
+    than one letter (some sheets have a genuine duplicate) - callers
+    decide what to do with that via _cp_resolve_column().
+
+    TASK 100 (10 Dec 2026): generalized from Company-Potential-only (the
+    `sheet_name` param, defaulting to "Company Potential", keeps every
+    existing call site working unchanged) so the same header-driven
+    lookup can be reused for Stock Analysis's own avg_10y column -
+    see _share_price_growth_columns() just above for why fixed letters on
+    that sheet specifically can't be trusted."""
     header_map = {}
     for c in range(1, ws_c.max_column + 1):
         letter = get_column_letter(c)
         header_text = None
-        for hr in HEADER_ROWS["Company Potential"]:
+        for hr in HEADER_ROWS[sheet_name]:
             v = ws_c.cell(row=hr, column=c).value
             if v not in (None, ""):
                 header_text = str(v).strip()
@@ -779,7 +837,7 @@ def _cp_header_letter_map(ws_c):
 
 
 def _cp_resolve_column(header_map, fallback_letter, raw_header_text, field_label,
-                        warnings, occurrence_index=0):
+                        warnings, occurrence_index=0, sheet_name="Company Potential"):
     """Find `raw_header_text` in the CURRENT sheet and return whichever
     column it's in now (works even if columns were inserted/reordered
     since raw_header_text was last recorded).
@@ -798,7 +856,13 @@ def _cp_resolve_column(header_map, fallback_letter, raw_header_text, field_label
     Falls back to the last-known fixed letter -- and appends a
     human-readable warning -- when the header can't be found at all, so a
     genuine rename/deletion surfaces instead of silently reading the
-    wrong (or now-missing) column."""
+    wrong (or now-missing) column.
+
+    TASK 100 (10 Dec 2026): generalized from Company-Potential-only - the
+    `sheet_name` param (default "Company Potential", so every existing
+    call site's warnings read exactly as before) now names whichever
+    sheet's own warnings these are, since this is reused for Stock
+    Analysis's avg_10y too."""
     matches = header_map.get(_cp_normalize_header(raw_header_text), [])
     if len(matches) == 1:
         return matches[0]
@@ -806,7 +870,7 @@ def _cp_resolve_column(header_map, fallback_letter, raw_header_text, field_label
         if occurrence_index < len(matches):
             resolved = matches[occurrence_index]
             warnings.append(
-                f"Company Potential '{field_label}': header text matches {len(matches)} "
+                f"{sheet_name} '{field_label}': header text matches {len(matches)} "
                 f"columns ({', '.join(matches)}) - used column {resolved} (position "
                 f"{occurrence_index + 1} of {len(matches)} duplicates, left to right). "
                 f"Give one of the duplicate headers a unique name to remove the "
@@ -814,14 +878,14 @@ def _cp_resolve_column(header_map, fallback_letter, raw_header_text, field_label
             )
             return resolved
         warnings.append(
-            f"Company Potential '{field_label}': header text matches {len(matches)} "
+            f"{sheet_name} '{field_label}': header text matches {len(matches)} "
             f"columns ({', '.join(matches)}) - used the last-known column "
             f"{fallback_letter}. Give one of the duplicate headers a unique name "
             f"to fix this."
         )
         return fallback_letter
     warnings.append(
-        f"Company Potential '{field_label}': couldn't find its header "
+        f"{sheet_name} '{field_label}': couldn't find its header "
         f"({raw_header_text!r}) anywhere in the sheet - used the last-known column "
         f"{fallback_letter} instead. If that header was renamed or the column was "
         f"deleted, this may now be reading the wrong data - worth checking."
@@ -1004,6 +1068,10 @@ def build(path, anthropic_api_key=None):
     wb_v = openpyxl.load_workbook(path, data_only=True)   # cached values
 
     out = {"generated_at": datetime.now(timezone.utc).isoformat(), "tickers": {}, "sections": {}}
+    # TASK 100 (10 Dec 2026): moved up from just before Company Potential's
+    # own header resolution so Stock Analysis's header-driven lookups
+    # (avg_10y, Share Price Growth) can log into the SAME list.
+    build_warnings = out.setdefault("build_warnings", [])
 
     # Ticker universe + basic identity, from Stock Analysis (widest sheet).
     ws_c = wb_c["Stock Analysis"]
@@ -1113,6 +1181,20 @@ def build(path, anthropic_api_key=None):
         out["sections"][section_label] = {"sheet": sheet_name, "metrics": metrics}
 
     # ---- Fundamentals: price history + Andrew's own "10y Average" line ----
+    # TASK 100 (10 Dec 2026, FIX): avg_10y used to read a fixed "CF" -
+    # that's "Correlation (SP500)" in the real sheet, not "10y Average"
+    # (the fixed-letter assumption drifted - see _share_price_growth_
+    # columns()'s own docstring above for the matching Share Price Growth
+    # bug). Resolved by header text instead, via the same mechanism
+    # Company Potential already uses - falls back to "CD" (today's real
+    # column) with a logged warning if the header can't be found at all,
+    # never silently misreading a different column again.
+    sa_header_map = _cp_header_letter_map(ws_v, sheet_name="Stock Analysis")
+    avg_10y_col = _cp_resolve_column(
+        sa_header_map, "CD", "10y Average", "avg_10y", build_warnings,
+        sheet_name="Stock Analysis")
+    avg_10y_col_idx = column_index_from_string(avg_10y_col)
+
     sa_rows = row_for_ticker_by_sheet["Stock Analysis"]
     ws_price = wb_v["Price Calc"]
     price_history = {}
@@ -1126,16 +1208,17 @@ def build(path, anthropic_api_key=None):
             if d is not None and p is not None:
                 dates.append(d.isoformat() if hasattr(d, "isoformat") else str(d))
                 prices.append(p)
-        avg_10y = _clean_num(ws_v.cell(row=sa_row, column=column_index_from_string("CF")).value)
+        avg_10y = _clean_num(ws_v.cell(row=sa_row, column=avg_10y_col_idx).value)
         if dates:
             price_history[tkr] = {"dates": dates, "prices": prices, "avg_10y": avg_10y}
     out["sections"]["Fundamentals"]["price_history"] = price_history
 
     # ---- Fundamentals follow-up: Share Price Growth by year ----
+    share_price_growth_cols = _share_price_growth_columns(ws_v, build_warnings)
     share_price_growth = {}
     for tkr, sa_row in sa_rows.items():
         years, values_ = [], []
-        for col in SHARE_PRICE_GROWTH_COLS:
+        for col in share_price_growth_cols:
             c = column_index_from_string(col)
             period = ws_v.cell(row=3, column=c).value
             val = _clean_num(ws_v.cell(row=sa_row, column=c).value)
@@ -1330,8 +1413,8 @@ def build(path, anthropic_api_key=None):
     # letters blindly. This is what makes the sheet tolerant of Andrew
     # inserting/reordering columns in Company Potential: as long as a
     # field's header text is still somewhere in the sheet, its answers keep
-    # showing up under the right label even if it moved.
-    build_warnings = out.setdefault("build_warnings", [])
+    # showing up under the right label even if it moved. (build_warnings
+    # itself is set up near the top of build() now - TASK 100.)
     header_map = _cp_header_letter_map(ws_cp_c)
 
     # Shared across all three tables (in declaration order) so that if the
