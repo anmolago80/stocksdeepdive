@@ -340,7 +340,19 @@ _CACHE_TTL_SECONDS = 24 * 3600
 #      TTM) is no longer missed.
 # A real value/flag/note change for every affected ticker, so the
 # cache must invalidate for them exactly like every prior bump above.
-ENGINE_VERSION = 59
+#
+# TASK 97 (10 Dec 2026, Director-directed, VALE live case): fixed the
+# double-currency-conversion bug - fundamentals_data.get_bundle() and
+# every DCF/FCF conversion path (this module's _run_dcf()/_run_
+# canonical_dcf() manual_fcf blocks, fcf_valuation_engine.dcf_
+# intrinsic_value()'s own conversion block) now call fcf_valuation_
+# engine.verify_statement_currency() before converting - a ticker whose
+# statements are ALREADY in listing currency despite a misleading
+# info["financialCurrency"] (confirmed live: VALE) is no longer
+# converted at all; every genuinely-foreign-currency ticker (e.g. TSM)
+# converts exactly as before. A real OCF/FCF/EPS/PE/Fair Value change
+# for every affected ticker, so the cache must invalidate.
+ENGINE_VERSION = 60
 
 
 def _valuation_source_hash():
@@ -2737,7 +2749,18 @@ def _dcf_info_with_verified_currency_override(bundle, currency):
     listing_ccy = (currency or "").upper()
     if not fin_ccy or not listing_ccy or fin_ccy == listing_ccy:
         return info, False
-    _converted = "currency_converted" in ((bundle.get("meta") or {}).get("flags") or [])
+    # TASK 97 (10 Dec 2026, Director-directed, VALE live case):
+    # "currency_skip_verified" means get_bundle() verified this
+    # ticker's statements are ALREADY in listing currency (fin_ccy was
+    # simply wrong for it) and deliberately did NOT convert them - the
+    # exact same "no further conversion needed" outcome as
+    # "currency_converted" (which means it WAS converted), just reached
+    # for the opposite reason. Either flag means cashflow_df/income_df
+    # need no more fx handling downstream, so both are treated the same
+    # way here - the override that makes dcf_intrinsic_value()'s own
+    # internal conversion gate a no-op.
+    _flags = (bundle.get("meta") or {}).get("flags") or []
+    _converted = "currency_converted" in _flags or "currency_skip_verified" in _flags
     if not _converted:
         return info, False
     dcf_info = dict(info)
@@ -2817,7 +2840,26 @@ def _run_dcf(bundle, ticker, discount_rate=None, perpetual_rate=None, growth_rat
     if manual_fcf is not None and manual_fcf > 0:
         _fin_ccy = (info.get("financialCurrency") or currency or "").upper()
         _listing_ccy = currency.upper()
-        if _fin_ccy and _listing_ccy and _fin_ccy != _listing_ccy:
+        # TASK 97 (10 Dec 2026, Director-directed, VALE live case): this
+        # block used to convert manual_fcf whenever fin_ccy != listing_ccy,
+        # unconditionally - the exact same unverified assumption that
+        # shrank VALE's statements, now applied to a user-typed override
+        # too (manual_fcf is treated as "in financialCurrency", per the
+        # comment above this function). Reuse the SAME decision get_
+        # bundle() already made for this ticker's statements (bundle[
+        # "meta"]["fx_check"]) rather than recomputing from bundle[
+        # "income"], which may already have been converted (or
+        # deliberately left unconverted) by that earlier call - recomputing
+        # against a possibly-already-converted income_df would compare it
+        # to info["totalRevenue"] on the wrong basis. A bundle with no
+        # fx_check recorded (disk-cached from before this task, or the
+        # fin_ccy==listing_ccy case where get_bundle() never ran the
+        # check) defaults to "convert", i.e. unchanged pre-TASK-97
+        # behaviour.
+        _fx_check_decision = ((bundle.get("meta") or {}).get("fx_check") or {}).get("decision") or "convert"
+        if _fin_ccy and _listing_ccy and _fin_ccy != _listing_ccy and _fx_check_decision == "skip":
+            pass  # statements verified already in listing currency - never convert manual_fcf either
+        elif _fin_ccy and _listing_ccy and _fin_ccy != _listing_ccy:
             _fx, _ = fcf_valuation_engine.fx_rate(_fin_ccy, _listing_ccy)
             if _fx is None:
                 # Exchange-rate fallback-of-1 fix (3 Oct 2026, Director-
@@ -3022,7 +3064,13 @@ def _run_canonical_dcf(bundle, ticker, discount_rate=None, perpetual_rate=None,
     if manual_fcf is not None and manual_fcf > 0:
         _fin_ccy = (info.get("financialCurrency") or currency or "").upper()
         _listing_ccy = currency.upper()
-        if _fin_ccy and _listing_ccy and _fin_ccy != _listing_ccy:
+        # TASK 97 (10 Dec 2026, Director-directed, VALE live case): same
+        # reused-decision fix as _run_dcf()'s own manual_fcf block above
+        # - see that function's own comment for the full reasoning.
+        _fx_check_decision = ((bundle.get("meta") or {}).get("fx_check") or {}).get("decision") or "convert"
+        if _fin_ccy and _listing_ccy and _fin_ccy != _listing_ccy and _fx_check_decision == "skip":
+            pass  # statements verified already in listing currency - never convert manual_fcf either
+        elif _fin_ccy and _listing_ccy and _fin_ccy != _listing_ccy:
             _fx, _ = fcf_valuation_engine.fx_rate(_fin_ccy, _listing_ccy)
             if _fx is None:
                 # Exchange-rate fallback-of-1 fix (3 Oct 2026, Director-

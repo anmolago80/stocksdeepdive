@@ -641,6 +641,108 @@ def _row(cashflow_df, labels):
     return values
 
 
+def verify_statement_currency(ticker, info, income_df, fin_ccy, listing_ccy, log=print):
+    """TASK 97 (10 Dec 2026, Director-directed, VALE live case): the one
+    shared currency-verification helper every site that gates a
+    statement/FCF conversion on fin_ccy != listing_ccy must call before
+    converting - fundamentals_data.get_bundle(), auto_compounder_engine.
+    _run_dcf()/_run_canonical_dcf()'s manual_fcf block, and this module's
+    own dcf_intrinsic_value() below.
+
+    Root cause this exists to catch: info["financialCurrency"] is
+    sometimes simply wrong for a specific ticker - the statements Yahoo
+    actually serves are already in the LISTING currency even though
+    financialCurrency names a different one. Confirmed live: VALE's own
+    cash-flow statement is headed "Currency in USD" with 2025 OCF
+    $8.8B, yet info["financialCurrency"] reads BRL, so every pre-TASK-97
+    call site converted that already-USD OCF by BRL->USD (~0.18x)
+    anyway, shrinking OCF/FCF/EPS/PE/Fair Value roughly 5x. TSM is the
+    opposite, correct case - its statements really are in TWD, so they
+    genuinely need the conversion every caller already applies.
+
+    Compares the latest annual statement revenue (the first/most-recent
+    column of income_df, via _row()/_REVENUE_LABELS above) against
+    info["totalRevenue"] (a quote-level field Yahoo documents as being
+    in financialCurrency):
+      - ratio (stmt revenue / info totalRevenue) in [0.8, 1.25] ->
+        statements genuinely ARE in financialCurrency -> "convert" (the
+        pre-TASK-97 default for every caller).
+      - ratio within 20% of fx_rate(fin_ccy, listing_ccy) -> the
+        statement figures already line up with the LISTING-currency
+        conversion of the quote-level revenue, i.e. the statements are
+        already in listing currency (financialCurrency is simply wrong
+        for this ticker) -> "skip" - never convert.
+      - info["totalRevenue"] missing, or no revenue row found on
+        income_df (no evidence either way) -> "convert_unverified" -
+        converts exactly like the pre-TASK-97 default, flagged only so
+        a caller/report can see the decision was never actually
+        checked against real data.
+      - anything else (ratio outside both bands) -> "convert_ambiguous" -
+        converts exactly like the pre-TASK-97 default, flagged as an
+        estimate.
+    Per the Director's own instruction, "never skip conversion without
+    evidence" - "skip" is the only branch that changes behaviour from
+    before TASK 97, and only fires on the one evidence-backed case above;
+    every other branch is identical to the old unconditional-convert
+    behaviour, just now disclosed via the returned decision/flag.
+
+    Returns {"decision": "convert"|"skip"|"convert_unverified"|
+    "convert_ambiguous", "ratio": float|None, "info_total_revenue":
+    float|None, "stmt_revenue": float|None}. Logs one "[fx_check]" line
+    per call in the Director's own requested format (pass log=None to
+    suppress, same convention as fx_rate() below)."""
+    info = info or {}
+    info_total_revenue = info.get("totalRevenue")
+    try:
+        info_total_revenue = float(info_total_revenue) if info_total_revenue is not None else None
+        if info_total_revenue is not None and (info_total_revenue != info_total_revenue or info_total_revenue == 0):
+            info_total_revenue = None
+    except (TypeError, ValueError):
+        info_total_revenue = None
+
+    stmt_revenue = None
+    try:
+        rev_series = _row(income_df, _REVENUE_LABELS)
+        if rev_series:
+            stmt_revenue = float(rev_series[0])
+            if stmt_revenue != stmt_revenue:  # NaN
+                stmt_revenue = None
+    except Exception:
+        stmt_revenue = None
+
+    ratio = None
+    if info_total_revenue and stmt_revenue is not None:
+        try:
+            ratio = stmt_revenue / info_total_revenue
+        except ZeroDivisionError:
+            ratio = None
+
+    if ratio is None:
+        decision = "convert_unverified"
+    elif 0.8 <= ratio <= 1.25:
+        decision = "convert"
+    else:
+        _fx, _ = fx_rate(fin_ccy, listing_ccy, log=None)
+        if _fx and _fx > 0 and abs(ratio - _fx) <= 0.20 * _fx:
+            decision = "skip"
+        else:
+            decision = "convert_ambiguous"
+
+    if log is not None:
+        log(
+            f"[fx_check] {ticker} fin_ccy={fin_ccy} list_ccy={listing_ccy} "
+            f"info_totalRevenue={info_total_revenue} stmt_revenue={stmt_revenue} "
+            f"ratio={round(ratio, 4) if ratio is not None else None} decision={decision}"
+        )
+
+    return {
+        "decision": decision,
+        "ratio": ratio,
+        "info_total_revenue": info_total_revenue,
+        "stmt_revenue": stmt_revenue,
+    }
+
+
 def _oneoff_metric_series(income_df):
     """Step 4 (owner-directed, 30 Sep 2026), RETROFITTED by Push 3 point 7
     (owner-directed, 30 Sep 2026, stability-signal fix). UNCHANGED by the
@@ -2467,7 +2569,22 @@ def dcf_intrinsic_value(
             meta.get("fcf_source") == "net_income_financials"
             or meta.get("fcf_base_source") == "ebitda_bridge"
         )
+        # TASK 97 (10 Dec 2026, Director-directed, VALE live case):
+        # verify_statement_currency() checks whether fin_ccy is even
+        # trustworthy for THIS ticker's statements before converting -
+        # see that function's own docstring above. Only runs when this
+        # block would otherwise convert (fin_ccy != listing_ccy and not
+        # already converted upstream) - a caller that never passes
+        # income_df (every pre-TASK-97 caller) gets "convert_unverified"
+        # back, which converts exactly as before, so nothing changes for
+        # them beyond the new, purely informational meta flag.
+        _fx_check = None
         if fin_ccy and listing_ccy and fin_ccy != listing_ccy and not _already_converted:
+            _fx_check = verify_statement_currency(ticker, info, income_df, fin_ccy, listing_ccy)
+        if _fx_check is not None and _fx_check["decision"] == "skip":
+            meta["fx_converted_upstream"] = f"{fin_ccy}->{listing_ccy}"
+            meta["fx_check_skip_verified"] = True
+        elif fin_ccy and listing_ccy and fin_ccy != listing_ccy and not _already_converted:
             _fx, _fx_src = fx_rate(fin_ccy, listing_ccy)
             if _fx is None:
                 # Exchange-rate fallback-of-1 fix (3 Oct 2026, Director-
@@ -2490,6 +2607,10 @@ def dcf_intrinsic_value(
             meta["fx_rate_used"] = round(_fx, 4)
             if _fx_src == "fallback":
                 meta["fx_fallback"] = True
+            if _fx_check is not None and _fx_check["decision"] == "convert_unverified":
+                meta["fx_unverified"] = True
+            elif _fx_check is not None and _fx_check["decision"] == "convert_ambiguous":
+                meta["fx_ambiguous"] = True
         elif _already_converted:
             # Addendum 2 item 1: distinct from "no conversion needed"
             # (same currency, fx_converted stays None) - this tells a
