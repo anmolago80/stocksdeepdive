@@ -76,6 +76,8 @@ import top100_render as tr
 # trip and "latest run only" overwrite semantics.
 # ======================================================================
 check("[1a] no saved run yet -> get_saved_run() is None", rss.get_saved_run() is None)
+check("[1a2] ...and get_previous_saved_run() is also None (nothing to rotate yet)",
+      rss.get_previous_saved_run() is None)
 
 _payload_a = {
     "rows": [{"ticker": "AAA", "rank": 1, "company_name": "Alpha", "score": 90.0,
@@ -103,14 +105,32 @@ _payload_b = {
 }
 rss.save_ranked_run("2026-12-10", _payload_b)
 _saved_b = rss.get_saved_run()
-check("[1e] a second save_ranked_run() call REPLACES the first - 'latest run only', "
-      "never a history (new run_night)", _saved_b["run_night"] == "2026-12-10")
-check("[1f] the replaced run's own rows are the NEW rows, not the old ones",
+check("[1e] a second save_ranked_run() call for a DIFFERENT night becomes the new "
+      "'current' run", _saved_b["run_night"] == "2026-12-10")
+check("[1f] the current run's own rows are the NEW rows, not the old ones",
       _saved_b["rows"] == _payload_b["rows"] and _saved_b["rows"] != _payload_a["rows"])
 with rss._conn() as _conn:
     _row_count = _conn.execute("SELECT COUNT(*) FROM rising_stars_saved_run").fetchone()[0]
-check("[1g] exactly ONE row ever exists in rising_stars_saved_run (overwrite, not append)",
-      _row_count == 1)
+check("[1g] TASK 99: exactly TWO rows exist (current + previous), never an "
+      "unbounded history", _row_count == 2)
+
+# TASK 99 (10 Dec 2026, owner-approved): get_previous_saved_run() - the
+# run saved immediately before the current one, used for the "what
+# changed" box's own Rising Stars new/dropped diff.
+check("[1h] get_previous_saved_run() now returns the FIRST night's run "
+      "(2026-12-09), rotated out of 'current' by the second save",
+      rss.get_previous_saved_run()["run_night"] == "2026-12-09"
+      and rss.get_previous_saved_run()["rows"] == _payload_a["rows"])
+
+_payload_c = dict(_payload_b)
+_payload_c["rows"] = [{"ticker": "CCC", "rank": 1, "company_name": "Gamma", "score": 60.0,
+                        "revenue_growth": 10.0, "gross_margin": 40.0, "owner_earnings": 2.0,
+                        "op_margin_value": None, "runway_value": None, "dilution_pct": None}]
+rss.save_ranked_run("2026-12-10", _payload_c)
+check("[1i] a SAME-night re-save (e.g. a manual re-run) overwrites 'current' in "
+      "place and does NOT advance 'previous' - it isn't a new night's result",
+      rss.get_saved_run()["rows"] == _payload_c["rows"]
+      and rss.get_previous_saved_run()["run_night"] == "2026-12-09")
 
 
 # ======================================================================

@@ -125,14 +125,17 @@ def _conn():
         )"""
     )
     # TASK 90f (10 Dec 2026): the nightly job's own already-computed
-    # ranking - ONE row, always overwritten (id=1 is the only value
-    # ever used), so the Rising Stars tab always reads the MOST
-    # RECENT night's result instead of recomputing ranked_rising_
-    # stars()/evaluate_gates() live at render time. See save_ranked_
-    # run()/get_saved_run() below.
+    # ranking, so the Rising Stars tab always reads the MOST RECENT
+    # night's result instead of recomputing ranked_rising_stars()/
+    # evaluate_gates() live at render time. TASK 99 (10 Dec 2026,
+    # owner-approved): extended from ONE row to TWO (id=1 "current",
+    # id=2 "previous") - its own "what changed" box needs tonight's
+    # Rising Stars list diffed against the PREVIOUS saved run, which a
+    # single always-overwritten row can't support. See save_ranked_
+    # run()/get_saved_run()/get_previous_saved_run() below.
     conn.execute(
         """CREATE TABLE IF NOT EXISTS rising_stars_saved_run (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
+            id INTEGER PRIMARY KEY CHECK (id IN (1, 2)),
             run_night TEXT NOT NULL,
             saved_at TEXT NOT NULL,
             payload_json TEXT NOT NULL
@@ -312,18 +315,47 @@ def had_info_failure_night(run_night):
     return row is not None
 
 
+def _saved_run_row(conn, row_id):
+    row = conn.execute(
+        "SELECT run_night, saved_at, payload_json FROM rising_stars_saved_run WHERE id = ?",
+        (row_id,),
+    ).fetchone()
+    if not row:
+        return None
+    payload = json.loads(row[2])
+    payload["run_night"] = row[0]
+    payload["saved_at"] = row[1]
+    return payload
+
+
 def save_ranked_run(run_night, payload):
     """TASK 90f (10 Dec 2026) - persists nightly_scan.run_rising_
     stars_job()'s own already-computed result for this `run_night`.
     `payload`: {"rows", "funnel", "no_data_by_gate", "near_misses",
     "passed_all_count", "errors"} (rising_stars_engine.build_ranked_
     rows()'s own row shape plus ranked_rising_stars()'s other return
-    fields) - JSON-serialized whole. ALWAYS OVERWRITES the single
-    existing row (id=1) - this is "the latest run", never a history,
-    same "latest values only" convention save_snapshot() already
-    uses for rising_stars_snapshot."""
+    fields) - JSON-serialized whole.
+
+    TASK 99 (10 Dec 2026, owner-approved): before writing the new run
+    to id=1 ("current"), rotates whatever is CURRENTLY at id=1 into
+    id=2 ("previous") - but ONLY when that existing row is for a
+    DIFFERENT run_night (a same-night re-save, e.g. a manual re-run,
+    overwrites id=1 in place and never advances "previous" - it isn't
+    a new night's result). get_saved_run() is completely unaffected
+    (still just id=1); get_previous_saved_run() reads id=2."""
     saved_at = datetime.now(timezone.utc).isoformat()
     with _conn() as conn:
+        existing = conn.execute(
+            "SELECT run_night, saved_at, payload_json FROM rising_stars_saved_run WHERE id = 1"
+        ).fetchone()
+        if existing and existing[0] != run_night:
+            conn.execute(
+                "INSERT INTO rising_stars_saved_run (id, run_night, saved_at, payload_json) "
+                "VALUES (2, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET run_night=excluded.run_night, "
+                "saved_at=excluded.saved_at, payload_json=excluded.payload_json",
+                existing,
+            )
         conn.execute(
             "INSERT INTO rising_stars_saved_run (id, run_night, saved_at, payload_json) "
             "VALUES (1, ?, ?, ?) "
@@ -342,12 +374,15 @@ def get_saved_run():
     rising_stars_tab_inner() renders THIS, never recomputing ranked_
     rising_stars()/evaluate_gates() live."""
     with _conn() as conn:
-        row = conn.execute(
-            "SELECT run_night, saved_at, payload_json FROM rising_stars_saved_run WHERE id = 1"
-        ).fetchone()
-    if not row:
-        return None
-    payload = json.loads(row[2])
-    payload["run_night"] = row[0]
-    payload["saved_at"] = row[1]
-    return payload
+        return _saved_run_row(conn, 1)
+
+
+def get_previous_saved_run():
+    """TASK 99 (10 Dec 2026, owner-approved): the run saved immediately
+    before the current one (get_saved_run()) - same shape, or None if
+    fewer than two runs have ever been saved yet. Used ONLY by the
+    "what changed" box's own Rising Stars new/dropped diff - every
+    other Rising Stars caller keeps reading get_saved_run() alone,
+    unaffected by this function's existence."""
+    with _conn() as conn:
+        return _saved_run_row(conn, 2)
