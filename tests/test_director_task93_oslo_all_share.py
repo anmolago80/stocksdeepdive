@@ -117,8 +117,17 @@ check('trading_currency_for("EQNR.OL") == "NOK"',
 # ======================================================================
 _OSEAX_CANARY_SYMBOLS = ("EQNR", "DNB", "KOG", "MOWI", "KCC")
 
+# TASK 93b follow-up (Director-directed, 10 Dec 2026, test-only fix):
+# a hard-coded "03 Dec 2026" freshness date bit-rots exactly like the
+# TASK 77 fixture did, once real time passes more than 5 weekdays
+# beyond it - computed from "today" instead so this file never goes
+# stale on its own.
+import datetime  # noqa: E402
 
-def _oseax_csv_text(tickers, date_line="03 Dec 2026"):
+_TODAY_DATE_LINE = datetime.datetime.now(datetime.timezone.utc).strftime("%d %b %Y")
+
+
+def _oseax_csv_text(tickers, date_line=None):
     """TASK 93a (Director review, 4 Dec 2026): the REAL Euronext XOSL
     file shape - 3 title lines before the header, ";"-delimited,
     Symbol/ISIN/Market/Currency/Turnover columns - replaces this
@@ -132,7 +141,7 @@ def _oseax_csv_text(tickers, date_line="03 Dec 2026"):
     oseax()'s own health check requires at least one of them present
     before it will trust ANY fixture, real-shaped or not."""
     lines = [
-        "European Equities", date_line,
+        "European Equities", date_line or _TODAY_DATE_LINE,
         "All datapoints provided as of end of last active trading day",
         "Symbol;ISIN;Name;Market;Currency;Turnover",
     ]
