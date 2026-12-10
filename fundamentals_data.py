@@ -142,7 +142,14 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # the new field present, rather than silently reading cashflow_q as
 # permanently empty (and therefore permanently falling back to the old
 # latest-FY convention) for up to 24h.
-BUNDLE_VERSION = 11
+#
+# TASK 97 (10 Dec 2026, Director-directed, VALE live case): bumped again
+# so every disk-cached bundle refetches under the new verify_statement_
+# currency() gate - a bundle cached under the OLD unconditional-convert
+# logic (e.g. VALE, with its statements wrongly shrunk ~5x) would
+# otherwise keep serving that wrong figure for up to 24h even after this
+# fix deploys.
+BUNDLE_VERSION = 12
 
 
 def _data_dir():
@@ -2153,7 +2160,28 @@ def get_bundle(ticker, force_refresh=False):
     fin_ccy = (info.get("financialCurrency") or "").upper()
     list_ccy = (info.get("currency") or "").upper()
     fx_unavailable, fx_unavailable_reason = (False, None)
+    fx_check_result = None
     if fin_ccy and list_ccy and fin_ccy != list_ccy:
+        # TASK 97 (10 Dec 2026, Director-directed, VALE live case):
+        # verify, against the statements' OWN revenue, that fin_ccy is
+        # actually trustworthy for this ticker before converting at all -
+        # see fcf_valuation_engine.verify_statement_currency()'s own
+        # docstring (VALE's cash-flow is already "Currency in USD" even
+        # though financialCurrency reads BRL; the old unconditional
+        # conversion below shrank its OCF/FCF/EPS/PE/Fair Value ~5x).
+        # Must run on `income` BEFORE _convert_statement_currency() ever
+        # touches it - the comparison is only valid against the raw,
+        # not-yet-converted statement.
+        fx_check_result = fcf_valuation_engine.verify_statement_currency(
+            ticker, info, income, fin_ccy, list_ccy
+        )
+    if fx_check_result is not None and fx_check_result["decision"] == "skip":
+        # Statements are already in listing currency - never convert
+        # them (that would be the exact VALE-shaped double-conversion
+        # bug this task fixes). All five DataFrames are left exactly as
+        # fetched.
+        flags.append("currency_skip_verified")
+    elif fin_ccy and list_ccy and fin_ccy != list_ccy:
         # Exchange-rate fallback-of-1 fix (3 Oct 2026, Director-directed,
         # Commit 6): confirm this fin_ccy->list_ccy pair can actually be
         # converted at all (live, static, or cross-rate-via-USD) BEFORE
@@ -2201,6 +2229,16 @@ def get_bundle(ticker, force_refresh=False):
                 flags.append("currency_converted")
             else:
                 flags.append("currency_conversion_partial")
+            # TASK 97: disclose when the conversion above ran WITHOUT
+            # verified evidence (missing totalRevenue/income_df, or a
+            # ratio that matched neither the "genuinely financialCurrency"
+            # nor the "already listing currency" band) - converts exactly
+            # as before either way, this is informational only.
+            if fx_check_result is not None:
+                if fx_check_result["decision"] == "convert_unverified":
+                    flags.append("fx_unverified")
+                elif fx_check_result["decision"] == "convert_ambiguous":
+                    flags.append("fx_ambiguous")
 
     # Stage 1a (3 Oct 2026, Director-directed): trailingEps/bookValue
     # re-derivation for a GBp-normalised ticker - see _derive_eps_
@@ -2352,6 +2390,14 @@ def get_bundle(ticker, force_refresh=False):
             # these now-unconverted (or inconvertible) statements.
             "fx_unavailable": fx_unavailable,
             "fx_unavailable_reason": fx_unavailable_reason,
+            # TASK 97 (10 Dec 2026, Director-directed): the verify_
+            # statement_currency() decision for this bundle, when the
+            # check ran at all (fin_ccy != list_ccy) - None otherwise.
+            # Purely additive/informational: _dcf_info_with_verified_
+            # currency_override() reads the "currency_converted"/
+            # "currency_skip_verified" flags above, not this dict;
+            # this is for reporting/debugging only.
+            "fx_check": fx_check_result,
         },
     }
     try:

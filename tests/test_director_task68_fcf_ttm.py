@@ -315,8 +315,10 @@ check("PFCF Ratio genuinely differs between the real-TTM and fallback bundles "
 # ======================================================================
 check("_fetch_yfinance_quarterly_cashflow() exists as the cashflow_q fetch helper",
       hasattr(fd, "_fetch_yfinance_quarterly_cashflow"))
-check("BUNDLE_VERSION bumped to 11 for the new cashflow_q field",
-      fd.BUNDLE_VERSION == 11)
+check("BUNDLE_VERSION bumped to >= 11 for the new cashflow_q field (>=, not ==, "
+      "so a later task's own legitimate further bump - e.g. TASK 97's 11->12 - "
+      "doesn't spuriously fail this unrelated assertion)",
+      fd.BUNDLE_VERSION >= 11)
 
 _cache_obj = fd._bundle_to_cache({
     "info": {}, "income": pd.DataFrame(), "balance": pd.DataFrame(),
