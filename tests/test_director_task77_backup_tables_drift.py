@@ -228,9 +228,23 @@ check("the old WEEKLY_FULL_WEEKDAY constant no longer exists (renamed "
 # Fixture DB with one table from every group, plus a real monthly-old
 # score_history row (to prove the 35-day trim) and a top100_scores row
 # with a real prompt (to prove the NULL-out).
-# ======================================================================
-_OLD_DAY = (datetime.now(timezone.utc) - timedelta(days=50)).strftime("%Y-%m-%d")
-_RECENT_DAY = (datetime.now(timezone.utc) - timedelta(days=5)).strftime("%Y-%m-%d")
+#
+# TASK 93b follow-up (Director-directed, 9/10 Dec 2026, test-only fix):
+# _OLD_DAY/_RECENT_DAY must be computed from the SAME fixed "now" the
+# trim check itself runs under (_FIXED_NOW, mocked into dbe.datetime
+# via _run_backup_on() below as `_monday`) - NOT the real wall-clock
+# datetime.now(). The trim cutoff _trim_score_history_days() computes
+# is itself based on whatever "now" is mocked to at call time; using
+# the REAL "now" here instead meant these two dates drifted apart as
+# real time passed the hard-coded mock date (confirmed: this test
+# started failing once today's real date moved more than 35-50=15
+# days past 23 Nov 2026, since _OLD_DAY's own "50 days before the REAL
+# today" could then land AFTER the mocked cutoff's "35 days before 23
+# Nov 2026" - the row that was supposed to look 50-days-old relative
+# to the test's own mocked "now" no longer actually was).
+_FIXED_NOW = datetime(2026, 11, 23, 3, 0, tzinfo=timezone.utc)  # a Monday - see _monday below
+_OLD_DAY = (_FIXED_NOW - timedelta(days=50)).strftime("%Y-%m-%d")
+_RECENT_DAY = (_FIXED_NOW - timedelta(days=5)).strftime("%Y-%m-%d")
 
 
 def _make_fixture_db(path):
@@ -328,7 +342,7 @@ with tempfile.TemporaryDirectory() as _tmp:
     _db_path = os.path.join(_tmp, "fixture.db")
     _make_fixture_db(_db_path)
     _sent, _logs = [], []
-    _monday = datetime(2026, 11, 23, 3, 0, tzinfo=timezone.utc)  # a Monday
+    _monday = _FIXED_NOW  # a Monday - the SAME fixed "now" _OLD_DAY/_RECENT_DAY are built from
     check("fixture's chosen date really is a Monday (weekday 0)", _monday.weekday() == 0)
     _ok, _msg, _detail = _run_backup_on(_db_path, _monday, _logs, _sent)
     check("_run_backup() succeeds on a weekday", _ok)
