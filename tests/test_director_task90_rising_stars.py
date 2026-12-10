@@ -634,8 +634,14 @@ check("[12e] the real scan completes normally despite the forced batch-save fail
 # other Top 200 tab still renders normally.
 # ======================================================================
 _captions_13 = []
+# TASK 90f (10 Dec 2026): _render_rising_stars_tab_inner() no longer
+# calls rising_stars_engine.ranked_rising_stars() at render time at
+# all (it reads rising_stars_store.get_saved_run() instead - see that
+# task) - forcing THIS call to raise is the equivalent "first thing
+# the tab body does" crash post-fix, same intent as the pre-TASK-90f
+# mock this replaced.
 with mock.patch.object(tr, "st") as _fake_st_13, \
-     mock.patch.object(rse, "ranked_rising_stars", side_effect=RuntimeError("forced tab crash")):
+     mock.patch.object(rss, "get_saved_run", side_effect=RuntimeError("forced tab crash")):
     _fake_st_13.caption.side_effect = lambda t, **k: _captions_13.append(t)
     tr._render_rising_stars_tab([], "en")
 check("[13a] a forced exception anywhere inside the tab body is caught, never raised "
@@ -656,12 +662,15 @@ sys.path.insert(0, {REPO_ROOT!r})
 os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = {TESTVOL!r}
 os.environ["TOP200_RISING_STARS_LIVE"] = "1"
 import top100_render
-import rising_stars_engine
+import rising_stars_store
 import paywall_engine as pw
 pw.current_user_email = lambda: None
 def _boom(*a, **k):
     raise RuntimeError("forced tab crash")
-rising_stars_engine.ranked_rising_stars = _boom
+# TASK 90f (10 Dec 2026): the live tab's first call is now
+# rising_stars_store.get_saved_run(), not ranked_rising_stars() -
+# force THAT to crash instead, same "whole tab body raises" intent.
+rising_stars_store.get_saved_run = _boom
 top100_render.render_top100_page(lang="en")
 """
     at = AppTest.from_string(script)

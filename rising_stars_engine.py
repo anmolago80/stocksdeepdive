@@ -24,7 +24,11 @@ docstring), one deliberately capped and conditional:
      ONLY for pre-filter survivors, by the SEPARATE, capped job in
      nightly_scan.run_rising_stars_job() - see that function's own
      docstring for the "no unconditional new Yahoo call per ticker per
-     night" rule this respects.
+     night" rule this respects. TASK 90f (10 Dec 2026): "Diluted
+     Average Shares" is now sourced from this SAME job's own balance-
+     sheet fetch (the "Ordinary Shares Number" row) whenever income_
+     stmt itself doesn't carry it (the common case) - see extract_
+     balance_sheet_shares_annual()'s own docstring below.
 
 All 7 gates in GATE evaluate_gates() read ONLY these three sources -
 never a fresh fetch of their own.
@@ -398,6 +402,80 @@ def extract_income_annual_fields(income_df):
     # every one of them - see _annual_fiscal_years()'s own docstring.
     out["income_fiscal_years"] = _annual_fiscal_years(income_df)
     return out
+
+
+def extract_balance_sheet_shares_annual(balance_df):
+    """TASK 90f (Director-directed, owner-approved, 10 Dec 2026, FIX -
+    live-verified 10 Dec: the Rising Stars tab went empty right after
+    TASK 97's fundamentals_data.BUNDLE_VERSION 11->12 bump, because
+    gate_dilution()'s own TASK 90e fallback (_diluted_shares_fallback_
+    annual(), below) depended on fundamentals_data.peek_cached_
+    bundle() - a disk cache the version bump silently invalidated for
+    every ticker at once): nightly_scan.run_rising_stars_job() now
+    fetches tk.balance_sheet itself, in the SAME capped per-ticker
+    loop it already uses for tk.income_stmt, and extracts this exact
+    "Ordinary Shares Number" annual series (the same row auto_
+    compounder_engine._ROW_ALIASES["ordinary_shares_number"]/_diluted_
+    shares_fallback_annual() already know how to read, just from a
+    statement this module fetches and caches itself now, instead of
+    reaching into whatever bundle happens to be sitting in another
+    module's disk cache). The result is stored under the income
+    cache's own existing "diluted_average_shares_annual" column (see
+    rising_stars_store._INCOME_CACHE_ANNUAL_FIELDS) - gate_dilution()
+    already prefers that key over the fallback (its own line 1
+    `_annual_or_none(data, "diluted_average_shares_annual")`), so no
+    gate code changes at all; this fix only ever changes WHERE that
+    key's value comes from.
+
+    Returns None (never an empty list) when the statement carries no
+    usable "Ordinary Shares Number" row at all."""
+    import auto_compounder_engine
+
+    series = auto_compounder_engine._series(balance_df, "ordinary_shares_number")
+    if not series:
+        return None
+    values = [v for _, v in series][:_MAX_ANNUAL_YEARS]
+    return values if any(v for v in values) else None
+
+
+def build_ranked_rows(ranked, all_data):
+    """TASK 90f: pre-evaluates each `ranked` entry's own gate values
+    (rising_stars_engine.ranked_rising_stars()'s own top-N list) into
+    one flat, JSON-serializable row per ticker - called ONCE, at
+    nightly-job time (nightly_scan.run_rising_stars_job()), so the
+    saved run (rising_stars_store.save_ranked_run()) carries
+    everything top100_render._rising_stars_dataframe() needs without
+    ever calling evaluate_gates() again at render time. Gate-value
+    dicts that still need per-language formatting at render time
+    (op_margin_value/runway_value) are kept RAW here, not pre-
+    formatted - i18n text stays a render-time concern (EN/ES), never
+    baked into the saved row. Same column shape/derivation top100_
+    render._rising_stars_dataframe() used to compute inline before
+    this task."""
+    rows = []
+    for i, r in enumerate(ranked, start=1):
+        ticker = r["ticker"]
+        data = all_data.get(ticker, {})
+        gates = evaluate_gates(data)["gates"]
+        owner_earnings_value = gates["owner_earnings_before_growth"]["value"]
+        owner_earnings = owner_earnings_value["owner_earnings"][0] if owner_earnings_value else None
+        rows.append({
+            "rank": i,
+            "ticker": ticker,
+            "company_name": data.get("company_name") or "",
+            "score": r["score"],
+            "revenue_growth": (data.get("revenue_growth") * 100) if data.get("revenue_growth") is not None else None,
+            "gross_margin": (data.get("gross_margins") * 100) if data.get("gross_margins") is not None else None,
+            "owner_earnings": owner_earnings,
+            "op_margin_value": gates["operating_margin_improvement"]["value"],
+            "runway_value": gates["cash_runway"]["value"],
+            "dilution_pct": (
+                gates["dilution"]["value"].get("dilution_cagr") * 100
+                if gates["dilution"]["value"] and gates["dilution"]["value"].get("dilution_cagr") is not None
+                else None
+            ),
+        })
+    return rows
 
 
 # -----------------------------------------------------------------
