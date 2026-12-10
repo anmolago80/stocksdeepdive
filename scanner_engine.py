@@ -3688,27 +3688,48 @@ def _fetch_oseax_raw():
     function calls). Returns (df, file_date) or (None, None).
 
     TASK 93a (Director review, 4 Dec 2026): robust against the REAL
-    Euronext XOSL file shape (3 title lines before the header, ";"-
-    delimited) - see this section's own module comment for the full
-    root cause. Steps:
+    Euronext XOSL file shape (title lines + header, ";"-delimited) -
+    see this section's own module comment for the full root cause.
+    Steps:
       1. Detect the delimiter from the header LINE itself (";" if it
          has more semicolons than commas, else ",") - never assumed.
       2. Locate the header by CONTENT (a line containing both "symbol"
-         and "isin", case-insensitive), never a fixed row number - the
-         title lines above it (captured for the date line) are
-         whatever they are, never counted/assumed.
+         and "isin", case-insensitive), never a fixed row number.
       3. Parse from the header line onward with the detected delimiter
          - pandas handles quoted AND unquoted fields identically either
          way, no extra handling needed for that part.
-      4. Keep only rows whose Market contains "Oslo B" (covers both
+      4. Drop any parsed row with no Symbol or no ISIN (TASK 93b,
+         Director-directed, 5 Dec 2026) BEFORE the market/currency
+         filter below - the real file's own title lines ("European
+         Equities", the date line, "All datapoints...") can land
+         AFTER the header (see item 1's own comment), so pandas parses
+         them as short, mostly-blank data rows; neither a real Symbol
+         nor a real ISIN value ever appears in one, so this discards
+         them generically (by content, not by counting/guessing which
+         exact line numbers are junk this week).
+      5. Keep only rows whose Market contains "Oslo B" (covers both
          "Oslo Børs" and the plain-ASCII "Oslo Bors" spelling a real
          download might carry) and whose Currency is exactly "NOK" -
          Euronext's own XOSL file can carry non-Oslo/non-NOK rows
          (e.g. a dual-listed name whose primary market is elsewhere).
-      5. De-duplicate by Symbol, keeping the row with the HIGHER
+      6. De-duplicate by Symbol, keeping the row with the HIGHER
          Turnover (the real file lists CADELER twice) - never the
          first/last row by position, which would depend on whatever
-         order Euronext happens to serve them in."""
+         order Euronext happens to serve them in.
+
+    TASK 93b (Director-directed, 5 Dec 2026, CONFIRMED BUG - verified
+    live 5 Dec 10:59 UTC: this source failed its own health check,
+    serving no tickers and no last-known-good): TASK 93a's own date-
+    line search only ever looked at lines[:header_idx] - the lines
+    BEFORE the header. The real live file instead has the HEADER FIRST
+    (line 1), with "European Equities"/the date line/"All datapoints
+    provided as of end of last active trading day" AFTER it (lines
+    2-4) - so header_idx is 0 and lines[:0] is always empty, meaning
+    the date line was never even searched, every time, regardless of
+    the file's actual content. Fixed to search the first 8 lines of
+    the WHOLE file (plenty to cover either title-block position,
+    Euronext's own title block being only 3 lines) rather than
+    anything keyed off header_idx."""
     try:
         resp = requests.get(OSEAX_EURONEXT_DOWNLOAD_URL, headers=_HEADERS, timeout=15)
         resp.raise_for_status()
@@ -3724,7 +3745,11 @@ def _fetch_oseax_raw():
     )
     if header_idx is None:
         return None, None
-    file_date = _parse_oseax_date_line(lines[:header_idx])
+    # TASK 93b: the title block (and its own date line) can land
+    # BEFORE or AFTER the header - search the first 8 lines of the
+    # file itself, never lines[:header_idx] (always empty when the
+    # header is line 1, the real live shape).
+    file_date = _parse_oseax_date_line(lines[:8])
 
     header_line = lines[header_idx]
     delimiter = ";" if header_line.count(";") > header_line.count(",") else ","
@@ -3734,12 +3759,25 @@ def _fetch_oseax_raw():
         return None, file_date
 
     symbol_col = _find_column(df_raw.columns, ["symbol"])
+    isin_col = _find_column(df_raw.columns, ["isin"])
     market_col = _find_column(df_raw.columns, ["market"])
     currency_col = _find_column(df_raw.columns, ["currency"])
     turnover_col = _find_column(df_raw.columns, ["turnover"])
     sector_col = _find_column(df_raw.columns, ["sector", "industry"])
     if symbol_col is None or market_col is None or currency_col is None:
         return None, file_date
+
+    def _non_blank(series):
+        return series.notna() & (series.astype(str).str.strip() != "")
+
+    # TASK 93b: drop rows with no Symbol/ISIN BEFORE the market/
+    # currency filter - see this function's own docstring item 4.
+    # notna() alone isn't enough (an empty-but-non-null string would
+    # slip through), so this also rejects a blank-after-strip value.
+    row_mask = _non_blank(df_raw[symbol_col])
+    if isin_col:
+        row_mask &= _non_blank(df_raw[isin_col])
+    df_raw = df_raw[row_mask]
 
     cols = [symbol_col, market_col, currency_col] + (
         [turnover_col] if turnover_col else []) + ([sector_col] if sector_col else [])
@@ -3750,7 +3788,6 @@ def _fetch_oseax_raw():
     if sector_col:
         rename[sector_col] = "Sector"
     df = df.rename(columns=rename)
-    df = df.dropna(subset=["Symbol"])
 
     df = df[
         df["Market"].astype(str).str.contains("Oslo B", case=False, na=False)
@@ -3847,8 +3884,16 @@ def fetch_oseax():
             alert_engine.send_source_health_alert(_OSEAX_SOURCE_NAME, checks, reason)
         except Exception:
             _log.exception("scanner_engine: source-health alert send failed for %s", _OSEAX_SOURCE_NAME)
-    _log.warning("scanner_engine: %s failed health check (%s) - serving last-known-good instead",
-                 _OSEAX_SOURCE_NAME, reason)
+    # TASK 93b (Director-directed, 5 Dec 2026, item 4): name EVERY
+    # failing check and its own detail in the warning line itself -
+    # the live 5 Dec failure only ever logged the generic "failed
+    # health check(s)", with no way to tell from the log alone WHICH
+    # check(s) failed or why (row_count/canary/freshness/parse).
+    failing_detail = "; ".join(
+        f"{name}: {c['detail']}" for name, c in checks.items() if not c["ok"]
+    ) or "no per-check detail available"
+    _log.warning("scanner_engine: %s failed health check (%s) [%s] - serving last-known-good instead",
+                 _OSEAX_SOURCE_NAME, reason, failing_detail)
     return source_health_store.last_good_dataframe(_OSEAX_SOURCE_NAME)
 
 
