@@ -378,20 +378,33 @@ def top200_export_filename(tab_key, date_str=None):
     return f"StocksDeepDive_{tab_key}_{date_str}.xlsx"
 
 
-def build_top200_tab_workbook(rows, extra_column=None):
+def build_top200_tab_workbook(rows, extra_column=None, columns=None, sheet_title="Top 200"):
     """One sheet, frozen header row, a filter dropdown on every column
     (the task's own spec) - `rows`: a list of dicts each keyed by
     TOP200_EXPORT_COLUMNS (plus `extra_column` when given, the "Near
     the cut-off" tab's own additional "Gap to cut-off" column), already
     in the exact order the caller wants exported (this function never
     sorts/filters - that's the Top 200 render layer's own job, so the
-    export can never drift from what the tab actually shows)."""
-    columns = list(TOP200_EXPORT_COLUMNS)
-    if extra_column:
+    export can never drift from what the tab actually shows).
+
+    `columns`/`sheet_title` (TASK 98, 10 Dec 2026): `columns=None` (the
+    default, unchanged for every existing Top 200 caller) keeps using
+    TOP200_EXPORT_COLUMNS - this function was already domain-agnostic
+    about WHERE rows come from, but hard-coded WHICH columns to write;
+    an explicit `columns` list lets a differently-shaped export (e.g.
+    the Rising Stars tab's own gate-value columns, which don't match
+    TOP200_EXPORT_COLUMNS at all) reuse this same workbook-building
+    function instead of a second copy of it. `extra_column` only
+    applies to the default column list (every existing caller's own
+    contract); a caller passing its own `columns` should simply include
+    any extra column directly in that list instead."""
+    using_default_columns = columns is None
+    columns = list(columns) if columns is not None else list(TOP200_EXPORT_COLUMNS)
+    if extra_column and using_default_columns:
         columns = columns + [extra_column]
     wb = Workbook()
     ws = wb.active
-    ws.title = "Top 200"
+    ws.title = sheet_title
     ws.append(columns)
     for cell in ws[1]:
         cell.font = _HEADER_FONT
