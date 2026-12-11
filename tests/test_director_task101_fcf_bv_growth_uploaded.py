@@ -18,14 +18,23 @@ both blocks by header text (never a fixed letter range or count, same
 "no fixed letters" discipline as TASK 100 - implemented independently
 here since this task's own review branch doesn't carry TASK 100's not-
 yet-merged generalized helpers). _value_vs_book_yoy_growth() builds the
-year-over-year bars: TTM dropped, a pair skipped outright when either
-value is missing or the earlier one is <= 0 (never a guessed direction),
-same {"years", "values"} newest-first output SHAPE as the live engine's
+year-over-year bars: a pair skipped outright when either value is
+missing or the earlier one is <= 0 (never a guessed direction), same
+{"years", "values"} newest-first output SHAPE as the live engine's
 _fcf_growth_entry()/_book_value_growth_entry() - verified below via
 inspect.getsource() that compounder_ui.render_section() never gated
 these two charts on is_auto at all, so item 2 of this task ("show both
 charts on uploaded pages, same position as live pages") needed NO code
 change there - this confirms that, rather than assuming it.
+
+TASK 101b (11 Dec 2026, FIX - own review branch, see tests/test_
+director_task101b_ttm_growth_bar.py): this task's own ORIGINAL "TTM
+dropped" rule (a growth bar needs a prior point to diff against, which
+TTM had none of at the time) is gone - _value_vs_book_growth_columns()
+now keeps TTM as its own first entry, so the SAME consecutive-pair loop
+below builds one additional "TTM" bar (TTM vs the latest FY) for free.
+PART 1/2/3 below are updated for that (11 period columns now, not 10;
+10 growth bars now, not 9, with "TTM" as the newest).
 
 CSL.AX's own corrected 2023 Free Cash Flow (130,123,105.53 ->
 2,040,000,000, owner, 10 Dec) and the actual rebuild of compounder_data.
@@ -90,26 +99,27 @@ _FCF_PERIODS = [
 
 # ======================================================================
 # PART 1 - _value_vs_book_growth_columns(): finds the block by header
-# text, drops TTM, returns the real 10 FY columns in sheet order.
+# text, returns all 11 columns (TTM + 10 FY) in sheet order (TASK 101b:
+# TTM is no longer dropped here - see that task's own test file).
 # ======================================================================
 ws1 = _iv2bv_fixture("I", "Free Cash Flow", _FCF_PERIODS)
 warnings1 = []
 cols1 = bcd._value_vs_book_growth_columns(ws1, "Free Cash Flow", warnings1)
-check("[1a] finds exactly 10 FY columns (TTM dropped)", len(cols1) == 10)
-check("[1b] TTM is never among them", all(p != "TTM" for p, _ in cols1))
-check("[1c] newest-first, matching the sheet's own column order (2025 first)",
-      [p for p, _ in cols1] == ["2025", "2024", "2023", "2022", "2021", "2020", "2019",
-                                 "2018", "2017", "2016"])
-check("[1d] column letters start right after TTM's own column (J)",
-      cols1[0][1] == "J")
+check("[1a] finds exactly 11 columns (TTM + 10 FY years)", len(cols1) == 11)
+check("[1b] TTM is the FIRST entry (TASK 101b)", cols1[0][0] == "TTM")
+check("[1c] newest-first, matching the sheet's own column order (TTM, then 2025 first)",
+      [p for p, _ in cols1] == ["TTM", "2025", "2024", "2023", "2022", "2021", "2020",
+                                 "2019", "2018", "2017", "2016"])
+check("[1d] column letters start at TTM's own column (I)",
+      cols1[0][1] == "I")
 check("[1e] no warning logged when the header is found cleanly", not warnings1)
 
 # [1f] Columns shifted by one - still found by header text, not position.
 ws1b = _iv2bv_fixture("I", "Free Cash Flow", _FCF_PERIODS, shift=1)
 warnings1b = []
 cols1b = bcd._value_vs_book_growth_columns(ws1b, "Free Cash Flow", warnings1b)
-check("[1f] block shifted by one column -> still finds all 10 FY columns, "
-      "now starting at K instead of J", len(cols1b) == 10 and cols1b[0][1] == "K")
+check("[1f] block shifted by one column -> still finds all 11 columns, "
+      "now starting at J instead of I", len(cols1b) == 11 and cols1b[0][1] == "J")
 
 # [1g] Header text missing entirely -> [] + a warning.
 ws1c = openpyxl.Workbook().active
@@ -121,19 +131,22 @@ check("[1h] ...and logs a warning naming IV2BV/'Free Cash Flow'",
 
 
 # ======================================================================
-# PART 2 - _value_vs_book_yoy_growth(): 9 bars, correct %, newest-first,
-# TTM excluded, missing/non-positive-earlier-year pairs skipped.
+# PART 2 - _value_vs_book_yoy_growth(): 10 bars (TASK 101b added the TTM
+# one), correct %, newest-first, missing/non-positive-earlier-year
+# pairs skipped. The TTM bar itself gets its own dedicated coverage in
+# tests/test_director_task101b_ttm_growth_bar.py - this file's own PART
+# 2 just confirms the FY-over-FY bars are otherwise unaffected.
 # ======================================================================
 ws2 = _iv2bv_fixture("I", "Free Cash Flow", _FCF_PERIODS)
 cols2 = bcd._value_vs_book_growth_columns(ws2, "Free Cash Flow", [])
 entry2 = bcd._value_vs_book_yoy_growth(ws2, 4, cols2)
-check("[2a] exactly 9 growth bars from 10 FY years (one per consecutive pair)",
-      entry2 is not None and len(entry2["years"]) == 9 and len(entry2["values"]) == 9)
-check("[2b] newest-first: the first bar is labeled 2025 (2025 vs 2024), the "
-      "last is 2017 (2017 vs 2016)",
-      entry2["years"][0] == "2025" and entry2["years"][-1] == "2017")
+check("[2a] exactly 10 growth bars from 11 periods (one per consecutive pair)",
+      entry2 is not None and len(entry2["years"]) == 10 and len(entry2["values"]) == 10)
+check("[2b] newest-first: the first bar is labeled TTM (TTM vs 2025), the "
+      "second is 2025 (2025 vs 2024), the last is 2017 (2017 vs 2016)",
+      entry2["years"][0] == "TTM" and entry2["years"][1] == "2025" and entry2["years"][-1] == "2017")
 check("[2c] correct % - 2025 vs 2024: (100-90)/90 = +11.11%",
-      abs(entry2["values"][0] - (100.0 - 90.0) / 90.0) < 1e-9)
+      abs(entry2["values"][1] - (100.0 - 90.0) / 90.0) < 1e-9)
 check("[2d] correct % - 2017 vs 2016: (20-10)/10 = +100.0%",
       abs(entry2["values"][-1] - 1.0) < 1e-9)
 
@@ -168,7 +181,7 @@ check("[2g] a missing (blank) value skips that one pair, other pairs unaffected"
       "2025" not in entry2g["years"] and "2024" not in entry2g["years"] and "2023" in entry2g["years"])
 
 # [2h] No usable pairs at all -> None, never an empty-but-truthy dict.
-_periods_all_zero = [("TTM", 999.0), ("2025", 100.0), ("2024", 0.0)]
+_periods_all_zero = [("TTM", -5.0), ("2025", 0.0), ("2024", 0.0)]
 ws2h = _iv2bv_fixture("I", "Free Cash Flow", _periods_all_zero)
 cols2h = bcd._value_vs_book_growth_columns(ws2h, "Free Cash Flow", [])
 check("[2h] no usable pairs at all -> None",
@@ -187,11 +200,12 @@ _BVPS_PERIODS = [
 ws3 = _iv2bv_fixture("AE", "Book Value Per Share", _BVPS_PERIODS)
 cols3 = bcd._value_vs_book_growth_columns(ws3, "Book Value Per Share", [])
 entry3 = bcd._value_vs_book_yoy_growth(ws3, 4, cols3)
-check("[3a] Book Value Per Share: 10 FY columns found, starting right after "
-      "TTM's own column (AF)", len(cols3) == 10 and cols3[0][1] == "AF")
-check("[3b] 9 growth bars, correct % for the newest pair: (45-40)/40 = +12.5%",
-      entry3 is not None and len(entry3["years"]) == 9
-      and abs(entry3["values"][0] - (45.0 - 40.0) / 40.0) < 1e-9)
+check("[3a] Book Value Per Share: 11 columns found (TTM + 10 FY), starting "
+      "at TTM's own column (AE)", len(cols3) == 11 and cols3[0][1] == "AE")
+check("[3b] 10 growth bars (TTM first), correct % for the FY-over-FY pair "
+      "right after it: (45-40)/40 = +12.5%",
+      entry3 is not None and len(entry3["years"]) == 10 and entry3["years"][0] == "TTM"
+      and abs(entry3["values"][1] - (45.0 - 40.0) / 40.0) < 1e-9)
 
 
 # ======================================================================

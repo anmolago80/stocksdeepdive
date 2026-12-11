@@ -872,10 +872,16 @@ def _cp_fcf_growth_chart(ticker, fcf_growth):
 def _cp_book_value_growth_chart(ticker, book_value_growth):
     """Book Value Growth by year, Value vs Book tab - same diverging
     red/green bar convention as the FCF Growth chart right above it on
-    this tab, just for (per-share) Book Value instead of FCF. No TTM bar
-    here (unlike FCF/EPS Growth) - see _book_value_growth_entry's own
-    docstring for why there isn't a distinct TTM point to add for balance
-    sheet data."""
+    this tab, just for (per-share) Book Value instead of FCF. Purely a
+    renderer - it plots whatever years/values `book_value_growth` gives
+    it, with no TTM-specific logic of its own. On a LIVE page, that's
+    never a TTM bar (auto_compounder_engine._book_value_growth_entry()'s
+    own docstring explains why there isn't a distinct TTM point to add
+    for balance sheet data there); on an UPLOADED page, TASK 101b (11
+    Dec 2026) means it CAN be - build_compounder_data._value_vs_book_
+    yoy_growth() builds one (TTM vs the latest FY) whenever the owner's
+    own workbook carries both values, landing as this chart's own final
+    bar after the list-reversal below."""
     entry = book_value_growth.get(ticker)
     if not entry or not entry.get("years"):
         return None

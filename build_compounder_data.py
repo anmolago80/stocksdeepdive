@@ -910,11 +910,15 @@ def _value_vs_book_growth_columns(ws_v, header_text, warnings):
 
     Returns [(period_label, column_letter), ...] in sheet order (left
     to right - TTM first, then descending years, matching how Andrew
-    lays the block out), with the "TTM" period dropped (TASK 101's own
-    "TTM not plotted" rule - a growth bar needs a PRIOR point to diff
-    against, which TTM has none of here). Logs a warning (and returns
-    []) if the header text isn't found on the sheet at all, rather than
-    silently building growth data from the wrong columns."""
+    lays the block out). TASK 101b (11 Dec 2026, FIX): TTM is no
+    longer dropped here - _value_vs_book_yoy_growth()'s own
+    consecutive-pair loop already diffs each column against the NEXT
+    one in this list, so leaving TTM in as the first entry makes that
+    loop build a "TTM" bar (TTM vs the latest FY) for free, under the
+    exact same skip rule as every other pair, with zero change to
+    that function itself. Logs a warning (and returns []) if the
+    header text isn't found on the sheet at all, rather than silently
+    building growth data from the wrong columns."""
     target = _cp_normalize_header(header_text)
     out = []
     for c in range(1, ws_v.max_column + 1):
@@ -926,7 +930,7 @@ def _value_vs_book_growth_columns(ws_v, header_text, warnings):
         if header is None or _cp_normalize_header(header) != target:
             continue
         period = ws_v.cell(row=2, column=c).value
-        if period in (None, "") or str(period).strip() == "TTM":
+        if period in (None, ""):
             continue
         out.append((str(period).strip(), get_column_letter(c)))
     if not out:
@@ -939,19 +943,31 @@ def _value_vs_book_growth_columns(ws_v, header_text, warnings):
 
 def _value_vs_book_yoy_growth(ws_v, r, period_cols):
     """Builds year-over-year growth bars from `period_cols` ([(period_
-    label, column_letter), ...], newest-first, TTM already excluded by
-    the caller) - (v - v0) / abs(v0) for each consecutive pair, labeled
-    by the NEWER year of the pair, same convention and {"years",
-    "values"} newest-first output SHAPE as auto_compounder_engine.
-    _fcf_growth_entry()/_book_value_growth_entry() (the live-bundle
-    version of this same chart), so compounder_ui._cp_fcf_growth_
-    chart()/_cp_book_value_growth_chart() render either source
-    unchanged, with no code change of their own.
+    label, column_letter), ...], newest-first) - (v - v0) / abs(v0)
+    for each consecutive pair, labeled by the NEWER item of the pair,
+    same convention and {"years", "values"} newest-first output SHAPE
+    as auto_compounder_engine._fcf_growth_entry()/_book_value_growth_
+    entry() (the live-bundle version of this same chart), so
+    compounder_ui._cp_fcf_growth_chart()/_cp_book_value_growth_chart()
+    render either source unchanged, with no code change of their own.
+
+    TASK 101b (11 Dec 2026, FIX): `period_cols` now carries TTM as its
+    own first entry (_value_vs_book_growth_columns() no longer drops
+    it) - this loop's own pair (TTM, latest FY) therefore builds a
+    "TTM" bar (growth from the latest FY to the TTM column) under the
+    exact same rule as every other pair below, with no special-casing
+    needed here at all. A TTM period present in `period_cols` but with
+    no actual value on this ticker's own row (the owner's workbook
+    carries the column but left this cell blank) naturally produces no
+    TTM bar either - v is None for that pair, same as any other missing
+    value.
 
     TASK 101's own explicit rule (stricter than the live version's bare
     "if v0:" zero-only guard): skips a pair outright when either value
     is missing OR the EARLIER one is <= 0 - never guesses a growth
-    direction off a missing/non-positive base year."""
+    direction off a missing/non-positive base year. Reused unchanged
+    here for the TTM pair too: no TTM bar if the TTM value itself is
+    missing, or if the latest FY's own value is missing or <= 0."""
     values = [_clean_num(ws_v.cell(row=r, column=column_index_from_string(c)).value)
               for _, c in period_cols]
     labels = [p for p, _ in period_cols]
