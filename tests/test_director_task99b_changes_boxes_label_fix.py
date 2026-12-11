@@ -162,6 +162,22 @@ check("[2h] neither tab shown -> no label at all, no box key at all in "
       "the generated script",
       "var KEYS=[];" in script_neither and "var LABELS={};" in script_neither)
 
+# [2i]-[2k] - Director review fix (11 Dec 2026): this component renders
+# ABOVE st.tabs(), so div[role="tablist"] may not exist in the DOM yet
+# on first paint - the script must retry rather than give up after one
+# look, and the MutationObserver must be rooted at <body> (never
+# replaced by a rerun) rather than the tablist element itself (which
+# CAN be replaced), so it keeps working across reruns.
+check("[2i] retries finding the tablist (not a one-shot lookup) - a "
+      "250ms interval, scheduled via setTimeout, is present",
+      "RETRY_INTERVAL_MS=250" in script_both and "h.setTimeout(attach,RETRY_INTERVAL_MS)" in script_both)
+check("[2j] the retry loop gives up after 20 seconds, not forever (a "
+      "bounded retry, never an infinite background timer)",
+      "RETRY_TIMEOUT_MS=20000" in script_both and "_elapsedMs<RETRY_TIMEOUT_MS" in script_both)
+check("[2k] the MutationObserver is rooted at doc.body, NOT the tablist "
+      "element - survives a rerun that replaces the tablist wholesale",
+      "mo.observe(doc.body," in script_both and "mo.observe(tablist," not in script_both)
+
 
 # ======================================================================
 # PART 3 - _render_changes_boxes() default visibility

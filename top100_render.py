@@ -3524,17 +3524,36 @@ def _changes_box_script(plan):
     meaningless in JS).
 
     Runs once on load, then again on every click inside the tablist
-    AND on every aria-selected attribute change (MutationObserver) -
-    belt and suspenders, since Streamlit sometimes updates aria-
-    selected a tick after the click event itself fires. Reaches the
-    real page via window.parent (st.components.v1.html() renders into
-    its own sandboxed iframe - same try/except pattern as app.py's
-    own mobile-nav-fix/push-control scripts); if that throws (no
-    window.parent, or a cross-origin host), the function returns
-    immediately and the page keeps the CSS-only default _render_
-    changes_boxes() always injects first. st.tabs() itself is never
-    touched - this only ever reads attributes/text and toggles each
-    box's own inline display style."""
+    AND on every aria-selected attribute change anywhere under
+    <body> (MutationObserver) - belt and suspenders, since Streamlit
+    sometimes updates aria-selected a tick after the click event
+    itself fires. Reaches the real page via window.parent
+    (st.components.v1.html() renders into its own sandboxed iframe -
+    same try/except pattern as app.py's own mobile-nav-fix/push-
+    control scripts); if that throws (no window.parent, or a cross-
+    origin host), the function returns immediately and the page keeps
+    the CSS-only default _render_changes_boxes() always injects
+    first. st.tabs() itself is never touched - this only ever reads
+    attributes/text and toggles each box's own inline display style.
+
+    TASK 99b FIX (Director review, 11 Dec 2026 - the box STILL never
+    switched, even after the label-match fix above): this component
+    renders ABOVE st.tabs() in render_top100_page(), so on the page's
+    very first paint div[role="tablist"] may not exist in the DOM
+    yet - the old code's one-shot `querySelector` found nothing, so
+    NEITHER the click listener NOR the MutationObserver was ever
+    attached, and the box was stuck on its default forever (same
+    symptom as the original bug, different cause). Fixed two ways:
+    (1) if the tablist isn't found, retry every 250ms for up to 20s
+    (RETRY_INTERVAL_MS/RETRY_TIMEOUT_MS below) rather than giving up
+    after one look - st.tabs() is always rendered well inside that
+    window in practice. (2) once found, the MutationObserver is
+    rooted at doc.body (not the tablist element itself) - a rerun
+    that replaces the tablist with a brand new DOM node would leave
+    an observer attached to the OLD node watching nothing, whereas
+    <body> is never replaced, so observing aria-selected mutations
+    anywhere in its subtree keeps working across such reruns without
+    needing to re-find and re-attach to a new tablist reference."""
     labels_by_key = {p["key"]: p["labels"] for p in plan}
     keys = list(labels_by_key.keys())
     return (
@@ -3545,6 +3564,8 @@ def _changes_box_script(plan):
         "var doc=h.document;"
         f"var LABELS={json.dumps(labels_by_key)};"
         f"var KEYS={json.dumps(keys)};"
+        "var RETRY_INTERVAL_MS=250;"
+        "var RETRY_TIMEOUT_MS=20000;"
         "function norm(s){return (s||'').replace(/\\s+/g,' ').trim();}"
         "function selectedLabel(){"
         "var tabs=doc.querySelectorAll('div[role=\"tablist\"] button[role=\"tab\"]');"
@@ -3569,14 +3590,22 @@ def _changes_box_script(plan):
         "for(var j=0;j<KEYS.length;j++){setBox(KEYS[j],KEYS[j]===matched);}"
         "}"
         "update();"
+        "var _elapsedMs=0;"
+        "function attach(){"
         "var tablist=doc.querySelector('div[role=\"tablist\"]');"
-        "if(tablist){"
+        "if(!tablist){"
+        "_elapsedMs+=RETRY_INTERVAL_MS;"
+        "if(_elapsedMs<RETRY_TIMEOUT_MS){h.setTimeout(attach,RETRY_INTERVAL_MS);}"
+        "return;"
+        "}"
+        "update();"
         "tablist.addEventListener('click',function(){update();h.setTimeout(update,0);h.setTimeout(update,150);});"
         "try{"
         "var mo=new h.MutationObserver(update);"
-        "mo.observe(tablist,{attributes:true,attributeFilter:['aria-selected'],subtree:true});"
+        "mo.observe(doc.body,{attributes:true,attributeFilter:['aria-selected'],subtree:true});"
         "}catch(e){}"
         "}"
+        "attach();"
         "})();"
     )
 
