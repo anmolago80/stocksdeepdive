@@ -893,6 +893,80 @@ def _cp_resolve_column(header_map, fallback_letter, raw_header_text, field_label
     return fallback_letter
 
 
+# ---- Value vs Book follow-up (TASK 101, Director-directed, owner-
+# approved, 10 Dec 2026) - FCF Growth and Book Value Growth by year,
+# sourced from the owner's own IV2BV sheet instead of a fixed letter
+# range, same "no fixed letters" discipline as the Stock Analysis fix
+# this task's own spec references ("same approach as TASK 100"),
+# implemented independently here since this task's own review branch
+# doesn't carry TASK 100's not-yet-merged generalized helpers.
+def _value_vs_book_growth_columns(ws_v, header_text, warnings):
+    """Locates every IV2BV column whose row-3 header matches
+    `header_text` ("Free Cash Flow" or "Book Value Per Share" - both
+    repeat across all 11 of the sheet's TTM/2025..2016 columns, with
+    row 2 carrying the varying period label - a DIFFERENT shape than
+    Stock Analysis's own Share Price Growth block, where the row-2
+    label is constant and row-3 varies by year).
+
+    Returns [(period_label, column_letter), ...] in sheet order (left
+    to right - TTM first, then descending years, matching how Andrew
+    lays the block out), with the "TTM" period dropped (TASK 101's own
+    "TTM not plotted" rule - a growth bar needs a PRIOR point to diff
+    against, which TTM has none of here). Logs a warning (and returns
+    []) if the header text isn't found on the sheet at all, rather than
+    silently building growth data from the wrong columns."""
+    target = _cp_normalize_header(header_text)
+    out = []
+    for c in range(1, ws_v.max_column + 1):
+        header = None
+        for hr in HEADER_ROWS["IV2BV"]:
+            v = ws_v.cell(row=hr, column=c).value
+            if v not in (None, ""):
+                header = str(v).strip()
+        if header is None or _cp_normalize_header(header) != target:
+            continue
+        period = ws_v.cell(row=2, column=c).value
+        if period in (None, "") or str(period).strip() == "TTM":
+            continue
+        out.append((str(period).strip(), get_column_letter(c)))
+    if not out:
+        warnings.append(
+            f"IV2BV '{header_text}': couldn't find that header anywhere in the sheet - "
+            f"no FCF/Book Value Growth chart data was built for it this run."
+        )
+    return out
+
+
+def _value_vs_book_yoy_growth(ws_v, r, period_cols):
+    """Builds year-over-year growth bars from `period_cols` ([(period_
+    label, column_letter), ...], newest-first, TTM already excluded by
+    the caller) - (v - v0) / abs(v0) for each consecutive pair, labeled
+    by the NEWER year of the pair, same convention and {"years",
+    "values"} newest-first output SHAPE as auto_compounder_engine.
+    _fcf_growth_entry()/_book_value_growth_entry() (the live-bundle
+    version of this same chart), so compounder_ui._cp_fcf_growth_
+    chart()/_cp_book_value_growth_chart() render either source
+    unchanged, with no code change of their own.
+
+    TASK 101's own explicit rule (stricter than the live version's bare
+    "if v0:" zero-only guard): skips a pair outright when either value
+    is missing OR the EARLIER one is <= 0 - never guesses a growth
+    direction off a missing/non-positive base year."""
+    values = [_clean_num(ws_v.cell(row=r, column=column_index_from_string(c)).value)
+              for _, c in period_cols]
+    labels = [p for p, _ in period_cols]
+    out_years, out_values = [], []
+    for i in range(len(values) - 1):
+        v, v0 = values[i], values[i + 1]
+        if v is None or v0 is None or v0 <= 0:
+            continue
+        out_years.append(labels[i])
+        out_values.append((v - v0) / abs(v0))
+    if not out_years:
+        return None
+    return {"years": out_years, "values": out_values}
+
+
 def _clean_num(v):
     if isinstance(v, (int, float)):
         return float(v)
@@ -1068,9 +1142,11 @@ def build(path, anthropic_api_key=None):
     wb_v = openpyxl.load_workbook(path, data_only=True)   # cached values
 
     out = {"generated_at": datetime.now(timezone.utc).isoformat(), "tickers": {}, "sections": {}}
-    # TASK 100 (10 Dec 2026): moved up from just before Company Potential's
-    # own header resolution so Stock Analysis's header-driven lookups
-    # (avg_10y, Share Price Growth) can log into the SAME list.
+    # TASK 100/101 (10 Dec 2026): moved up from just before Company
+    # Potential's own header resolution so Stock Analysis's header-driven
+    # lookups (avg_10y, Share Price Growth - TASK 100) and the Value vs
+    # Book growth charts' own header-driven lookup (below - TASK 101) can
+    # both log into the SAME list.
     build_warnings = out.setdefault("build_warnings", [])
 
     # Ticker universe + basic identity, from Stock Analysis (widest sheet).
@@ -1267,6 +1343,27 @@ def build(path, anthropic_api_key=None):
     out["sections"]["Value vs Book"]["iv_bv_series"] = iv_bv_series
     out["sections"]["Value vs Book"]["iv_bv_vs_price"] = iv_bv_vs_price
 
+    # ---- Value vs Book follow-up (TASK 101, 10 Dec 2026): FCF Growth and
+    # Book Value Growth by year - the SAME charts/colours/captions the
+    # live (auto) pages already show for these two (compounder_ui.
+    # _cp_fcf_growth_chart()/_cp_book_value_growth_chart(), fed by auto_
+    # compounder_engine._fcf_growth_entry()/_book_value_growth_entry()
+    # there), now also built for uploaded Research tickers from the
+    # owner's own workbook instead of a live Yahoo bundle. ----
+    fcf_period_cols = _value_vs_book_growth_columns(ws_iv2bv, "Free Cash Flow", build_warnings)
+    bvps_period_cols = _value_vs_book_growth_columns(ws_iv2bv, "Book Value Per Share", build_warnings)
+    fcf_growth = {}
+    book_value_growth = {}
+    for tkr, r in iv2bv_rows.items():
+        entry = _value_vs_book_yoy_growth(ws_iv2bv, r, fcf_period_cols)
+        if entry:
+            fcf_growth[tkr] = entry
+        entry = _value_vs_book_yoy_growth(ws_iv2bv, r, bvps_period_cols)
+        if entry:
+            book_value_growth[tkr] = entry
+    out["sections"]["Value vs Book"]["fcf_growth"] = fcf_growth
+    out["sections"]["Value vs Book"]["book_value_growth"] = book_value_growth
+
     # ---- Earnings Trends follow-up: EPS, EPS Growth, and PE Ratio across
     # every modelled year ----
     ea_rows = row_for_ticker_by_sheet.get("Earnings Analysis", {})
@@ -1414,7 +1511,7 @@ def build(path, anthropic_api_key=None):
     # inserting/reordering columns in Company Potential: as long as a
     # field's header text is still somewhere in the sheet, its answers keep
     # showing up under the right label even if it moved. (build_warnings
-    # itself is set up near the top of build() now - TASK 100.)
+    # itself is set up near the top of build() now - TASK 100/101.)
     header_map = _cp_header_letter_map(ws_cp_c)
 
     # Shared across all three tables (in declaration order) so that if the
