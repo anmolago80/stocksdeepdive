@@ -42,6 +42,7 @@ import json
 import os
 import tempfile
 
+import fcf_valuation_engine
 import fundamentals_data
 import scan_store
 import financials_classifier
@@ -299,10 +300,32 @@ def _save_direct_fetch(ticker, income_df, bundle, source):
     site). currency_converted is now only ever recorded True when the
     conversion actually succeeded, same honesty fix applied there -
     a store entry this function itself marked "converted" must never
-    disagree with what its own income table actually holds."""
+    disagree with what its own income table actually holds.
+
+    TASK 97b (Director-directed, owner-approved, 10 Dec 2026): this is
+    the 5th site that used to gate a statement conversion on bare
+    fin_ccy != listing_ccy alone - the exact VALE-shaped bug TASK 97
+    fixed at the other four (fundamentals_data.get_bundle(), auto_
+    compounder_engine._run_dcf()/_run_canonical_dcf()'s manual_fcf
+    blocks, fcf_valuation_engine.dcf_intrinsic_value()). Now calls
+    fcf_valuation_engine.verify_statement_currency() first, on the RAW
+    `income_df` (before any conversion ever touches it, same rule every
+    other site follows) - a "skip" decision (statements already in
+    listing currency despite a misleading financialCurrency) stores
+    `income_df` completely unconverted, currency_converted=True (it's
+    already correct, not merely "not converted"); every other decision
+    converts exactly as before."""
     info = (bundle or {}).get("info") or {}
     fin_ccy = (info.get("financialCurrency") or info.get("currency") or "").upper()
     listing_ccy = (info.get("currency") or "").upper()
+    fx_check_result = None
+    if fin_ccy and listing_ccy and fin_ccy != listing_ccy:
+        fx_check_result = fcf_valuation_engine.verify_statement_currency(
+            ticker, info, income_df, fin_ccy, listing_ccy
+        )
+    if fx_check_result is not None and fx_check_result["decision"] == "skip":
+        save(ticker, income_df, currency=listing_ccy, source=source, currency_converted=True)
+        return income_df
     if fin_ccy and listing_ccy:
         if fin_ccy != listing_ccy:
             converted, converted_ok = fundamentals_data._convert_statement_currency(
