@@ -51,6 +51,7 @@ Callers never touch SQL directly.
 import json
 import os
 import sqlite3
+from datetime import datetime, timezone
 
 
 def _data_dir():
@@ -146,6 +147,25 @@ def _conn():
         conn.execute("ALTER TABLE rising_stars_income_cache ADD COLUMN income_fiscal_years_json TEXT")
     except sqlite3.OperationalError:
         pass
+    # TASK 98 (Director-directed, 10 Dec 2026) - the nightly AI research-
+    # scoring queue for the Rising Stars top 20 (see nightly_scan.run_
+    # rising_stars_job()'s own item-1 block and top100_engine.submit_
+    # nightly_batch()'s own injection of this queue). Same "claim before
+    # acting" shape as top100_store's own top100_oneoff_queue - a ticker
+    # queued here is picked up and cleared by the very next submit_
+    # nightly_batch() call. Separate table (not a reuse of top100_
+    # oneoff_queue) because a Rising Stars entrant is typically OUTSIDE
+    # tonight's Top 200 pool, so it needs its own company_name carried
+    # alongside the ticker - top100_oneoff_queue's own injection block
+    # looks the ticker up in `pool` and has no row data of its own at
+    # all, which would silently drop every Rising Stars entrant.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS rising_stars_rescore_queue (
+            ticker TEXT PRIMARY KEY,
+            company_name TEXT,
+            queued_at TEXT NOT NULL
+        )"""
+    )
     return conn
 
 
@@ -286,3 +306,39 @@ def had_info_failure_night(run_night):
             "SELECT 1 FROM rising_stars_info_failure_nights WHERE run_night = ?", (run_night,)
         ).fetchone()
     return row is not None
+
+
+# -----------------------------------------------------------------
+# TASK 98 (Director-directed, 10 Dec 2026) - the Rising Stars top-20
+# AI research-scoring queue (see rising_stars_rescore_queue's own
+# CREATE TABLE comment above).
+# -----------------------------------------------------------------
+
+def queue_research_rescore(ticker, company_name):
+    """Queues `ticker` to be research-scored in the next nightly AI
+    batch. Idempotent - queuing an already-queued ticker again just
+    refreshes its queued_at timestamp and company_name, never creates
+    a second row (same convention as top100_store.queue_oneoff_
+    rescore())."""
+    with _conn() as conn:
+        conn.execute(
+            """INSERT INTO rising_stars_rescore_queue (ticker, company_name, queued_at)
+                 VALUES (?, ?, ?)
+               ON CONFLICT(ticker) DO UPDATE SET
+                 company_name = excluded.company_name,
+                 queued_at = excluded.queued_at""",
+            (ticker.upper(), company_name, datetime.now(timezone.utc).isoformat()),
+        )
+
+
+def pop_research_rescore_queue():
+    """Atomically reads and clears the WHOLE queue - returns [{"ticker",
+    "company_name"}, ...] (oldest-queued first, possibly empty) and
+    leaves the table empty, so each entrant is claimed by exactly the
+    one submit_nightly_batch() call that acts on it."""
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT ticker, company_name FROM rising_stars_rescore_queue ORDER BY queued_at"
+        ).fetchall()
+        conn.execute("DELETE FROM rising_stars_rescore_queue")
+    return [{"ticker": r[0], "company_name": r[1]} for r in rows]
