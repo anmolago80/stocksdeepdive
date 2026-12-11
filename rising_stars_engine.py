@@ -478,6 +478,34 @@ def build_ranked_rows(ranked, all_data):
     return rows
 
 
+def rising_stars_changes(current=None, previous=None):
+    """TASK 99 (Director-directed, owner-approved, 10 Dec 2026) - the
+    Rising Stars tab's own "what changed" box. {"new": [{"ticker"},
+    ...], "dropped": [{"ticker"}, ...]} - diffs the CURRENT saved
+    Rising Stars run's own top-N tickers against the PREVIOUS one
+    (rising_stars_store.get_saved_run()/get_previous_saved_run(),
+    extended by this same task to keep 2 runs instead of 1 - see that
+    module's own docstring).
+
+    `current`/`previous` default to those two store reads when
+    omitted (tests pass their own fixtures instead). {"new": [],
+    "dropped": []} whenever either run is missing (fewer than two
+    nights' worth of saved runs yet) - never a guessed diff against a
+    run that doesn't exist."""
+    import rising_stars_store
+
+    current = rising_stars_store.get_saved_run() if current is None else current
+    previous = rising_stars_store.get_previous_saved_run() if previous is None else previous
+    if not current or not previous:
+        return {"new": [], "dropped": []}
+
+    current_tickers = {r["ticker"] for r in (current.get("rows") or [])}
+    previous_tickers = {r["ticker"] for r in (previous.get("rows") or [])}
+    new = [{"ticker": t} for t in sorted(current_tickers - previous_tickers)]
+    dropped = [{"ticker": t} for t in sorted(previous_tickers - current_tickers)]
+    return {"new": new, "dropped": dropped}
+
+
 # -----------------------------------------------------------------
 # PART 3 - the 6 gates. Each takes one merged `data` dict (a
 # snapshot dict, optionally updated with an income_cache dict's own

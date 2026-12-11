@@ -3325,6 +3325,197 @@ def _changes_strip(enriched, lang):
     )
 
 
+def _changes_box_tab_positions(show_qos, show_foreign, market_tab_count,
+                                show_near_cutoff, show_risk_reward, show_rising_stars):
+    """TASK 99 (Director-directed, owner-approved, 10 Dec 2026): the
+    1-based position (among the tabs st.tabs() will actually render)
+    of the "Quality on sale" and "Rising Stars" tab buttons - computed
+    from the SAME gate flags/market-tab-count render_top100_page()'s
+    own _tab_specs list uses to decide which tabs exist, walked in the
+    exact SAME append order (TASK 49's own documented order: Mixed |
+    Quality on sale | Australia | USA | Foreign US-listed | one tab
+    per other market | Full 200 | Near the cut-off | Risk vs reward |
+    Rising Stars) - never a hard-coded position, so a tab gated off
+    (or a future reorder of _tab_specs itself, kept in sync by hand)
+    is reflected here automatically.
+
+    Returns (qos_pos, rs_pos) - either is None when that tab isn't
+    shown at all this render, in which case no CSS rule should ever be
+    emitted for it (see _changes_box_css())."""
+    pos = 1  # Mixed - always first, unconditionally.
+    qos_pos = None
+    if show_qos:
+        pos += 1
+        qos_pos = pos
+    pos += 1  # Australia - always.
+    pos += 1  # USA - always.
+    if show_foreign:
+        pos += 1
+    pos += market_tab_count
+    pos += 1  # Full 200 - always.
+    if show_near_cutoff:
+        pos += 1
+    if show_risk_reward:
+        pos += 1
+    rs_pos = None
+    if show_rising_stars:
+        pos += 1
+        rs_pos = pos
+    return qos_pos, rs_pos
+
+
+def _changes_box_css(qos_tab_pos, rs_tab_pos):
+    """TASK 99: CSS-only "what changed" box switching - no JS, no
+    change to st.tabs() itself. The three boxes below each render
+    inside their own st.container(key=...) (Streamlit's own stable
+    per-container CSS class, "st-key-<key>" - e.g. "st-key-sdd_chg_
+    top200" for the box the task calls "sdd-chg-top200"; same site-
+    wide convention app.py's own CSS already scopes by, e.g.
+    "div.st-key-{key}"), all three always present in the DOM - this
+    <style> block alone decides which one is visible, based on which
+    tab button currently carries aria-selected="true".
+
+    Targets Streamlit's own tab DOM (button[role="tab"] inside
+    div[role="tablist"]) BY POSITION (:nth-of-type(N)), via a :has()
+    selector rooted at <body> (the one ancestor that's guaranteed to
+    contain both the boxes above the tabs and the tablist itself).
+    :has() isn't supported on every browser; there, the WHOLE selector
+    for a rule that uses it is invalid, so that rule simply never
+    matches - sdd-chg-top200 (shown by the one default rule that needs
+    no :has() at all) stays visible and the other two stay hidden,
+    i.e. today's behaviour, exactly the fallback the task asks for.
+
+    `qos_tab_pos`/`rs_tab_pos`: 1-based tab position (from _changes_
+    box_tab_positions()), or None when that tab isn't shown at all
+    this render - no rule is emitted for a position that doesn't
+    exist, so an absent tab can never accidentally match another
+    tab's own position."""
+    rules = [
+        ".st-key-sdd_chg_top200 { display: block; }",
+        ".st-key-sdd_chg_qos { display: none; }",
+        ".st-key-sdd_chg_rs { display: none; }",
+    ]
+    if qos_tab_pos is not None:
+        _sel = (
+            f'body:has(div[role="tablist"] button[role="tab"]:nth-of-type({qos_tab_pos})'
+            f'[aria-selected="true"])'
+        )
+        rules.append(f"{_sel} .st-key-sdd_chg_top200 {{ display: none; }}")
+        rules.append(f"{_sel} .st-key-sdd_chg_qos {{ display: block; }}")
+    if rs_tab_pos is not None:
+        _sel = (
+            f'body:has(div[role="tablist"] button[role="tab"]:nth-of-type({rs_tab_pos})'
+            f'[aria-selected="true"])'
+        )
+        rules.append(f"{_sel} .st-key-sdd_chg_top200 {{ display: none; }}")
+        rules.append(f"{_sel} .st-key-sdd_chg_rs {{ display: block; }}")
+    return "<style>" + "".join(rules) + "</style>"
+
+
+def _render_qos_changes_box(lang):
+    """TASK 99: the Quality on sale tab's own "what changed" box - same
+    visual style as _changes_strip() above (reuses its exact row/chip
+    HTML helpers), diffing top100_store's OWN stored top100_qos_pool
+    snapshots (top100_engine.qos_changes()) rather than recomputing
+    quality_on_sale_candidates() live - cheap, and independent of
+    whether the Quality on sale TAB itself is rendered this page view.
+    No per-ticker drop reason exists for Quality on sale (unlike the
+    Top 200 box) - see qos_changes()'s own docstring."""
+    changes = top100_engine.qos_changes()
+    new, dropped = changes["new"], changes["dropped"]
+    if not new and not dropped:
+        st.caption(_t("changes_none", lang))
+        return
+    st.markdown(f"**{_t('changes_heading', lang)}**")
+    rows = []
+    if new:
+        chips = "".join(
+            _changes_chip_html(d["ticker"], "new",
+                                tooltip=_t("recent_added_chip", lang, date=d["date_joined"]))
+            for d in new
+        )
+        rows.append((_t("changes_strip_new_label", lang, n=len(new)), "new", chips))
+    if dropped:
+        chips = "".join(_changes_chip_html(d["ticker"], "drop") for d in dropped)
+        rows.append((_t("changes_strip_dropped_label", lang, n=len(dropped)), "drop", chips))
+    rows_html = "".join(
+        _changes_row_html(label, variant, chips, is_last=(i == len(rows) - 1))
+        for i, (label, variant, chips) in enumerate(rows)
+    )
+    st.markdown(
+        "<div style='background:#0e1930;border:1px solid #1f3352;border-radius:12px;"
+        "padding:16px 20px;margin-bottom:8px;'>" + rows_html + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _render_rising_stars_changes_box(lang):
+    """TASK 99: the Rising Stars tab's own "what changed" box - same
+    visual style as _changes_strip()/_render_qos_changes_box() above,
+    diffing rising_stars_store's own saved runs (rising_stars_engine.
+    rising_stars_changes() - TASK 90f's get_saved_run()/get_previous_
+    saved_run(), never recomputing ranked_rising_stars() live). No
+    saved-run history yet (fewer than 2 nights) shows the box's own
+    "no changes" caption rather than nothing at all."""
+    changes = rising_stars_engine.rising_stars_changes()
+    new, dropped = changes["new"], changes["dropped"]
+    if not new and not dropped:
+        st.caption(_t("changes_none", lang))
+        return
+    st.markdown(f"**{_t('changes_heading', lang)}**")
+    rows = []
+    if new:
+        chips = "".join(_changes_chip_html(d["ticker"], "new") for d in new)
+        rows.append((_t("changes_strip_new_label", lang, n=len(new)), "new", chips))
+    if dropped:
+        chips = "".join(_changes_chip_html(d["ticker"], "drop") for d in dropped)
+        rows.append((_t("changes_strip_dropped_label", lang, n=len(dropped)), "drop", chips))
+    rows_html = "".join(
+        _changes_row_html(label, variant, chips, is_last=(i == len(rows) - 1))
+        for i, (label, variant, chips) in enumerate(rows)
+    )
+    st.markdown(
+        "<div style='background:#0e1930;border:1px solid #1f3352;border-radius:12px;"
+        "padding:16px 20px;margin-bottom:8px;'>" + rows_html + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _render_changes_boxes(enriched, lang, show_qos, show_rising_stars, qos_tab_pos, rs_tab_pos):
+    """TASK 99: renders all three "what changed" boxes - sdd-chg-
+    top200 (the pre-existing _changes_strip(), unchanged), sdd-chg-qos
+    (only when the Quality on sale tab itself is shown this render),
+    sdd-chg-rs (only when the Rising Stars tab itself is shown) - each
+    in its own st.container(key=...) so the injected CSS can show
+    exactly one at a time based on which tab is selected. The CSS
+    itself is injected ONCE, after all three containers, computed from
+    `qos_tab_pos`/`rs_tab_pos` (_changes_box_tab_positions()'s own
+    return, already None for a box that isn't rendered here at all)."""
+    with st.container(key="sdd_chg_top200"):
+        _changes_strip(enriched, lang)
+    if show_qos:
+        with st.container(key="sdd_chg_qos"):
+            # TASK 99 safety addition (same shape as _render_rising_
+            # stars_tab()'s own wrapper below): this box's own data
+            # read is new, unlike _changes_strip() above - a failure
+            # here must never take down the WHOLE page (it isn't
+            # inside any tab's own try/except, since it renders before
+            # st.tabs() is even built).
+            try:
+                _render_qos_changes_box(lang)
+            except Exception as e:
+                print(f"[quality_on_sale] changes box render failed (non-fatal): {e}")
+                st.caption(_t("changes_none", lang))
+    if show_rising_stars:
+        with st.container(key="sdd_chg_rs"):
+            try:
+                _render_rising_stars_changes_box(lang)
+            except Exception as e:
+                print(f"[rising_stars] changes box render failed (non-fatal): {e}")
+                st.caption(_t("changes_none", lang))
+    st.markdown(_changes_box_css(qos_tab_pos, rs_tab_pos), unsafe_allow_html=True)
+
+
 _RISING_STARS_GATE_LABEL_KEYS = {
     "revenue_growth": "rising_stars_gate_revenue_growth",
     "gross_margin": "rising_stars_gate_gross_margin",
@@ -4236,11 +4427,6 @@ def render_top100_page(lang="en"):
     usd_count = sum(1 for r in enriched if r["currency"] == "USD")
     st.caption(_t("currency_banner", lang, count=usd_count, total=len(pool)))
 
-    _changes_strip(enriched, lang)
-
-    sort_mode = _render_sort_bar(lang)
-    filters = _render_filter_bar(lang, enriched)
-
     # Director's TASK 7, final version (14 Oct 2026): one tab per OTHER
     # market actually present in the pool - _new_market_tab_plan() is
     # the one place that decides which markets get a tab and in what
@@ -4264,6 +4450,35 @@ def render_top100_page(lang="en"):
     _show_foreign_tab = _foreign_tab_live or _is_owner_for_refresh()
     _foreign_tickers = set(_foreign_home_country) if _show_foreign_tab else None
 
+    # TASK 99 (Director-directed, owner-approved, 10 Dec 2026): the
+    # remaining tab-visibility gates, hoisted up from where they used
+    # to be computed (further below, right before each gate's own
+    # EXPENSIVE result lookup, which stays exactly where it was) so
+    # the three "what changed" boxes - rendered here, in the box's own
+    # ORIGINAL position, directly above the sort/filter bar - can
+    # compute each tab's own position before _tab_specs itself is
+    # built. Every one of these is a cheap, side-effect-free env-var/
+    # owner-check read, safe to call this much earlier with no change
+    # in behaviour; each one's own later re-assignment (further below)
+    # is removed, not duplicated.
+    _show_quality_on_sale_tab = _quality_on_sale_live() or _is_owner_for_refresh()
+    _show_near_cutoff_tab = top100_engine.top200_sticky_buffer_live() or _is_owner_for_refresh()
+    _show_risk_reward_tab = top100_engine.top200_risk_reward_live() or _is_owner_for_refresh()
+    _show_rising_stars_tab = rising_stars_engine.top200_rising_stars_live() or _is_owner_for_refresh()
+    _qos_tab_pos, _rs_tab_pos = _changes_box_tab_positions(
+        show_qos=_show_quality_on_sale_tab, show_foreign=_show_foreign_tab,
+        market_tab_count=len(market_plan), show_near_cutoff=_show_near_cutoff_tab,
+        show_risk_reward=_show_risk_reward_tab, show_rising_stars=_show_rising_stars_tab,
+    )
+    _render_changes_boxes(
+        enriched, lang, show_qos=_show_quality_on_sale_tab,
+        show_rising_stars=_show_rising_stars_tab,
+        qos_tab_pos=_qos_tab_pos, rs_tab_pos=_rs_tab_pos,
+    )
+
+    sort_mode = _render_sort_bar(lang)
+    filters = _render_filter_bar(lang, enriched)
+
     # TASK 30 (Director-directed, 4 Nov 2026, Part A): "Recently added"
     # badges, computed ONCE over the FULL universe (global pool + ASX
     # extension - every ticker that can render as a card on ANY tab,
@@ -4282,7 +4497,9 @@ def render_top100_page(lang="en"):
     # sale" tab: same TOP200_QUALITY_ON_SALE_LIVE/owner-override gate
     # shape as _show_foreign_tab above. A gated-off viewer gets the
     # exact same tab_labels list (and tab count) as before this task.
-    _show_quality_on_sale_tab = _quality_on_sale_live() or _is_owner_for_refresh()
+    # (_show_quality_on_sale_tab itself is now computed earlier - TASK
+    # 99 - so the "what changed" boxes above can use it too; only its
+    # own expensive result lookup stays here.)
 
     # TASK 44 item 10 (Director-directed, 11 Nov 2026) - cross-list
     # chips: computed ONCE here, under the SAME gate as the tab itself
@@ -4317,11 +4534,10 @@ def render_top100_page(lang="en"):
     # TASK 48 part B (Director-directed, 12 Nov 2026) - "Near the cut-
     # off" tab: same TOP200_STICKY_BUFFER_LIVE/owner-override gate
     # shape as _show_quality_on_sale_tab above (one shared switch for
-    # the whole of TASK 48, per the Director's own framing). Computed
-    # ONCE here, under its own gate, and reuses `_qos_rank_map` above
-    # for its own "Also on Quality on sale" cross-list chip - never a
-    # second rank map of its own.
-    _show_near_cutoff_tab = top100_engine.top200_sticky_buffer_live() or _is_owner_for_refresh()
+    # the whole of TASK 48, per the Director's own framing). Reuses
+    # `_qos_rank_map` above for its own "Also on Quality on sale"
+    # cross-list chip - never a second rank map of its own.
+    # (_show_near_cutoff_tab itself is now computed earlier - TASK 99.)
     _ncu_result = None
     if _show_near_cutoff_tab:
         try:
@@ -4336,13 +4552,13 @@ def render_top100_page(lang="en"):
     # logged-out visitor sees it only once the owner turns TOP200_
     # RISK_REWARD_LIVE on; until then it's owner-only via _is_owner_
     # for_refresh(), the same fail-closed check every other owner-only
-    # control on this page already uses.
-    _show_risk_reward_tab = top100_engine.top200_risk_reward_live() or _is_owner_for_refresh()
+    # control on this page already uses. (_show_risk_reward_tab itself
+    # is now computed earlier - TASK 99.)
 
     # TASK 90 (Director-directed, owner-approved 3 Dec 2026) - "Top 20
     # Rising Stars" tab: same TOP200_*_LIVE/owner-override gate shape
-    # as _show_risk_reward_tab just above.
-    _show_rising_stars_tab = rising_stars_engine.top200_rising_stars_live() or _is_owner_for_refresh()
+    # as _show_risk_reward_tab just above. (_show_rising_stars_tab
+    # itself is now computed earlier - TASK 99.)
 
     # TASK 50 (Director-directed, 12 Nov 2026) - owner-only Top 200
     # Excel export: the per-render context every tab's export button
