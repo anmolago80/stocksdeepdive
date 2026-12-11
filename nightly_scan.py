@@ -2604,6 +2604,14 @@ def run_rising_stars_job(log=print, run_night=None, now=None):
     function assumes it's already being called at the right time and
     enforces only its OWN hard stop, nothing about when it started.
 
+    TASK 90f (10 Dec 2026): also fetches each candidate's balance
+    sheet (same capped loop, non-fatal on failure) for gate_dilution()'s
+    own dilution-shares input, and saves this run's full computed
+    result (rows/funnel/no_data_by_gate/near_misses) to rising_stars_
+    store.save_ranked_run() - the Rising Stars tab renders THAT,
+    never recomputing live. See extract_balance_sheet_shares_annual()/
+    build_ranked_rows() in rising_stars_engine.py for why.
+
     `run_night`/`now`: test seams - default to today's real UTC date/
     the real current UTC time."""
     run_night = run_night or datetime.now(timezone.utc).date().isoformat()
@@ -2661,6 +2669,30 @@ def run_rising_stars_job(log=print, run_night=None, now=None):
                 _skip("fetch_failed")
             break
         fields = rising_stars_engine.extract_income_annual_fields(income_df)
+        # TASK 90f (10 Dec 2026): a second, best-effort fetch of the
+        # SAME ticker's balance sheet, for its "Ordinary Shares
+        # Number" annual series - the gate_dilution() input Yahoo
+        # stopped sending via income_stmt (see extract_balance_sheet_
+        # shares_annual()'s own docstring). Stored under the income
+        # cache's existing "diluted_average_shares_annual" column,
+        # ONLY when income_stmt itself didn't already carry one (it
+        # never does in practice, but never overwrite a real value
+        # with a less direct one if that ever changes). Deliberately
+        # NON-FATAL and never counted against the fetch cap/stop-on-
+        # failure rule above - that rule exists for income_stmt, the
+        # one statement every dilution-gate candidate NEEDS; a
+        # missing/failed balance sheet for one ticker tonight simply
+        # leaves gate_dilution() falling back to _diluted_shares_
+        # fallback_annual() for that ticker only, same as before this
+        # task, never a reason to stop fetching for everyone else.
+        if not fields.get("diluted_average_shares_annual"):
+            try:
+                balance_df = yf.Ticker(ticker).balance_sheet
+                fields["diluted_average_shares_annual"] = \
+                    rising_stars_engine.extract_balance_sheet_shares_annual(balance_df)
+            except Exception as e:
+                log(f"[rising_stars] {ticker}: balance sheet fetch failed (non-fatal): "
+                    f"{type(e).__name__}: {e}")
         rising_stars_store.save_income_cache(
             ticker, fields, fetched_at=datetime.now(timezone.utc).isoformat(),
             most_recent_quarter=current_mrq)
@@ -2682,6 +2714,23 @@ def run_rising_stars_job(log=print, run_night=None, now=None):
         all_data[ticker] = merged
     result = rising_stars_engine.ranked_rising_stars(all_data, log=log)
     queue_rising_stars_research_scoring(result["ranked"][:20], all_data, log=log)
+
+    # TASK 90f (10 Dec 2026): persist THIS run's own already-computed
+    # result - rows, funnel, no_data_by_gate, near_misses - so the
+    # Rising Stars tab can render it as-is (top100_render._render_
+    # rising_stars_tab_inner()) instead of ever recomputing ranked_
+    # rising_stars()/evaluate_gates() live at page-render time. That
+    # live recompute is what hit gate_dilution()'s now-removed disk-
+    # cache dependency in the first place - see extract_balance_sheet_
+    # shares_annual()'s own docstring for the full root cause.
+    rising_stars_store.save_ranked_run(run_night, {
+        "rows": rising_stars_engine.build_ranked_rows(result["ranked"], all_data),
+        "funnel": result["funnel"],
+        "no_data_by_gate": result["no_data_by_gate"],
+        "near_misses": result["near_misses"],
+        "passed_all_count": result["passed_all_count"],
+        "errors": result["errors"],
+    })
 
     skipped_total = sum(skipped_reasons.values())
     skip_detail = ", ".join(f"{v} {k}" for k, v in sorted(skipped_reasons.items())) or "none"

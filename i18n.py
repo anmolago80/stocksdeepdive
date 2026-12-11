@@ -4337,6 +4337,11 @@ EN = {
         "Growth companies - higher risk than the Top 200. Not a recommendation."
     ),
     "top100.rising_stars_building": "Building - first list after tonight's run.",
+    # TASK 90f (10 Dec 2026): the saved run's own run_night, shown
+    # above the table so it's clear this is last night's result, not
+    # a live recompute - see top100_render._render_rising_stars_tab_
+    # inner()'s own docstring.
+    "top100.rising_stars_run_date": "As of {date}.",
     "top100.rising_stars_unavailable": "Rising Stars temporarily unavailable.",
     "top100.rising_stars_score_col": "Rising Stars Score",
     "top100.rising_stars_col_revenue_growth": "Revenue growth",
@@ -8456,6 +8461,7 @@ ES = {
         "Empresas en crecimiento - más riesgo que el Top 200. No es una recomendación."
     ),
     "top100.rising_stars_building": "En construcción - primera lista tras la ejecución de esta noche.",
+    "top100.rising_stars_run_date": "A fecha de {date}.",
     "top100.rising_stars_unavailable": "Estrellas en Ascenso no disponible temporalmente.",
     "top100.rising_stars_score_col": "Puntuación de Estrellas en Ascenso",
     "top100.rising_stars_col_revenue_growth": "Crecimiento de ingresos",
