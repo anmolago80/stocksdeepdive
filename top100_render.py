@@ -13,6 +13,7 @@ import base64
 import datetime as _dt
 import hashlib
 import html
+import json
 import os
 
 import pandas as pd
@@ -3246,15 +3247,56 @@ def _changes_strip(enriched, lang):
     TASK 89 (Director-directed, Director-verified, 2 Dec 2026): a
     "new" chip now gets a tooltip too (_new_chip_reason_text()) - the
     same score/cut-off story a dropped chip has had since TASK 83,
-    instead of none at all."""
+    instead of none at all.
+
+    TASK 99b item 2 (11 Dec 2026): the actual new/dropped/awaiting/
+    not-rated computation below is now _changes_strip_data() (pure,
+    no rendering), and the "different selection rule last night"
+    suppression is now _changes_rule_changed() - both extracted so
+    the per-country/market-tab boxes (TASK 99b item 3,
+    _render_changes_boxes()) can reuse the SAME checks/lists rather
+    than re-deriving them; the rendering tail is now _render_changes_
+    rows_box(), reused by those same boxes. Zero behaviour change
+    here - this function's own output is byte-identical to before
+    this extraction."""
+    if _changes_rule_changed(enriched):
+        st.caption(_t("changes_strip_rule_changed", lang))
+        return
+
+    new, dropped, awaiting_chips, not_rated_chips = _changes_strip_data(enriched, lang)
+    _render_changes_rows_box(new, dropped, awaiting_chips, not_rated_chips, lang)
+
+
+def _changes_rule_changed(enriched):
+    """TASK 99b item 2 (11 Dec 2026): the same "current_pool() was
+    selected under a DIFFERENT rule than previous_pool()" suppression
+    _changes_strip() has always applied to the Top 200 box (see that
+    function's own docstring, "Selection-rule-change suppression") -
+    extracted so every OTHER Top-200-pool-derived box (TASK 99b's
+    country/market tab boxes, which filter the SAME current/previous
+    pool diff) suppresses in lockstep for the one night this fires,
+    rather than rendering a stale/misleading comparison."""
     previous = top100_store.previous_pool()
     if previous and enriched:
         current_rule = enriched[0].get("pool_selection_rule")
         previous_rule = previous[0].get("pool_selection_rule")
         if current_rule and current_rule != previous_rule:
-            st.caption(_t("changes_strip_rule_changed", lang))
-            return
+            return True
+    return False
 
+
+def _changes_strip_data(enriched, lang):
+    """TASK 99b item 2 (11 Dec 2026): the new/dropped/awaiting/not-
+    rated lists _changes_strip() itself computes - top100_engine.
+    pool_changes() for new/dropped, the top-20-by-Value-Score _shelf_
+    status() loop for awaiting/not-rated - extracted into its own pure
+    function (no st.* calls) so a country/market tab's own "what
+    changed" box can filter these SAME lists down to its own company
+    set (_country_tab_member()) instead of re-deriving them a second
+    time. Returns (new, dropped, awaiting_chips, not_rated_chips) -
+    `new`/`dropped` are top100_engine.pool_changes()'s own dicts,
+    `awaiting_chips`/`not_rated_chips` are (ticker, caption) pairs,
+    exactly the shapes _changes_strip() always built inline here."""
     changes = top100_engine.pool_changes()
     new, dropped = changes["new"], changes["dropped"]
 
@@ -3279,7 +3321,18 @@ def _changes_strip(enriched, lang):
             awaiting_chips.append((r["ticker"], caption))
         elif status == "not_rated":
             not_rated_chips.append((r["ticker"], caption))
+    return new, dropped, awaiting_chips, not_rated_chips
 
+
+def _render_changes_rows_box(new, dropped, awaiting_chips, not_rated_chips, lang):
+    """TASK 99b item 2 (11 Dec 2026): the actual "what changed" box
+    body - New/Dropped/Awaiting first score/Not rated rows, each
+    chip's own tooltip, the same card HTML - extracted from _changes_
+    strip() so a country/market tab's own filtered box (_render_
+    country_tab_changes_box()) can render its own (already filtered)
+    new/dropped/awaiting_chips/not_rated_chips through this exact same
+    markup instead of duplicating it. Byte-identical output to what
+    _changes_strip() always rendered for the unfiltered case."""
     if not new and not dropped and not awaiting_chips and not not_rated_chips:
         st.caption(_t("changes_none", lang))
         return
@@ -3325,91 +3378,207 @@ def _changes_strip(enriched, lang):
     )
 
 
-def _changes_box_tab_positions(show_qos, show_foreign, market_tab_count,
-                                show_near_cutoff, show_risk_reward, show_rising_stars):
-    """TASK 99 (Director-directed, owner-approved, 10 Dec 2026): the
-    1-based position (among the tabs st.tabs() will actually render)
-    of the "Quality on sale" and "Rising Stars" tab buttons - computed
-    from the SAME gate flags/market-tab-count render_top100_page()'s
-    own _tab_specs list uses to decide which tabs exist, walked in the
-    exact SAME append order (TASK 49's own documented order: Mixed |
-    Quality on sale | Australia | USA | Foreign US-listed | one tab
-    per other market | Full 200 | Near the cut-off | Risk vs reward |
-    Rising Stars) - never a hard-coded position, so a tab gated off
-    (or a future reorder of _tab_specs itself, kept in sync by hand)
-    is reflected here automatically.
+def _au_country_tab_member(ticker, row):
+    """TASK 99b item 3 (11 Dec 2026): the Australia tab's own POOL-
+    level membership rule (_australia_tab_export_rows()'s own
+    `pool_au` filter) - the ASX-EXTENSION add-on that same tab also
+    shows is deliberately excluded here, since an extension member is
+    never part of top100_engine.pool_changes()'s own Top 200 diff in
+    the first place (it isn't a pool row at all), so it's irrelevant
+    to this box. `row` is that ticker's own pool row - the CURRENT
+    enriched row for a new/awaiting/not-rated ticker, or the
+    PREVIOUS pool's own row for a dropped one (_country_tab_row_
+    lookup()) - None when no row is available at all, in which case
+    this ticker is simply excluded from every country/market box
+    (never a fabricated membership guess; it still shows in the
+    unfiltered Top 200 box)."""
+    return bool(row) and row.get("currency") == "AUD"
 
-    Returns (qos_pos, rs_pos) - either is None when that tab isn't
-    shown at all this render, in which case no CSS rule should ever be
-    emitted for it (see _changes_box_css())."""
-    pos = 1  # Mixed - always first, unconditionally.
-    qos_pos = None
+
+def _usa_country_tab_member(ticker, row, foreign_tickers):
+    """TASK 99b item 3: the USA tab's own rule (_render_top20_tab()'s
+    currency="USD" + exclude_tickers=foreign_tickers, same as _top20_
+    tab_export_rows()'s own call for that tab)."""
+    return bool(row) and row.get("currency") == "USD" and ticker not in (foreign_tickers or ())
+
+
+def _foreign_us_country_tab_member(ticker, row, foreign_tickers):
+    """TASK 99b item 3: the Foreign US-listed tab's own rule
+    (_render_top20_tab()'s currency="USD" + only_tickers=
+    foreign_tickers)."""
+    return bool(row) and row.get("currency") == "USD" and ticker in (foreign_tickers or ())
+
+
+def _market_country_tab_member(ticker, group_key):
+    """TASK 99b item 3: a per-market tab's own rule - _new_market_tab_
+    plan()'s own peer_context.market_for() grouping, continental
+    Europe collapsed the exact same way (_EUROPE_COUNTRIES). Needs no
+    row at all - market_for() is a pure function of the ticker string
+    alone, same as every other market-tab classification in this
+    file, so this works even for a dropped ticker with no pool row
+    available anywhere."""
+    market = peer_context.market_for(ticker)
+    key = "Europe" if market in _EUROPE_COUNTRIES else market
+    return key == group_key
+
+
+def _country_tab_row_lookup(enriched):
+    """TASK 99b item 3: {ticker: row} covering every ticker _changes_
+    strip_data()'s own 4 lists could ever mention - today's `enriched`
+    (covers "new"/awaiting/not-rated, all of which are current pool
+    members by construction) UNIONED with yesterday's top100_store.
+    previous_pool() (covers "dropped" - a dropped ticker, by
+    definition, was in `previous_pool()` but is gone from today's
+    `enriched`). `enriched` wins on the (nonexistent, by construction)
+    overlap. Used only so a country tab's own currency-based
+    membership rule (_au_country_tab_member() etc.) can be applied to
+    a ticker that may no longer be in today's pool at all."""
+    lookup = {r["ticker"]: r for r in top100_store.previous_pool()}
+    lookup.update({r["ticker"]: r for r in enriched})
+    return lookup
+
+
+def _filter_changes_for_member(new, dropped, awaiting_chips, not_rated_chips, row_lookup, member_fn):
+    """TASK 99b item 3: filters _changes_strip_data()'s own 4 lists
+    down to just the tickers `member_fn(ticker, row_lookup.get(ticker))`
+    accepts - same shapes in, same shapes out, narrowed to one
+    country/market tab's own company set. `member_fn` is one of the
+    _*_country_tab_member() predicates above (closed over this tab's
+    own group_key/foreign_tickers as needed) - the exact SAME
+    selection rule that tab's own render/export function applies,
+    never a second, independently-derived one."""
+    f_new = [d for d in new if member_fn(d["ticker"], row_lookup.get(d["ticker"]))]
+    f_dropped = [d for d in dropped if member_fn(d["ticker"], row_lookup.get(d["ticker"]))]
+    f_awaiting = [(t, c) for t, c in awaiting_chips if member_fn(t, row_lookup.get(t))]
+    f_not_rated = [(t, c) for t, c in not_rated_chips if member_fn(t, row_lookup.get(t))]
+    return f_new, f_dropped, f_awaiting, f_not_rated
+
+
+def _changes_box_plan(show_qos, show_rising_stars, show_au, show_usa, show_foreign_us,
+                       foreign_tickers, market_plan):
+    """TASK 99/99b: one entry per "what changed" box OTHER than the
+    always-present default (sdd_chg_top200) this render actually
+    shows - {"key", "labels", "member_fn"}:
+      - "key": a CSS-class-safe slug - that box's own st.container(
+        key=f"sdd_chg_{key}") and, in the generated CSS/script, the
+        ".st-key-sdd_chg_{key}" selector.
+      - "labels": that tab's own REAL button label text, EN+ES (i18n.
+        py only ever has these two) - read via the SAME _t()/_market_
+        tab_label() calls _tab_specs itself uses to build that tab's
+        button, so the tab-following script can never drift from
+        what a real tab button actually says.
+      - "member_fn": None for qos/rs (TASK 99's own dedicated data
+        sources - top100_engine.qos_changes()/rising_stars_engine.
+        rising_stars_changes() never touch the Top 200 pool diff at
+        all); otherwise a (ticker, row) -> bool predicate (TASK 99b
+        item 3) - the country/market tab's own selection rule, used
+        to filter the Top 200 new/dropped/awaiting/not-rated diff
+        down to that tab's own company set.
+    `market_plan` is _new_market_tab_plan()'s own (group_key, rows)
+    list - unknown ahead of time, so no market name/tab is ever hand-
+    listed here; a brand new market gets its own filtered box for
+    free, with zero code change, the moment peer_context.market_for()
+    starts recognising it."""
+    plan = []
     if show_qos:
-        pos += 1
-        qos_pos = pos
-    pos += 1  # Australia - always.
-    pos += 1  # USA - always.
-    if show_foreign:
-        pos += 1
-    pos += market_tab_count
-    pos += 1  # Full 200 - always.
-    if show_near_cutoff:
-        pos += 1
-    if show_risk_reward:
-        pos += 1
-    rs_pos = None
+        plan.append({"key": "qos", "labels": [_t("tab_quality_on_sale", "en"), _t("tab_quality_on_sale", "es")],
+                     "member_fn": None})
     if show_rising_stars:
-        pos += 1
-        rs_pos = pos
-    return qos_pos, rs_pos
+        plan.append({"key": "rs", "labels": [_t("tab_rising_stars", "en"), _t("tab_rising_stars", "es")],
+                     "member_fn": None})
+    if show_au:
+        plan.append({"key": "au", "labels": [_t("tab_au", "en"), _t("tab_au", "es")],
+                     "member_fn": _au_country_tab_member})
+    if show_usa:
+        plan.append({"key": "usa", "labels": [_t("tab_us", "en"), _t("tab_us", "es")],
+                     "member_fn": lambda t, r, ft=foreign_tickers: _usa_country_tab_member(t, r, ft)})
+    if show_foreign_us:
+        plan.append({"key": "foreign_us", "labels": [_t("tab_us_foreign", "en"), _t("tab_us_foreign", "es")],
+                     "member_fn": lambda t, r, ft=foreign_tickers: _foreign_us_country_tab_member(t, r, ft)})
+    for group_key, _rows in market_plan:
+        plan.append({
+            "key": f"market_{_market_export_key(group_key)}",
+            "labels": [_market_tab_label(group_key, "en"), _market_tab_label(group_key, "es")],
+            "member_fn": lambda t, r, gk=group_key: _market_country_tab_member(t, gk),
+        })
+    return plan
 
 
-def _changes_box_css(qos_tab_pos, rs_tab_pos):
-    """TASK 99: CSS-only "what changed" box switching - no JS, no
-    change to st.tabs() itself. The three boxes below each render
-    inside their own st.container(key=...) (Streamlit's own stable
-    per-container CSS class, "st-key-<key>" - e.g. "st-key-sdd_chg_
-    top200" for the box the task calls "sdd-chg-top200"; same site-
-    wide convention app.py's own CSS already scopes by, e.g.
-    "div.st-key-{key}"), all three always present in the DOM - this
-    <style> block alone decides which one is visible, based on which
-    tab button currently carries aria-selected="true".
+def _changes_box_script(plan):
+    """TASK 99b (11 Dec 2026, FIX + item 3): replaces TASK 99's
+    :nth-of-type() CSS, which assumed a tab button's position inside
+    the tablist is stable - false whenever the tab bar itself scrolls,
+    since Streamlit then renders "<"/">" scroll-arrow buttons INSIDE
+    that same div[role="tablist"], shifting every real tab's own
+    nth-of-type position (confirmed from the owner's 11 Dec
+    screenshots: the box never switched at all). This script instead
+    finds the selected button[role="tab"] by its VISIBLE LABEL TEXT -
+    immune to position, scroll state, or the arrow buttons, none of
+    which ever carry a real tab's own label text - and shows exactly
+    the one box (`plan` entry) whose own "labels" match it. Top 200
+    is the default/fallback for any tab with NO matching entry at all
+    (Mixed/Full 200/Near the cut-off/Risk vs reward, or the script
+    being blocked) - exactly today's/TASK 99's own documented
+    fallback. `plan` is _changes_box_plan()'s own list - only "key"/
+    "labels" are needed here, never "member_fn" (a Python closure,
+    meaningless in JS).
 
-    Targets Streamlit's own tab DOM (button[role="tab"] inside
-    div[role="tablist"]) BY POSITION (:nth-of-type(N)), via a :has()
-    selector rooted at <body> (the one ancestor that's guaranteed to
-    contain both the boxes above the tabs and the tablist itself).
-    :has() isn't supported on every browser; there, the WHOLE selector
-    for a rule that uses it is invalid, so that rule simply never
-    matches - sdd-chg-top200 (shown by the one default rule that needs
-    no :has() at all) stays visible and the other two stay hidden,
-    i.e. today's behaviour, exactly the fallback the task asks for.
-
-    `qos_tab_pos`/`rs_tab_pos`: 1-based tab position (from _changes_
-    box_tab_positions()), or None when that tab isn't shown at all
-    this render - no rule is emitted for a position that doesn't
-    exist, so an absent tab can never accidentally match another
-    tab's own position."""
-    rules = [
-        ".st-key-sdd_chg_top200 { display: block; }",
-        ".st-key-sdd_chg_qos { display: none; }",
-        ".st-key-sdd_chg_rs { display: none; }",
-    ]
-    if qos_tab_pos is not None:
-        _sel = (
-            f'body:has(div[role="tablist"] button[role="tab"]:nth-of-type({qos_tab_pos})'
-            f'[aria-selected="true"])'
-        )
-        rules.append(f"{_sel} .st-key-sdd_chg_top200 {{ display: none; }}")
-        rules.append(f"{_sel} .st-key-sdd_chg_qos {{ display: block; }}")
-    if rs_tab_pos is not None:
-        _sel = (
-            f'body:has(div[role="tablist"] button[role="tab"]:nth-of-type({rs_tab_pos})'
-            f'[aria-selected="true"])'
-        )
-        rules.append(f"{_sel} .st-key-sdd_chg_top200 {{ display: none; }}")
-        rules.append(f"{_sel} .st-key-sdd_chg_rs {{ display: block; }}")
-    return "<style>" + "".join(rules) + "</style>"
+    Runs once on load, then again on every click inside the tablist
+    AND on every aria-selected attribute change (MutationObserver) -
+    belt and suspenders, since Streamlit sometimes updates aria-
+    selected a tick after the click event itself fires. Reaches the
+    real page via window.parent (st.components.v1.html() renders into
+    its own sandboxed iframe - same try/except pattern as app.py's
+    own mobile-nav-fix/push-control scripts); if that throws (no
+    window.parent, or a cross-origin host), the function returns
+    immediately and the page keeps the CSS-only default _render_
+    changes_boxes() always injects first. st.tabs() itself is never
+    touched - this only ever reads attributes/text and toggles each
+    box's own inline display style."""
+    labels_by_key = {p["key"]: p["labels"] for p in plan}
+    keys = list(labels_by_key.keys())
+    return (
+        "(function(){"
+        "var h=window;"
+        "try{if(!(window.parent&&window.parent!==window&&window.parent.document)){return;}"
+        "h=window.parent;}catch(e){return;}"
+        "var doc=h.document;"
+        f"var LABELS={json.dumps(labels_by_key)};"
+        f"var KEYS={json.dumps(keys)};"
+        "function norm(s){return (s||'').replace(/\\s+/g,' ').trim();}"
+        "function selectedLabel(){"
+        "var tabs=doc.querySelectorAll('div[role=\"tablist\"] button[role=\"tab\"]');"
+        "for(var i=0;i<tabs.length;i++){"
+        "if(tabs[i].getAttribute('aria-selected')==='true'){return norm(tabs[i].textContent);}"
+        "}"
+        "return null;"
+        "}"
+        "function setBox(key,visible){"
+        "var el=doc.querySelector('.st-key-sdd_chg_'+key);"
+        "if(el){el.style.display=visible?'block':'none';}"
+        "}"
+        "function update(){"
+        "var label=selectedLabel();"
+        "var matched=null;"
+        "if(label){"
+        "for(var i=0;i<KEYS.length;i++){"
+        "if(LABELS[KEYS[i]].indexOf(label)!==-1){matched=KEYS[i];break;}"
+        "}"
+        "}"
+        "setBox('top200',matched===null);"
+        "for(var j=0;j<KEYS.length;j++){setBox(KEYS[j],KEYS[j]===matched);}"
+        "}"
+        "update();"
+        "var tablist=doc.querySelector('div[role=\"tablist\"]');"
+        "if(tablist){"
+        "tablist.addEventListener('click',function(){update();h.setTimeout(update,0);h.setTimeout(update,150);});"
+        "try{"
+        "var mo=new h.MutationObserver(update);"
+        "mo.observe(tablist,{attributes:true,attributeFilter:['aria-selected'],subtree:true});"
+        "}catch(e){}"
+        "}"
+        "})();"
+    )
 
 
 def _render_qos_changes_box(lang):
@@ -3481,39 +3650,90 @@ def _render_rising_stars_changes_box(lang):
     )
 
 
-def _render_changes_boxes(enriched, lang, show_qos, show_rising_stars, qos_tab_pos, rs_tab_pos):
-    """TASK 99: renders all three "what changed" boxes - sdd-chg-
-    top200 (the pre-existing _changes_strip(), unchanged), sdd-chg-qos
-    (only when the Quality on sale tab itself is shown this render),
-    sdd-chg-rs (only when the Rising Stars tab itself is shown) - each
-    in its own st.container(key=...) so the injected CSS can show
-    exactly one at a time based on which tab is selected. The CSS
-    itself is injected ONCE, after all three containers, computed from
-    `qos_tab_pos`/`rs_tab_pos` (_changes_box_tab_positions()'s own
-    return, already None for a box that isn't rendered here at all)."""
+def _render_changes_boxes(enriched, lang, show_qos, show_rising_stars, show_au, show_usa,
+                           show_foreign_us, foreign_tickers, market_plan):
+    """TASK 99/99b: renders the always-present Top 200 box (sdd-chg-
+    top200, the pre-existing _changes_strip(), unchanged) plus one box
+    per OTHER tab this render actually shows - Quality on sale/Rising
+    Stars (TASK 99's own dedicated data sources, unchanged) and, per
+    TASK 99b item 3, every country/market tab (Australia/USA/Foreign
+    US-listed/each per-market tab) - each of THOSE showing the SAME
+    Top 200 new/dropped/awaiting/not-rated diff _changes_strip() itself
+    computes, FILTERED to that tab's own company set via _changes_box_
+    plan()'s own member_fn - never a second, independently-derived
+    selection rule, and computed ONCE (not once per tab) and shared.
+    Each box renders inside its own st.container(key=f"sdd_chg_{key}").
+    A plain <style> block (no :has(), no tab position of any kind)
+    sets the DEFAULT - top200 visible, every other box hidden, exactly
+    today's/TASK 99's own fallback behaviour - and TASK 99b's label-
+    matching script (_changes_box_script()) then overrides that
+    default via inline style once it finds the real selected tab by
+    its visible text. st.tabs() itself is never touched by either."""
     with st.container(key="sdd_chg_top200"):
         _changes_strip(enriched, lang)
-    if show_qos:
-        with st.container(key="sdd_chg_qos"):
+
+    plan = _changes_box_plan(show_qos, show_rising_stars, show_au, show_usa, show_foreign_us,
+                              foreign_tickers, market_plan)
+
+    # TASK 99b item 3: the Top 200 new/dropped/awaiting/not-rated diff
+    # every country/market box filters is the SAME diff for all of
+    # them - computed (and the "selection rule changed" suppression
+    # checked) ONCE here, never once per tab.
+    _filtered_entries = [p for p in plan if p["member_fn"] is not None]
+    _shared_data = None
+    _row_lookup = None
+    if _filtered_entries:
+        try:
+            if _changes_rule_changed(enriched):
+                _shared_data = "rule_changed"
+            else:
+                _shared_data = _changes_strip_data(enriched, lang)
+                _row_lookup = _country_tab_row_lookup(enriched)
+        except Exception as e:
+            print(f"[changes_boxes] country/market Top 200 diff computation failed (non-fatal): {e}")
+            _shared_data = None
+
+    for entry in plan:
+        with st.container(key=f"sdd_chg_{entry['key']}"):
             # TASK 99 safety addition (same shape as _render_rising_
-            # stars_tab()'s own wrapper below): this box's own data
-            # read is new, unlike _changes_strip() above - a failure
-            # here must never take down the WHOLE page (it isn't
-            # inside any tab's own try/except, since it renders before
-            # st.tabs() is even built).
+            # stars_tab()'s own wrapper): every one of these boxes'
+            # own data read is new, unlike _changes_strip() above - a
+            # failure here must never take down the WHOLE page (none
+            # of this is inside any tab's own try/except, since it
+            # all renders before st.tabs() is even built).
             try:
-                _render_qos_changes_box(lang)
+                if entry["member_fn"] is None:
+                    if entry["key"] == "qos":
+                        _render_qos_changes_box(lang)
+                    else:
+                        _render_rising_stars_changes_box(lang)
+                elif _shared_data == "rule_changed":
+                    st.caption(_t("changes_strip_rule_changed", lang))
+                elif _shared_data is None:
+                    st.caption(_t("changes_none", lang))
+                else:
+                    new, dropped, awaiting_chips, not_rated_chips = _shared_data
+                    f_new, f_dropped, f_awaiting, f_not_rated = _filter_changes_for_member(
+                        new, dropped, awaiting_chips, not_rated_chips, _row_lookup, entry["member_fn"])
+                    _render_changes_rows_box(f_new, f_dropped, f_awaiting, f_not_rated, lang)
             except Exception as e:
-                print(f"[quality_on_sale] changes box render failed (non-fatal): {e}")
+                print(f"[changes_boxes] {entry['key']} box render failed (non-fatal): {e}")
                 st.caption(_t("changes_none", lang))
-    if show_rising_stars:
-        with st.container(key="sdd_chg_rs"):
-            try:
-                _render_rising_stars_changes_box(lang)
-            except Exception as e:
-                print(f"[rising_stars] changes box render failed (non-fatal): {e}")
-                st.caption(_t("changes_none", lang))
-    st.markdown(_changes_box_css(qos_tab_pos, rs_tab_pos), unsafe_allow_html=True)
+
+    _box_keys = ["top200"] + [p["key"] for p in plan]
+    _default_css = "".join(
+        f".st-key-sdd_chg_{k} {{ display: {'block' if k == 'top200' else 'none'}; }}"
+        for k in _box_keys
+    )
+    st.markdown(f"<style>{_default_css}</style>", unsafe_allow_html=True)
+    try:
+        import streamlit.components.v1 as _components
+        _components.html(
+            f"<script>{_changes_box_script(plan)}</script>",
+            height=0,
+        )
+    except Exception as e:
+        print(f"[changes_boxes] tab-following script injection failed (non-fatal): {e}")
 
 
 _RISING_STARS_GATE_LABEL_KEYS = {
@@ -4456,24 +4676,30 @@ def render_top100_page(lang="en"):
     # EXPENSIVE result lookup, which stays exactly where it was) so
     # the three "what changed" boxes - rendered here, in the box's own
     # ORIGINAL position, directly above the sort/filter bar - can
-    # compute each tab's own position before _tab_specs itself is
-    # built. Every one of these is a cheap, side-effect-free env-var/
-    # owner-check read, safe to call this much earlier with no change
-    # in behaviour; each one's own later re-assignment (further below)
-    # is removed, not duplicated.
+    # know which of the qos/rising-stars boxes to render at all.
+    # Every one of these is a cheap, side-effect-free env-var/owner-
+    # check read, safe to call this much earlier with no change in
+    # behaviour; each one's own later re-assignment (further below) is
+    # removed, not duplicated. TASK 99b (11 Dec 2026, FIX) dropped the
+    # old tab-POSITION computation this hoist originally existed for
+    # (_changes_box_tab_positions() - removed; see _changes_box_
+    # script()'s own docstring for why) - show_near_cutoff/show_risk_
+    # reward stay hoisted here anyway since nothing needs them un-done.
     _show_quality_on_sale_tab = _quality_on_sale_live() or _is_owner_for_refresh()
     _show_near_cutoff_tab = top100_engine.top200_sticky_buffer_live() or _is_owner_for_refresh()
     _show_risk_reward_tab = top100_engine.top200_risk_reward_live() or _is_owner_for_refresh()
     _show_rising_stars_tab = rising_stars_engine.top200_rising_stars_live() or _is_owner_for_refresh()
-    _qos_tab_pos, _rs_tab_pos = _changes_box_tab_positions(
-        show_qos=_show_quality_on_sale_tab, show_foreign=_show_foreign_tab,
-        market_tab_count=len(market_plan), show_near_cutoff=_show_near_cutoff_tab,
-        show_risk_reward=_show_risk_reward_tab, show_rising_stars=_show_rising_stars_tab,
-    )
+    # TASK 99b item 3 (11 Dec 2026): Australia/USA are unconditional
+    # tabs (_tab_specs below never gates either behind an "if") - the
+    # country/market "what changed" boxes follow suit, always on;
+    # Foreign US-listed/each per-market tab use the SAME gates/plan
+    # the real tabs below use (_show_foreign_tab/market_plan, both
+    # already computed above for other reasons).
     _render_changes_boxes(
         enriched, lang, show_qos=_show_quality_on_sale_tab,
         show_rising_stars=_show_rising_stars_tab,
-        qos_tab_pos=_qos_tab_pos, rs_tab_pos=_rs_tab_pos,
+        show_au=True, show_usa=True, show_foreign_us=_show_foreign_tab,
+        foreign_tickers=_foreign_tickers, market_plan=market_plan,
     )
 
     sort_mode = _render_sort_bar(lang)
