@@ -288,6 +288,10 @@ REBUILDABLE_TABLES = [
     "top100_batch_state", "top100_ingest_log", "top100_oneoff_queue",
     "top100_prescore_state", "top100_score_failures", "top100_selection_diag",
     "top100_submitting_marker",
+    # TASK 95 (10 Dec 2026) - trend_score_store.py's last-good Google
+    # Trends value per keyword, same "learn-once cache a live page view
+    # naturally rebuilds" shape as sector_cache just above.
+    "trend_last_good",
 ]
 
 # Commit K (21 Sep 2026, owner-reported): the emailed backup used to

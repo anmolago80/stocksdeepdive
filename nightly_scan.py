@@ -1360,7 +1360,12 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
             # ranking via scan_store), so the failed half is intentionally
             # discarded here rather than threaded further - unpacking it is
             # only to keep trend_score itself a plain number, not a tuple.
-            trend_score, _ = get_trend_score(keyword)
+            # TASK 95 (10 Dec 2026): live_google=False - this is the exact
+            # "every scanned ticker, live, in a tight loop" burst source
+            # the Director's own live evidence named. Reads trend_score_
+            # store's own last-good cache instead; never calls Google
+            # Trends live from this path again.
+            trend_score, _ = get_trend_score(keyword, live_google=False)
         except Exception:
             trend_score = 0
         try:
@@ -2729,7 +2734,11 @@ def run_attention_topup(universe, log=print):
         keyword = ticker.split(".")[0]
         trend_score, trend_ok = 0, False
         try:
-            trend_score, _ = get_trend_score(keyword)
+            # TASK 95 (10 Dec 2026): live_google=False - the other
+            # confirmed burst source (every leader ticker, across every
+            # universe's own nightly top-up, live, in a tight loop).
+            # See get_trend_score()'s own docstring.
+            trend_score, _ = get_trend_score(keyword, live_google=False)
             trend_ok = True
         except Exception:
             pass
