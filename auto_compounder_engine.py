@@ -386,7 +386,26 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # genuinely foreign-currency (CSL.AX/RMD.AX-style) and whose Deep
 # Dive/nightly-scan path previously under-converted them, so the cache
 # must invalidate.
-ENGINE_VERSION = 62
+#
+# TASK 97d (12 Dec 2026, Director/owner-directed, URGENT - VALE/CSL.AX/
+# EQNR.OL live disagreement): deep_dive_engine.analyze() no longer
+# sources cashflow_df/income_df from a separately-fetched, never-pre-
+# converted get_cashflow_df() plus a peek_cached_bundle()/needs_oneoff_
+# check()-gated income fetch - it now reads fundamentals_data.get_
+# bundle() unconditionally for a non-financials-mode ticker, the exact
+# same bundle (and the exact same _dcf_info_with_verified_currency_
+# override()-driven conversion-suppression gate) the Fair Value tab's
+# own _run_dcf()/_run_canonical_dcf() already use, so the two pages'
+# own cashflow is converted the SAME way (per-period, at each column's
+# own historical fx rate) instead of Deep Dive applying a second, spot-
+# rate conversion on top. nightly_scan.analyze_ticker_lite() backstops
+# its own fx_decision from the SAME bundle (free - already fetched/
+# cached by _attach_moat() for virtually every ticker scanned tonight)
+# whenever its own income-fetch logic didn't otherwise resolve one. A
+# real FCF/IV/MOS change for every foreign-currency-reporting ticker
+# whose Deep Dive and/or nightly-scan figure previously disagreed with
+# its Fair Value tab figure, so the cache must invalidate again.
+ENGINE_VERSION = 63
 
 
 def _valuation_source_hash():

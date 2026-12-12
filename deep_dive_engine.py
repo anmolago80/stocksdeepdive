@@ -46,6 +46,7 @@ import ranking_engine
 from ranking_engine import calculate_long_score, MOS_CLAMP, PSY_CLAMP, DISCOVERY_CAP
 from trends_engine import get_trend_score
 from news_engine import get_news_score, get_yahoo_news_score
+import auto_compounder_engine
 import auto_quality_engine
 import fcf_valuation_engine
 import financials_classifier
@@ -286,32 +287,20 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
     quality_score, quality_src, quality_default = resolve_quality_score(ticker, info=info)
 
     cashflow_df = get_cashflow_df(ticker)
-    # Step 4 (owner-directed, 30 Sep 2026, KO fix): opportunistically
-    # supply an income statement for the distorted-year cross-check
-    # (see fcf_valuation_engine.normalized_base_and_series()'s own
-    # docstring) whenever this ticker's compounder-page fundamentals
-    # bundle is ALREADY warm in the 24h cache - peek_cached_bundle()
-    # is cache-only (never triggers a fetch), so this adds ZERO cost to
-    # a Deep Dive view: a cold cache simply means income_df stays None
-    # and the mechanism doesn't fire (identical to today's behaviour),
-    # same fail-open philosophy as every other opportunistic-only data
-    # source in this app.
     # Commit 4 of instruction_financials_income_store_and_top200_
     # guard.md (4 Oct 2026, Director-directed): with the switch ON, a
     # financials-mode ticker reads the SAME financials_income_store
-    # the nightly scan fills, instead of this pre-existing cached-
-    # bundle/one-off-check path below. No store entry at all -> may
-    # fetch the income statement ONLY for this one ticker (one call,
-    # at most once per 24h regardless of outcome - see financials_
-    # income_store.fetch_for_deep_dive()'s own docstring for why: this
-    # page and /api/v1/deep-dive/{ticker} are hit by crawlers). A
-    # fetch failure falls through with income_df left None - resolve_
-    # intrinsic_value()'s own existing OCF fallback (tagged
-    # "ocf_fallback_financials") still produces a value; the caption
-    # below is what tells the reader why. With the switch OFF, this
-    # branch is never taken and every financials-mode ticker goes
-    # through the exact same pre-existing path as before this
-    # instruction.
+    # the nightly scan fills. No store entry at all -> may fetch the
+    # income statement ONLY for this one ticker (one call, at most once
+    # per 24h regardless of outcome - see financials_income_store.
+    # fetch_for_deep_dive()'s own docstring for why: this page and
+    # /api/v1/deep-dive/{ticker} are hit by crawlers). A fetch failure
+    # falls through with income_df left None - resolve_intrinsic_
+    # value()'s own existing OCF fallback (tagged "ocf_fallback_
+    # financials") still produces a value; the caption below is what
+    # tells the reader why. With the switch OFF, this branch is never
+    # taken and every financials-mode ticker goes through the exact
+    # same TASK 97d bundle path below as every non-financials ticker.
     _financials_mode_live = (
         financials_classifier.is_financials_store_live()
         and financials_classifier.is_financials(info, ticker=ticker)
@@ -335,13 +324,28 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
     # value() then falls back to its own pre-existing behaviour.
     _fx_decision = None
     # TASK 34 item 2 (5 Nov 2026, ELS.AX live case): best-effort cache-
-    # age proxy for the [dcf_diag] log below - only set when a cached
-    # fundamentals bundle happens to be read on this path anyway (the
-    # peek_cached_bundle() branch below); None otherwise, since this
-    # path's own info/df fetch (see this function's docstring on the
-    # "COMPLETELY SEPARATE path") carries no fetched-at timestamp of
-    # its own to read.
+    # age proxy for the [dcf_diag] log below - only set when a
+    # fundamentals bundle is actually read on this path (the TASK 97d
+    # get_bundle() branch below, for a non-financials-mode ticker);
+    # None for a financials-mode ticker, which never reads one.
     _dcf_diag_cache_age = None
+    # Stage 1a (3 Oct 2026, Director-directed): trading_currency_for()
+    # adds the .L/.TO suffix fallback this bare info.get() never had -
+    # a no-op whenever info["currency"] is populated. Computed here
+    # (moved up from just before the old DCF call) so the TASK 97d
+    # currency-override call below, and the [dcf_diag] log line
+    # further down, can both use the exact same listing currency the
+    # DCF call itself uses.
+    _dcf_diag_listing_ccy = fcf_valuation_engine.trading_currency_for(ticker, info)
+    # dcf_info (TASK 97d, 12 Dec 2026): `info` unmodified for a
+    # financials-mode ticker (unchanged - that branch already supplies
+    # its own, independently-sourced currency state below); overridden
+    # below, for a non-financials-mode ticker, to the SAME financial-
+    # Currency-spoofing override the Fair Value tab's own _run_dcf()/
+    # _run_canonical_dcf() apply, so dcf_intrinsic_value() treats an
+    # already bundle-converted (or verified-already-in-listing-
+    # currency) cashflow the same way on both pages.
+    dcf_info = info
     if _financials_mode_live:
         _fin_entry = financials_income_store.get(ticker)
         if _fin_entry is not None:
@@ -359,112 +363,67 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
         else:
             income_df = None
     else:
-        _bundle = fundamentals_data.peek_cached_bundle(ticker)
+        # TASK 97d (12 Dec 2026, Director/owner-directed, URGENT -
+        # Deep-Dive-vs-Fair-Value valuation consistency): ONE bundle
+        # fetch - fundamentals_data.get_bundle(ticker), the exact same
+        # call auto_compounder_engine._run_dcf()/_run_canonical_dcf()
+        # (the Fair Value tab) already makes for this ticker - replaces
+        # this branch's own prior bespoke sourcing (a peek_cached_
+        # bundle() 24h-TTL staleness workaround plus a needs_oneoff_
+        # check()-gated conditional fetch). Confirmed live (12 Dec
+        # 2026) to diverge from the Fair Value tab's own figure for the
+        # SAME ticker (CSL.AX 203.30 vs 192.78, EQNR.OL 2315 vs 1075):
+        # the bundle's own cashflow is converted ONCE, per-period, at
+        # each column's own historical fx rate (fundamentals_data.
+        # _convert_statement_currency()) - exactly the Fair Value tab's
+        # own conversion method - while this branch's prior separate
+        # get_cashflow_df() fetch was never pre-converted at all, so
+        # dcf_intrinsic_value() applied its OWN, different (today's
+        # spot-rate) conversion to it on top of whatever fx_decision it
+        # separately resolved - a genuinely different number even when
+        # both sides correctly agree on WHETHER to convert at all.
+        # get_bundle() also enforces its own 24h TTL internally, every
+        # time - the TASK 54 peek_cached_bundle() staleness guard this
+        # branch used to need (a ticker's bundle could otherwise be read
+        # arbitrarily stale here, as happened live for VALE/NVO) is now
+        # structurally impossible, not just caught after the fact.
+        _bundle = fundamentals_data.get_bundle(ticker)
         if _bundle:
-            _dcf_diag_fetched_at = (_bundle.get("meta") or {}).get("fetched_at")
-            if _dcf_diag_fetched_at:
+            _fetched_at = (_bundle.get("meta") or {}).get("fetched_at")
+            if _fetched_at:
                 try:
                     _dcf_diag_cache_age = (
                         datetime.datetime.now(datetime.timezone.utc)
-                        - datetime.datetime.fromisoformat(_dcf_diag_fetched_at)
+                        - datetime.datetime.fromisoformat(_fetched_at)
                     ).total_seconds()
                 except Exception:
                     _dcf_diag_cache_age = None
-            # TASK 54 fix (Director-directed, 13 Nov 2026, NVO live case):
-            # peek_cached_bundle() deliberately ignores the 24h TTL (see its
-            # own docstring - built for an admin audit tool where staleness
-            # doesn't matter). Feeding this path's own DCF inputs from an
-            # arbitrarily old bundle is a different story: the live NVO
-            # report showed this branch reading a 36h-old bundle while the
-            # SAME ticker's Fair Value tab (auto_compounder_engine.py, via
-            # fundamentals_data.get_bundle(), which DOES enforce the 24h
-            # TTL) read a fresh one in the SAME page view - diverging
-            # income_df (and, via normalized_base_and_series()'s own cross-
-            # check, fcf_base/growth) between the two paths for no reason
-            # other than which one happened to re-fetch first. Bound this
-            # peek to the exact same staleness bar get_bundle() already
-            # enforces everywhere else (reusing fundamentals_data's own TTL
-            # constant, not inventing a second threshold) - past it, treat
-            # as if nothing were cached at all: falls through to the
-            # existing needs_oneoff_check()/None branches below, unchanged,
-            # never a new network call of its own.
-            if (
-                _dcf_diag_cache_age is not None
-                and _dcf_diag_cache_age > fundamentals_data._CACHE_TTL_SECONDS
-            ):
-                _bundle = None
-        if _bundle:
+            _bundle_cashflow = _bundle.get("cashflow")
+            if _bundle_cashflow is not None and not _bundle_cashflow.empty:
+                cashflow_df = _bundle_cashflow
             income_df = _bundle.get("income")
-            # Audit fix C1 / Fable finding V2 (10 Oct 2026, instruction_
-            # combined_10oct.md PART C): fundamentals_data.get_bundle()'s
-            # own income table (peek_cached_bundle() is a cache-only read
-            # of the SAME bundle) is already converted to listing
-            # currency - same fact nightly_scan.py's own matching branch
-            # relies on. Previously left this at its init default of
-            # False, so dcf_intrinsic_value() converted it a SECOND time
-            # for every Deep Dive view that happened to hit a warm
-            # compounder-page cache.
-            #
-            # TASK 42 item 1 (Director-directed, 8 Nov 2026, "same honest-
-            # flag pattern as TASK 40"): this used to set True
-            # UNCONDITIONALLY whenever income_df was non-empty, never
-            # actually checking whether get_bundle() itself confirmed the
-            # conversion succeeded - the exact dishonesty TASK 40 fixed on
             # auto_compounder_engine._dcf_info_with_verified_currency_
-            # override()'s own (fairvalue-path) side, left unfixed here.
-            # It never bit live (ELS.AX/GQG.AX's own currency mismatches
-            # happened to not go through this specific code path), but is
-            # unverified and could silently double-convert (if the bundle
-            # actually wasn't converted) or skip a needed conversion -
-            # now reads the SAME "currency_converted" flag get_bundle()
-            # itself sets, honestly, instead of assuming.
-            if income_df is not None and not income_df.empty:
-                _income_df_currency_converted = "currency_converted" in (
-                    (_bundle.get("meta") or {}).get("flags") or []
+            # override() - the SAME helper the Fair Value tab's own
+            # _run_dcf()/_run_canonical_dcf() call before every dcf_
+            # intrinsic_value() call, reused directly rather than re-
+            # derived here (this codebase's own precedent for a
+            # private-by-convention function whose exact logic is
+            # needed in a second place). Passed THIS function's own
+            # live `info` (not the bundle's own separately-fetched
+            # info) wrapped with the bundle's own meta, so only the
+            # currency-conversion-CONFIRMATION gate comes from the
+            # bundle - every other field this page's DCF call sees
+            # stays this page's own live figures, unchanged.
+            dcf_info, _income_df_currency_converted = (
+                auto_compounder_engine._dcf_info_with_verified_currency_override(
+                    {"info": info, "meta": _bundle.get("meta")}, _dcf_diag_listing_ccy
                 )
-                # TASK 97c (12 Dec 2026, Director-directed, CSL.AX
-                # regression): the bundle's own raw-statement decision,
-                # reused directly rather than re-derived from this
-                # (possibly already-converted) income_df - see this
-                # function's own _fx_decision comment above.
-                _fx_decision = ((_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
-        elif fcf_valuation_engine.needs_oneoff_check(cashflow_df):
-            # Step 4 one-off detection, Deep Dive path (Commit 2 of
-            # instruction_dcf_unreliable_pool_step4_nightly.md, owner-
-            # directed, 1 Oct 2026): a cold compounder-page cache used to
-            # mean this mechanism never fired for a cold-cache Deep Dive
-            # view at all. Deep Dive is one ticker, so paying for one real
-            # fetch on the minority of tickers whose cash-flow-only pre-
-            # check actually flags something is a cost of one extra call,
-            # not a per-scan multiplier the way it would be in nightly_scan.
-            # Any fetch failure -> income_df stays None, identical to today.
-            _oneoff_bundle = fundamentals_data.get_bundle(ticker)
-            income_df = _oneoff_bundle.get("income")
-            # Audit fix C1 / Fable finding V2: same reasoning as the
-            # peek_cached_bundle() branch just above - get_bundle()'s own
-            # income table is already converted.
-            #
-            # TASK 42 item 1: same honest-flag fix as the branch above,
-            # reading this freshly-fetched bundle's own flags instead of
-            # assuming every non-empty income table was converted.
-            if income_df is not None and not income_df.empty:
-                _income_df_currency_converted = "currency_converted" in (
-                    (_oneoff_bundle.get("meta") or {}).get("flags") or []
-                )
-                # TASK 97c (12 Dec 2026, Director-directed, CSL.AX
-                # regression): same reused-decision fix as the
-                # peek_cached_bundle() branch above.
-                _fx_decision = ((_oneoff_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
+            )
+            _fx_decision = ((_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
         else:
             income_df = None
-    # Stage 1a (3 Oct 2026, Director-directed): trading_currency_for()
-    # adds the .L/.TO suffix fallback this bare info.get() never had -
-    # a no-op whenever info["currency"] is populated. Computed once
-    # (was inline below) so the [dcf_diag] log line below can log the
-    # exact same listing currency the DCF call itself used.
-    _dcf_diag_listing_ccy = fcf_valuation_engine.trading_currency_for(ticker, info)
     intrinsic_value, intrinsic_src, dcf_growth, iv_meta = resolve_intrinsic_value(
-        ticker, quality_score, info=info, cashflow_df=cashflow_df,
+        ticker, quality_score, info=dcf_info, cashflow_df=cashflow_df,
         currency=_dcf_diag_listing_ccy,
         discount_rate=discount_rate, perpetual_rate=perpetual_rate,
         growth_rate=growth_rate, manual_fcf=manual_fcf,
