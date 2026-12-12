@@ -112,6 +112,22 @@ RISING_STARS_FETCH_SPACING_SECONDS = 3.0
 RISING_STARS_INCOME_CACHE_MAX_AGE_DAYS = 90
 RISING_STARS_JOB_HARD_STOP_HOUR_UTC = 1
 RISING_STARS_JOB_HARD_STOP_MINUTE_UTC = 15
+# TASK 90g (12 Dec 2026, owner-directed): the old rule stopped the
+# WHOLE night's fetch loop on the very first failed/empty income_stmt
+# response - one ticker Yahoo has no data for (AHTS.OL: "0 weekly
+# bar(s)") was silently killing every other candidate's fetch that
+# night. Now a single failure only skips THAT ticker; the loop stops
+# early only after this many CONSECUTIVE failures in a row (the real
+# "Yahoo is throttling us" signal - a success anywhere resets the
+# streak to 0, same convention as nightly_scan.RATE_LIMIT_CONSECUTIVE_
+# ABORT_THRESHOLD above it in that file).
+RISING_STARS_INCOME_FETCH_CONSECUTIVE_ABORT_THRESHOLD = 5
+# A ticker whose income_stmt fetch came back empty/None is remembered
+# (rising_stars_store.record_income_fetch_failure()) and skipped on
+# sight for this many days, rather than re-trying (and burning a slot
+# in the nightly cap) on a ticker that's already shown Yahoo simply
+# has nothing for it.
+RISING_STARS_EMPTY_FETCH_SKIP_DAYS = 7
 
 
 def top200_rising_stars_live():
@@ -361,6 +377,33 @@ def income_cache_needs_refresh(cache_entry, current_most_recent_quarter, now_iso
     if current_most_recent_quarter and cached_mrq and current_most_recent_quarter > cached_mrq:
         return True
     return False
+
+
+def income_fetch_recently_failed(failure_entry, now_iso=None):
+    """TASK 90g (12 Dec 2026): True when `failure_entry` (rising_stars_
+    store.get_income_fetch_failure()'s own dict, or None) records a
+    failed/empty income_stmt fetch within the last RISING_STARS_EMPTY_
+    FETCH_SKIP_DAYS days - the nightly job's own signal to skip this
+    ticker on sight tonight rather than re-trying (and burning a fetch
+    slot) on a ticker that already came back empty recently. A None
+    entry (never failed, or the 7 days have passed since the entry
+    was last recorded) returns False, same "fail open to re-try"
+    convention as income_cache_needs_refresh() above.
+
+    `now_iso`: test seam - defaults to the real current UTC time."""
+    from datetime import datetime, timedelta, timezone
+
+    if failure_entry is None:
+        return False
+    now = datetime.fromisoformat(now_iso) if now_iso else datetime.now(timezone.utc)
+    failed_at = failure_entry.get("failed_at")
+    try:
+        failed_dt = datetime.fromisoformat(failed_at) if failed_at else None
+    except ValueError:
+        failed_dt = None
+    if failed_dt is None:
+        return False
+    return (now - failed_dt) <= timedelta(days=RISING_STARS_EMPTY_FETCH_SKIP_DAYS)
 
 
 # Income-statement row labels for the conditional fetch job's own 5

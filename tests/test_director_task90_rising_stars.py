@@ -231,8 +231,9 @@ check("[2c] an explicit None for an annual array also stores None, not []",
 
 # ======================================================================
 # PART 3 (item 3): run_rising_stars_job() - skip on info-failure night,
-# cap 60, ~3s spacing, stop on first failure, hard stop 01:15 UTC,
-# 90-day cache + newer-quarter refresh.
+# cap 60, ~3s spacing, a single failure skips only that ticker (TASK
+# 90g, 12 Dec 2026), hard stop 01:15 UTC, 90-day cache + newer-quarter
+# refresh.
 # ======================================================================
 
 # [3a] skip the whole night on an info-failure night.
@@ -273,20 +274,27 @@ check("[3c] time.sleep() was called with the ~3s spacing constant once per real 
       all(c.args[0] == rse.RISING_STARS_FETCH_SPACING_SECONDS for c in _mock_sleep.call_args_list)
       and _mock_sleep.call_count == _cached_count_3b)
 
-# [3d] stop on the very first failed/empty response.
+# [3d] TASK 90g (12 Dec 2026, owner-directed): a SINGLE failed/empty
+# response no longer stops the whole night's run - it only skips that
+# one ticker and the loop continues. (The new "stop only after N
+# CONSECUTIVE failures" rule, and the 7-day skip-on-sight memory for a
+# failed ticker, get their own full coverage in tests/test_director_
+# task90g_rising_stars_fetch_resilience.py - this check just confirms
+# the single-failure case no longer behaves like [3d] used to here.)
 for i in range(65):
     with rss._conn() as conn:
         conn.execute("DELETE FROM rising_stars_income_cache WHERE ticker = ?", (f"CAP{i}",))
+    rss.clear_income_fetch_failure(f"CAP{i}")
 _fetch_calls_3d = []
 
 
 def _ticker_side_effect_3d(ticker):
     _fetch_calls_3d.append(ticker)
     m = mock.MagicMock()
-    if len(_fetch_calls_3d) <= 2:
-        m.income_stmt = _INCOME_DF
+    if ticker == "CAP2":
+        m.income_stmt = pd.DataFrame()  # empty -> failure, CAP2 only
     else:
-        m.income_stmt = pd.DataFrame()  # empty -> failure
+        m.income_stmt = _INCOME_DF
     return m
 
 
@@ -295,9 +303,13 @@ with mock.patch.object(ns.yf, "Ticker", side_effect=_ticker_side_effect_3d), \
     ns.run_rising_stars_job(
         log=lambda *a, **k: None, run_night="2026-12-02",
         now=datetime(2026, 12, 3, 0, 31, tzinfo=timezone.utc))
-check(f"[3d] fetching stopped at the first failure - exactly 3 tickers attempted "
-      f"(2 good + the 1 that failed), never the full 65 (got {len(_fetch_calls_3d)})",
-      len(_fetch_calls_3d) == 3)
+check(f"[3d] a single failed ticker (CAP2) no longer stops the run - fetching "
+      f"continued past it, up to the usual 60-fetch cap (got {len(_fetch_calls_3d)} attempts)",
+      len(_fetch_calls_3d) > 3)
+check("[3d2] CAP2 itself (the one failure) has no income cache",
+      rss.get_income_cache("CAP2") is None)
+check("[3d3] CAP3 (right after the failing CAP2) was still fetched and cached",
+      rss.get_income_cache("CAP3") is not None)
 
 # [3e] hard stop at 01:15 UTC - starting AT the hard stop fetches nothing.
 for i in range(65):
