@@ -1,18 +1,19 @@
 """
 TASK 99 (Director-directed, owner-approved, 10 Dec 2026) - the "What
-changed since the last selection" box above the Top 200 page's tabs now
-follows whichever tab is currently selected: Top 200 (unchanged), Quality
-on sale (new), Rising Stars (new).
+changed since the last selection" box above the Top 200 page's tabs,
+covering Top 200/Quality on sale/Rising Stars.
 
-TASK 99b (11 Dec 2026, FIX) replaced TASK 99's original :nth-of-type()
-CSS-position mechanism (_changes_box_tab_positions()/_changes_box_css(),
-both removed) with a label-text-matching script
-(_changes_box_labels()/_changes_box_script()) - see
-tests/test_director_task99b_changes_boxes_label_fix.py for that
-mechanism's own coverage. PART 1/PART 2 below (the old position/CSS
-tests) are removed along with the functions they tested; PART 5's
-_render_changes_boxes() calls are updated for its new (no tab-position
-kwargs) signature.
+TASK 99/99b's own RENDERING mechanism (a tab-following script, then a
+label-matching one) never actually worked, desktop or mobile, and left
+an empty gap under the box - TASK 99c (12 Dec 2026, owner decision)
+removed all of it and replaced it with ONE box holding a radio
+selector instead. See tests/test_director_task99c_changes_box_
+selector.py for that (now current) rendering-level mechanism's own
+coverage. This file keeps only the two ENGINE-level diff functions
+below, both still used (by the TASK 99c selector now, not the removed
+mechanism) and both completely unaffected by that replacement - PART
+5 (the old _render_changes_boxes() tests) is removed along with the
+function itself.
 
 Covers:
   PART 3: top100_engine.qos_changes() - new/dropped computed correctly
@@ -21,11 +22,6 @@ Covers:
   PART 4: rising_stars_engine.rising_stars_changes() - new/dropped from
           two saved Rising Stars runs; {"new": [], "dropped": []} when
           fewer than two runs exist yet.
-  PART 5: _render_changes_boxes() - all three boxes render (st.container
-          called with the right 3 keys); a forced exception inside the
-          QoS/Rising Stars box is caught (same non-fatal pattern
-          _render_rising_stars_tab() already uses) and never takes down
-          the whole page.
 
 Run: python3 tests/test_director_task99_changes_boxes_tab_following.py
 """
@@ -33,7 +29,6 @@ import os
 import sys
 import tempfile
 from datetime import datetime, timezone
-from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -55,7 +50,6 @@ def check(label, condition):
 
 
 import top100_engine as te
-import top100_render as tr
 import top100_store as ts
 import rising_stars_engine as rse
 import rising_stars_store as rss
@@ -113,58 +107,6 @@ check("[4d] SEZL is new (absent 12-08, present 12-09)",
 check("[4e] FIGR (in both runs) is neither new nor dropped",
       "FIGR" not in {d["ticker"] for d in _rs_ch["new"]}
       and "FIGR" not in {d["ticker"] for d in _rs_ch["dropped"]})
-
-
-# ======================================================================
-# PART 5 - _render_changes_boxes(): all three boxes render; a forced
-# exception inside the QoS/Rising Stars box is caught, never propagated.
-# ======================================================================
-with mock.patch.object(tr, "st") as _fake_st:
-    _container_keys = []
-    _fake_st.container.side_effect = lambda key=None, **k: (
-        _container_keys.append(key), mock.MagicMock())[1]
-    tr._render_changes_boxes(
-        enriched=[], lang="en", show_qos=True, show_rising_stars=True,
-        show_au=False, show_usa=False, show_foreign_us=False, foreign_tickers=None, market_plan=[],
-    )
-check("[5a] all three boxes get their own st.container(key=...) call",
-      _container_keys == ["sdd_chg_top200", "sdd_chg_qos", "sdd_chg_rs"])
-
-with mock.patch.object(tr, "st") as _fake_st2:
-    _fake_st2.container.side_effect = lambda key=None, **k: mock.MagicMock()
-    _captions = []
-    _fake_st2.caption.side_effect = lambda t, **k: _captions.append(t)
-    with mock.patch.object(te, "qos_changes", side_effect=RuntimeError("forced qos crash")):
-        tr._render_changes_boxes(
-            enriched=[], lang="en", show_qos=True, show_rising_stars=False,
-            show_au=False, show_usa=False, show_foreign_us=False, foreign_tickers=None, market_plan=[],
-        )
-check("[5b] a forced exception inside the QoS box is caught - never raised "
-      "to the caller (the call above completing at all proves this)", True)
-check("[5c] ...and the box falls back to a caption rather than crashing "
-      "the whole page", len(_captions) >= 1)
-
-with mock.patch.object(tr, "st") as _fake_st3:
-    _fake_st3.container.side_effect = lambda key=None, **k: mock.MagicMock()
-    with mock.patch.object(rse, "rising_stars_changes", side_effect=RuntimeError("forced rs crash")):
-        tr._render_changes_boxes(
-            enriched=[], lang="en", show_qos=False, show_rising_stars=True,
-            show_au=False, show_usa=False, show_foreign_us=False, foreign_tickers=None, market_plan=[],
-        )
-check("[5d] same non-fatal isolation for a forced exception inside the "
-      "Rising Stars box", True)
-
-with mock.patch.object(tr, "st") as _fake_st4:
-    _container_keys4 = []
-    _fake_st4.container.side_effect = lambda key=None, **k: (
-        _container_keys4.append(key), mock.MagicMock())[1]
-    tr._render_changes_boxes(
-        enriched=[], lang="en", show_qos=False, show_rising_stars=False,
-        show_au=False, show_usa=False, show_foreign_us=False, foreign_tickers=None, market_plan=[],
-    )
-check("[5e] QoS/Rising Stars tabs both gated off -> only the Top 200 box's "
-      "own container is ever created (no dangling qos/rs box in the DOM)",
-      _container_keys4 == ["sdd_chg_top200"])
 
 
 print(f"\nTASK 99 RESULTS: {passed} passed, {failed} failed")

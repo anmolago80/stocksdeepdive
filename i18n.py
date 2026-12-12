@@ -4197,6 +4197,16 @@ EN = {
     ),
     "top100.changes_heading": "What changed since the last selection",
     "top100.changes_none": "No changes since the last selection.",
+    # TASK 99c (Director/owner-directed, 12 Dec 2026): the unified
+    # changes-box selector's own "Top 200" option label/title suffix -
+    # no existing tab is literally labeled this (closest is tab_full,
+    # "Full 200") so it gets its own dedicated key rather than reusing
+    # a mismatched one.
+    "top100.changes_option_top200": "Top 200",
+    # The Rising Stars option's own "not enough history yet" caption -
+    # told apart from "2 runs, genuinely no diff" (both would otherwise
+    # share top100.changes_none's generic wording).
+    "top100.changes_rs_awaiting_second_run": "Changes show after the second nightly run.",
     # Top 100 Commit 5 (25 Sep 2026, owner-reported, industry mock): the
     # compact 3-row changes strip, replacing the old bullet-list keys
     # (changes_new/changes_dropped/changes_would_rank, removed - their
@@ -8369,6 +8379,8 @@ ES = {
     ),
     "top100.changes_heading": "Qué cambió desde la última selección",
     "top100.changes_none": "Sin cambios desde la última selección.",
+    "top100.changes_option_top200": "Top 200",
+    "top100.changes_rs_awaiting_second_run": "Los cambios se muestran después de la segunda ejecución nocturna.",
     # Top 100 Commit 5 (25 Sep 2026, owner-reported, industry mock):
     # matches the EN keys above.
     "top100.changes_strip_new_label": "▲ Nuevas ({n})",
