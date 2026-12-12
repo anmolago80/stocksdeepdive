@@ -275,6 +275,11 @@ REBUILDABLE_TABLES = [
     "earnings_watch",
     "etf_fund_facts",
     "explain_cache", "explain_cache_meta",
+    # TASK 97d (12 Dec 2026) - fx_decision_store.py's last-confirmed
+    # verify_statement_currency() decision per ticker, same "learn-once
+    # cache a later real check naturally re-confirms" shape as trend_
+    # last_good below.
+    "fx_decision_confirmed",
     "health_policy_dataset_cache",
     "insider_fetch_log", "insider_filings",
     "job_status",

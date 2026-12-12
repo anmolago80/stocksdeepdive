@@ -245,17 +245,35 @@ check("nightly_scan.py: the one-off-check branch now sets "
       "_income_df_currency_converted = True after a successful fetch",
       "_income_df_currency_converted = True" in _ns_oneoff_branch[:_ns_oneoff_branch.index("Commit 2 of instruction_financials_income_store")])
 
+# TASK 97d (12 Dec 2026, Director/owner-directed): deep_dive_engine.
+# analyze()'s own peek_cached_bundle()/get_bundle() branches (checked
+# just above, before this task) were replaced entirely by ONE
+# unconditional fundamentals_data.get_bundle() call that reuses auto_
+# compounder_engine._dcf_info_with_verified_currency_override() - the
+# exact same helper the Fair Value tab's own _run_dcf()/_run_
+# canonical_dcf() call - rather than re-deriving the "currency_
+# converted" flag check inline a second time. That helper's own
+# "currency_converted"/"currency_skip_verified" flag check (verified
+# directly by test_director_task35_moat_blend_and_dcf_currency.py and
+# others) is what now gives deep_dive_engine.py the SAME honest-flag
+# guarantee V2 originally fixed here - never assumed, only set when
+# get_bundle() itself confirms the conversion (or the verified-skip)
+# genuinely happened.
 _dd_src = inspect.getsource(deep_dive_engine.analyze)
-_dd_else_branch = _dd_src[_dd_src.index("else:\n        _bundle = fundamentals_data.peek_cached_bundle"):]
+_dd_else_branch = _dd_src[_dd_src.index("else:\n        # TASK 97d"):]
 _dd_else_branch = _dd_else_branch[:_dd_else_branch.index("intrinsic_value, intrinsic_src")]
-check("deep_dive_engine.py: both the peek_cached_bundle() and "
-      "get_bundle() branches read _income_df_currency_converted from "
-      "the bundle's own 'currency_converted' flag after a successful "
-      "fetch - TASK 42 item 1 (8 Nov 2026): this used to set True "
-      "unconditionally, the same dishonesty TASK 40 fixed on the "
-      "fairvalue-path override; now it's only True when get_bundle() "
-      "itself confirms the conversion genuinely happened",
-      _dd_else_branch.count('"currency_converted" in (') == 2)
+check("deep_dive_engine.py: the non-financials-mode branch sources its "
+      "bundle from ONE unconditional fundamentals_data.get_bundle() "
+      "call (replacing the old peek_cached_bundle()/needs_oneoff_check() "
+      "split V2 originally fixed here)",
+      "_bundle = fundamentals_data.get_bundle(ticker)" in _dd_else_branch
+      and "fundamentals_data.peek_cached_bundle(" not in _dd_else_branch)
+check("deep_dive_engine.py: that branch reuses auto_compounder_engine."
+      "_dcf_info_with_verified_currency_override() - the SAME honest, "
+      "bundle-flag-gated currency-conversion check the Fair Value tab's "
+      "own _run_dcf()/_run_canonical_dcf() use - instead of re-deriving "
+      "its own 'currency_converted' flag check a second time",
+      "_dcf_info_with_verified_currency_override(" in _dd_else_branch)
 
 
 print()

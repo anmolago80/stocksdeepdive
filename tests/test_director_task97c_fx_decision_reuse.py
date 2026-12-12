@@ -455,9 +455,15 @@ check("deep_dive_engine.py: resolve_intrinsic_value() is called with fx_decision
 check("deep_dive_engine.py: the financials_income_store branch reads fx_decision "
       "from the store entry itself",
       '_fx_decision = _fin_entry.get("fx_decision")' in _dd_src)
-check("deep_dive_engine.py: the peek_cached_bundle()/get_bundle() branches read "
+# TASK 97d (12 Dec 2026, Director/owner-directed): the old peek_cached_
+# bundle()/get_bundle() two-branch split this check originally counted
+# (one occurrence each) was replaced by ONE unconditional get_bundle()
+# call - see tests/test_director_task97d_dcf_path_parity.py for the
+# fuller wiring/parity proof. Still exactly one occurrence, reading the
+# SAME bundle's own fx_check.
+check("deep_dive_engine.py: the (now single) bundle branch reads "
       "fx_decision from the bundle's own fx_check",
-      _dd_src.count('.get("fx_check") or {}).get("decision")') == 2)
+      _dd_src.count('.get("fx_check") or {}).get("decision")') == 1)
 
 _ace_run_dcf_src = inspect.getsource(ace._run_dcf)
 _ace_run_canon_src = inspect.getsource(ace._run_canonical_dcf)

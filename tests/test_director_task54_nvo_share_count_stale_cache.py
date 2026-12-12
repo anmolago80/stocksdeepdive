@@ -307,13 +307,23 @@ check("auto_compounder_engine.py's [dcf_diag] line now also logs "
 
 
 # ======================================================================
-# CHECK 12-14: FIX - deep_dive_engine.py's peek_cached_bundle() branch
-# now bounds staleness to fundamentals_data's own 24h TTL, reproducing
-# the Director's EXACT reported numbers (130,212s cache_age vs the
-# 24h/86400s TTL).
+# CHECK 12-14 (TASK 97d superseding update, 12 Dec 2026, Director/
+# owner-directed): the original fix here bounded deep_dive_engine.py's
+# OWN peek_cached_bundle() branch to fundamentals_data's 24h TTL with a
+# manual age comparison + discard. TASK 97d replaced that whole branch
+# with ONE unconditional fundamentals_data.get_bundle() call (the exact
+# same call the Fair Value tab's own _run_dcf()/_run_canonical_dcf()
+# already make) - get_bundle() enforces the 24h TTL ITSELF, internally,
+# on every call (see fundamentals_data._read_cache()'s own "age >
+# _CACHE_TTL_SECONDS -> return None -> refetch" logic, checked directly
+# below) - so the staleness bug class this check originally proved
+# fixed (an arbitrarily-old bundle reaching this page's own DCF inputs)
+# is now structurally impossible at this call site, not merely bounded
+# by a caller-side patch that could regress if ever touched again.
 # ======================================================================
 check("sanity: fundamentals_data._CACHE_TTL_SECONDS really is 24h "
-      "(86400s) - the bound reused here, not a new invented threshold",
+      "(86400s) - the bound this whole fix family relies on, not a new "
+      "invented threshold",
       fundamentals_data._CACHE_TTL_SECONDS == 24 * 3600)
 check("the Director's own reported cache_age (130,212s / ~36.2h) "
       "genuinely exceeds that 24h TTL - confirms this is a real, "
@@ -321,24 +331,26 @@ check("the Director's own reported cache_age (130,212s / ~36.2h) "
       130_212 > fundamentals_data._CACHE_TTL_SECONDS)
 
 _analyze_src = inspect.getsource(deep_dive_engine.analyze)
-_peek_branch = _analyze_src[
-    _analyze_src.index("_bundle = fundamentals_data.peek_cached_bundle"):
-]
-_peek_branch = _peek_branch[:_peek_branch.index("intrinsic_value, intrinsic_src")]
-check("deep_dive_engine.analyze()'s peek_cached_bundle() branch now "
-      "compares the peeked bundle's own age against fundamentals_data."
-      "_CACHE_TTL_SECONDS and discards it (sets _bundle = None) when "
-      "older - never a new fetch, just a discard that falls through to "
-      "the pre-existing needs_oneoff_check()/None branches",
-      "_dcf_diag_cache_age > fundamentals_data._CACHE_TTL_SECONDS" in _peek_branch
-      and "_bundle = None" in _peek_branch)
+_bundle_branch = _analyze_src[_analyze_src.index("else:\n        # TASK 97d"):]
+_bundle_branch = _bundle_branch[:_bundle_branch.index("intrinsic_value, intrinsic_src")]
+check("deep_dive_engine.analyze()'s non-financials-mode branch now "
+      "sources its bundle from fundamentals_data.get_bundle() - which "
+      "enforces the 24h TTL internally on every call - not peek_cached_"
+      "bundle() (which deliberately ignores it, by design, for the "
+      "admin audit tool it was originally built for)",
+      "_bundle = fundamentals_data.get_bundle(ticker)" in _bundle_branch
+      and "fundamentals_data.peek_cached_bundle(" not in _bundle_branch)
 
 
 # ======================================================================
-# CHECK 15-16: the staleness bound actually changes behaviour end-to-
-# end for a 36h-old bundle (Director's exact shape) vs a 1h-old one,
-# exercised directly against fundamentals_data.peek_cached_bundle()'s
-# real cache-file format (not just the source-inspection proof above).
+# CHECK 15-16 (TASK 97d superseding update): the staleness bound this
+# check originally exercised end-to-end against deep_dive_engine.py's
+# own now-removed manual discard logic is instead proven directly
+# against the shared primitive deep_dive_engine.py now relies on -
+# fundamentals_data._read_cache(), the exact function get_bundle()
+# itself calls to decide "reuse the disk cache, or refetch" - for a
+# 36h-old bundle (Director's exact shape) vs a 1h-old one, exercised
+# against the real cache-file format (not just source inspection).
 # ======================================================================
 def _write_fake_bundle_cache(ticker, age_seconds, income_df):
     fetched_at = (
@@ -366,27 +378,40 @@ def _write_fake_bundle_cache(ticker, age_seconds, income_df):
         json.dump(obj, f)
 
 
-# A stale (36h) bundle is PEEKED (peek_cached_bundle ignores the TTL,
-# by design - unchanged), but the fixed branch logic above discards it
-# based on its own age.
+# A stale (36h) bundle is still returned unchanged by peek_cached_
+# bundle() (ignores the TTL, by design - unchanged, still used by the
+# owner-only admin audit tool it was built for), but _read_cache() -
+# the function get_bundle() itself calls on every invocation - refuses
+# it: deep_dive_engine.py no longer needs its own discard logic at all,
+# since it now goes through get_bundle(), never peek_cached_bundle().
 _write_fake_bundle_cache("TASK54STALE", 36 * 3600, _mk_income_df(999_999))
 _stale_peek = fundamentals_data.peek_cached_bundle("TASK54STALE")
 check("sanity: peek_cached_bundle() itself still returns the 36h-old "
       "bundle unchanged (its own documented TTL-ignoring behaviour, "
-      "untouched by this fix - the discard happens in the CALLER)",
+      "untouched by this fix - deep_dive_engine.py simply no longer "
+      "calls this function for a non-financials-mode ticker)",
       _stale_peek is not None)
 _stale_age = (
     datetime.datetime.now(datetime.timezone.utc)
     - datetime.datetime.fromisoformat(_stale_peek["meta"]["fetched_at"])
 ).total_seconds()
-check("...and that bundle's own age (as deep_dive_engine.py's "
-      "[dcf_diag] cache_age field would compute it) exceeds the 24h "
-      "TTL, so the fixed caller-side check now discards it",
+check("...and that bundle's own age exceeds the 24h TTL",
       _stale_age > fundamentals_data._CACHE_TTL_SECONDS)
+check("fundamentals_data._read_cache() - the function get_bundle() "
+      "itself calls to decide whether to reuse the disk cache or "
+      "refetch - refuses this same 36h-old cache file outright (returns "
+      "None), so a get_bundle() call for this ticker would refetch "
+      "rather than silently reuse it, structurally closing the "
+      "staleness bug class this check originally proved fixed",
+      fundamentals_data._read_cache("TASK54STALE") is None)
 
 # A fresh (1h) bundle for a different ticker is still used normally -
 # the fix must not discard a genuinely fresh cache entry.
 _write_fake_bundle_cache("TASK54FRESH", 1 * 3600, _mk_income_df(999_999))
+check("fundamentals_data._read_cache() DOES reuse a genuinely fresh "
+      "(1h-old) cache entry - get_bundle() still serves it without a "
+      "new fetch, same as before this task",
+      fundamentals_data._read_cache("TASK54FRESH") is not None)
 _fresh_peek = fundamentals_data.peek_cached_bundle("TASK54FRESH")
 _fresh_age = (
     datetime.datetime.now(datetime.timezone.utc)

@@ -1241,6 +1241,29 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
     # own live-hook equivalent already captures this same value as
     # `intrinsic_src` and surfaces it as the row's "Intrinsic Source".
     # Now used below the same way.
+    # TASK 97d (12 Dec 2026, Director/owner-directed, URGENT - VALE live
+    # case): when this ticker's own income-fetch logic above didn't run
+    # tonight (needs_oneoff_check() didn't fire, and it isn't financials-
+    # mode), _fx_decision is still None here, which used to mean dcf_
+    # intrinsic_value() self-verifies with NO income_df at all (income_
+    # df is also None in that case) and silently defaults to "convert_
+    # unverified" - even on a night the Fair Value tab's own fresh
+    # fundamentals_data.get_bundle() fetch for the SAME ticker correctly
+    # resolved "skip" or "convert" with real evidence (VALE, 12 Dec:
+    # Fair Value "skip", this scan path "convert_unverified" - wrongly
+    # shrinking its FCF by the full USD/BRL rate). _attach_moat()'s own
+    # moat_engine.compute_moat() call already pays for/caches a get_
+    # bundle() fetch for virtually every ticker scanned tonight - this
+    # is a free, zero-added-network-call read of that SAME bundle's own
+    # fx_check decision (a property of how this ticker reports, not of
+    # which specific fetch pulled the numbers - equally valid applied to
+    # this function's own separately-fetched cashflow_df/income_df as
+    # to the bundle's own).
+    if _fx_decision is None and not _financials_mode_live:
+        _fx_bundle = fundamentals_data.get_bundle(ticker)
+        if _fx_bundle:
+            _fx_decision = ((_fx_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
+
     intrinsic, ivsrc, _g, iv_meta = resolve_intrinsic_value(
         ticker, quality, info=info, cashflow_df=cashflow_df,
         # Stage 1a (3 Oct 2026, Director-directed): trading_currency_
@@ -1252,6 +1275,24 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
         income_df=income_df,
         income_df_currency_converted=_income_df_currency_converted,
         fx_decision=_fx_decision,
+    )
+
+    # TASK 97d (12 Dec 2026, Director/owner-directed) - the SAME
+    # [dcf_diag] line deep_dive_engine.analyze()/auto_compounder_
+    # engine.py's own _run_canonical_dcf() already emit for the exact
+    # same resolve_intrinsic_value() call, named path=nightly here, so
+    # the three paths' inputs can be compared directly for the same
+    # ticker on the same night.
+    print(
+        f"[dcf_diag] {ticker} path=nightly price={current_price} "
+        f"iv={intrinsic} growth={_g} growth_source={iv_meta.get('growth_source')} "
+        f"discount={iv_meta.get('discount_rate_used')} "
+        f"fcf_base={iv_meta.get('fcf_used')} "
+        f"shares={info.get('sharesOutstanding')} shares_used={iv_meta.get('shares_used')} "
+        f"share_source={iv_meta.get('share_count_source')} "
+        f"fin_ccy={(info.get('financialCurrency') or '').upper()} "
+        f"listing_ccy={fcf_valuation_engine.trading_currency_for(ticker, info)} "
+        f"fx={iv_meta.get('fx_rate_used')} fx_decision={_fx_decision}"
     )
 
     # Stage 1b (3 Oct 2026, Director-directed, section 6 carry-over) -

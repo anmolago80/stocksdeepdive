@@ -72,6 +72,7 @@ import yfinance as yf
 
 import capm_engine
 import financials_classifier
+import fx_decision_store
 import share_class_engine
 
 # Growth-never-zero rewrite (owner-directed, 30 Sep 2026): same per-module
@@ -717,8 +718,30 @@ def verify_statement_currency(ticker, info, income_df, fin_ccy, listing_ccy, log
         except ZeroDivisionError:
             ratio = None
 
+    # TASK 97d (12 Dec 2026, Director/owner-directed, URGENT - VALE live
+    # case): no evidence THIS call (income_df missing/empty, or info[
+    # "totalRevenue"] unavailable) used to always default to "convert_
+    # unverified" here, even when an EARLIER call for this SAME ticker,
+    # on a different page/path, already confirmed the real answer with
+    # real revenue data - exactly VALE's own 12 Dec disagreement: the
+    # Fair Value tab's fresh fundamentals_data.get_bundle() fetch
+    # correctly resolved "skip", while the SAME night's nightly scan
+    # path (whose own income_df is only fetched when needs_oneoff_
+    # check() happens to fire) had no income_df at all and silently
+    # fell back to "convert_unverified" - the exact same double-
+    # conversion shape TASK 97 originally fixed, just reached a
+    # different way. fx_decision_store.get_confirmed_decision() is a
+    # persisted "skip"/"convert" from the last call that DID have real
+    # evidence (see that module's own docstring) - reused here instead
+    # of guessing, whenever one exists.
+    reused_from_persisted = False
     if ratio is None:
-        decision = "convert_unverified"
+        _persisted = fx_decision_store.get_confirmed_decision(ticker)
+        if _persisted is not None:
+            decision = _persisted["decision"]
+            reused_from_persisted = True
+        else:
+            decision = "convert_unverified"
     elif 0.8 <= ratio <= 1.25:
         decision = "convert"
     else:
@@ -728,11 +751,23 @@ def verify_statement_currency(ticker, info, income_df, fin_ccy, listing_ccy, log
         else:
             decision = "convert_ambiguous"
 
+    # Persist every EVIDENCE-BACKED decision ("skip"/"convert" only -
+    # fx_decision_store.record_confirmed_decision() itself no-ops for
+    # "convert_unverified"/"convert_ambiguous", both reached for LACK of
+    # (or ambiguous) evidence, so there's nothing confirmed to persist
+    # there) so a later no-evidence call on ANY path can reuse it, per
+    # the comment above. Never re-persisted when THIS call itself only
+    # reused a prior confirmation - that would overwrite its real
+    # confirmed_at with a call that brought no new evidence of its own.
+    if not reused_from_persisted:
+        fx_decision_store.record_confirmed_decision(ticker, decision, ratio=ratio)
+
     if log is not None:
         log(
             f"[fx_check] {ticker} fin_ccy={fin_ccy} list_ccy={listing_ccy} "
             f"info_totalRevenue={info_total_revenue} stmt_revenue={stmt_revenue} "
-            f"ratio={round(ratio, 4) if ratio is not None else None} decision={decision}"
+            f"ratio={round(ratio, 4) if ratio is not None else None} decision={decision} "
+            f"reused_persisted={reused_from_persisted}"
         )
 
     return {

@@ -230,15 +230,25 @@ _bundle_not_converted = {
 
 import inspect
 _dd_src = inspect.getsource(deep_dive_engine.analyze)
-_dd_else_branch = _dd_src[_dd_src.index("else:\n        _bundle = fundamentals_data.peek_cached_bundle"):]
+_dd_else_branch = _dd_src[_dd_src.index("else:\n        # TASK 97d"):]
 _dd_else_branch = _dd_else_branch[:_dd_else_branch.index("intrinsic_value, intrinsic_src")]
-check("deep_dive_engine.py's peek_cached_bundle() branch reads "
-      "'currency_converted' from the bundle's own meta.flags, not an "
-      "unconditional True",
-      '"currency_converted" in (' in _dd_else_branch
-      and _dd_else_branch.count('"currency_converted" in (') == 2)
+# TASK 97d (12 Dec 2026, Director/owner-directed): the peek_cached_
+# bundle() branch this check originally covered was replaced by ONE
+# unconditional fundamentals_data.get_bundle() call that reuses auto_
+# compounder_engine._dcf_info_with_verified_currency_override() (the
+# Fair Value tab's own helper) instead of re-deriving its own
+# 'currency_converted' flag check inline - see test_audit_c1_income_
+# df_currency_double_conversion.py's own matching update for the fuller
+# wiring proof. The guarantee this check cares about (never assume
+# True unconditionally) still holds - now enforced by that shared
+# helper rather than by inline code in this function.
+check("deep_dive_engine.py's non-financials-mode branch reuses auto_"
+      "compounder_engine._dcf_info_with_verified_currency_override() - "
+      "the SAME bundle-flag-gated currency check the Fair Value tab "
+      "uses - rather than reading 'currency_converted' unconditionally",
+      "_dcf_info_with_verified_currency_override(" in _dd_else_branch)
 check("the OLD unconditional 'income_df_currency_converted = True' "
-      "assignment is gone from both branches",
+      "assignment is gone from this branch",
       "_income_df_currency_converted = True" not in _dd_else_branch)
 print("[task42_check3_deepdive_honest_flag_source] deep_dive_engine.py's "
       "own non-financials-store branches now read the bundle's real "
