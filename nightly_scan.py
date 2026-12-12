@@ -2802,6 +2802,13 @@ def run_rising_stars_job(log=print, run_night=None, now=None):
         "passed_all_count": result["passed_all_count"],
         "errors": result["errors"],
     })
+    # TASK 98c (Director-directed, 12 Dec 2026): records tonight's own
+    # Rising Stars list membership - rising_stars_saved_run above keeps
+    # only the latest 2 runs, not enough history for a card's own
+    # "days in list"/"date joined" display (see rising_stars_store.
+    # days_in_list_map()'s own docstring for the streak algorithm).
+    rising_stars_store.record_membership(
+        [r["ticker"] for r in result["ranked"]], run_night)
 
     skipped_total = sum(skipped_reasons.values())
     skip_detail = ", ".join(f"{v} {k}" for k, v in sorted(skipped_reasons.items())) or "none"

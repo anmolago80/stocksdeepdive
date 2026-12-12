@@ -4367,6 +4367,13 @@ EN = {
     "top100.rising_stars_gate_cash_runway": "Cash runway",
     "top100.rising_stars_gate_dilution": "Dilution",
     "top100.rising_stars_gate_no_data": "No data",
+    "top100.rising_stars_not_yet_scored_heading": "Not yet scored",
+    "top100.rising_stars_not_yet_scored_caption": (
+        "These companies passed every Rising Stars gate but haven't been "
+        "rated by our AI model yet."
+    ),
+    "top100.rising_stars_scoring_pending": "Scoring pending",
+    "top100.rising_stars_days_in_list": "{days} day(s) in list",
     "top100.col_ticker": "Ticker",
     "top100.col_company": "Company",
     "top100.col_reason": "Reason",
@@ -8487,6 +8494,13 @@ ES = {
     "top100.rising_stars_gate_cash_runway": "Autonomía de caja",
     "top100.rising_stars_gate_dilution": "Dilución",
     "top100.rising_stars_gate_no_data": "Sin datos",
+    "top100.rising_stars_not_yet_scored_heading": "Aún no evaluadas",
+    "top100.rising_stars_not_yet_scored_caption": (
+        "Estas empresas superaron todos los filtros de Rising Stars pero "
+        "nuestro modelo de IA todavía no las ha evaluado."
+    ),
+    "top100.rising_stars_scoring_pending": "Evaluación pendiente",
+    "top100.rising_stars_days_in_list": "{days} día(s) en la lista",
     "top100.col_ticker": "Ticker",
     "top100.col_company": "Empresa",
     "top100.col_reason": "Motivo",

@@ -282,7 +282,7 @@ REBUILDABLE_TABLES = [
     "newsletter_ip_sends", "newsletter_sends",
     "quote_rejections",
     "rising_stars_income_cache", "rising_stars_income_fetch_failures",
-    "rising_stars_info_failure_nights",
+    "rising_stars_info_failure_nights", "rising_stars_membership_history",
     "rising_stars_rescore_queue", "rising_stars_saved_run", "rising_stars_snapshot",
     "sector_cache",
     "snapshots",
