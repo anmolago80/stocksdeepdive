@@ -2120,6 +2120,7 @@ def dcf_intrinsic_value(
     diluted_shares_override=None,
     income_df=None,
     income_df_currency_converted=False,
+    fx_decision=None,
 ):
     """
     Returns (intrinsic_value_per_share, growth_rate_used, meta).
@@ -2145,20 +2146,51 @@ def dcf_intrinsic_value(
     changes) means `income_df` - if given - is still in REPORTING
     (financial statement) currency, exactly like `cashflow_df` always
     is, so the currency-conversion block below applies to it normally.
-    True means the caller already read financials_income_store's own
-    `currency_converted` flag for this exact table and it was True - the
-    net-income base below is therefore ALREADY in listing currency (see
-    financials_income_store.py's own module docstring on what that flag
-    means) and must NOT be converted a second time. Only ever True when
-    financials_classifier.is_financials_store_live() (the switch) is ON
-    AND the base actually came from financials_income_store (set by
-    nightly_scan.py/deep_dive_engine.py/financials_dry_run.py's own
-    income_df-sourcing blocks, never by this function itself) - a caller
-    on the pre-existing one-off-check fetch path (fundamentals_data.
-    get_bundle(), itself already listing-currency-converted) still
-    leaves this False, deliberately, since fixing that pre-existing,
-    switch-independent double-conversion is explicitly out of this
-    addendum's scope ("Switch OFF: change nothing").
+    True means the caller already read a store/bundle's own
+    `currency_converted`-equivalent flag for this exact `income_df` table
+    and it was True - the net-income/EBITDA-bridge base below is
+    therefore ALREADY in listing currency and must NOT be converted a
+    second time (see financials_income_store.py's own module docstring,
+    and fundamentals_data.get_bundle()'s own "currency_converted"/
+    "currency_skip_verified" flags, for what "already converted" means
+    for each caller's own table). Set by nightly_scan.py/deep_dive_
+    engine.py/financials_dry_run.py/auto_compounder_engine.py's own
+    income_df-sourcing blocks, never by this function itself.
+
+    TASK 97c (12 Dec 2026, Director-directed, CSL.AX regression):
+    `income_df_currency_converted` ALSO now gates whether this function
+    may call verify_statement_currency() ITSELF at all (see fx_decision
+    just below) - a caller whose `income_df` was already converted
+    upstream must never hand it back in for a fresh currency check, since
+    comparing an already-converted income_df's revenue against info[
+    "totalRevenue"] (still in financialCurrency) naturally lands near the
+    fx rate and is wrongly read as "already in listing currency" - the
+    exact bug that silently stopped converting `cashflow_df` (a SEPARATE
+    table from income_df, fetched independently by every caller, never
+    pre-converted by anything) for CSL.AX's "deepdive" path. When this is
+    True and no fx_decision is given, this function trusts neither
+    income_df nor re-derives anything from it - it simply defaults to the
+    same "convert" behaviour every pre-TASK-97 caller always had (safe:
+    `cashflow_df` is never pre-converted by any caller), flagged
+    "fx_unverified" purely for disclosure.
+
+    fx_decision (TASK 97c, 12 Dec 2026, Director-directed): the
+    verify_statement_currency() decision ALREADY made once, on this
+    ticker's RAW (pre-conversion) statements, by whichever caller has a
+    fundamentals_data.get_bundle()-style bundle on hand (bundle["meta"]
+    ["fx_check"]["decision"]) or a financials_income_store entry that
+    recorded one - "convert" | "skip" | "convert_unverified" |
+    "convert_ambiguous", same vocabulary verify_statement_currency()
+    itself returns. None (the default) means no such decision is
+    available - this function falls back to calling verify_statement_
+    currency() itself (only when `income_df_currency_converted` is False;
+    see above), exactly as it did before this parameter existed. When
+    given, this function NEVER calls verify_statement_currency() again -
+    the whole point is ONE decision per ticker, computed once on raw
+    statements, reused by every path (fcf_valuation_engine.
+    verify_statement_currency()'s own docstring) instead of re-derived
+    from a table whose own currency state this function has no way to
+    verify.
 
     intrinsic_value is 0 when FCF or shares are unavailable/non-positive, so
     callers can fall back to another method.
@@ -2569,22 +2601,51 @@ def dcf_intrinsic_value(
             meta.get("fcf_source") == "net_income_financials"
             or meta.get("fcf_base_source") == "ebitda_bridge"
         )
-        # TASK 97 (10 Dec 2026, Director-directed, VALE live case):
-        # verify_statement_currency() checks whether fin_ccy is even
-        # trustworthy for THIS ticker's statements before converting -
-        # see that function's own docstring above. Only runs when this
-        # block would otherwise convert (fin_ccy != listing_ccy and not
-        # already converted upstream) - a caller that never passes
-        # income_df (every pre-TASK-97 caller) gets "convert_unverified"
-        # back, which converts exactly as before, so nothing changes for
-        # them beyond the new, purely informational meta flag.
+        # TASK 97c (12 Dec 2026, Director-directed, CSL.AX regression):
+        # ONE decision per ticker, reused - never re-derived from a table
+        # whose own currency state this function can't verify:
+        #   - fx_decision given -> trust it outright, never call verify_
+        #     statement_currency() at all (the caller already ran it
+        #     once, on raw statements, in fundamentals_data.get_bundle()
+        #     or a financials_income_store entry - see this function's
+        #     own fx_decision docstring).
+        #   - fx_decision is None AND income_df_currency_converted is
+        #     False -> this function may verify for itself, exactly as
+        #     TASK 97 shipped it (a direct caller with genuinely raw
+        #     statements, e.g. deep_dive_engine.py's financials-mode-off
+        #     branches before this task).
+        #   - fx_decision is None AND income_df_currency_converted is
+        #     True -> NEVER self-verify (income_df is already converted -
+        #     re-checking it against info["totalRevenue"] would compare
+        #     an already-converted figure to a still-financialCurrency
+        #     one, landing near the fx rate and wrongly reading "skip" -
+        #     the exact CSL.AX bug). Falls through to the same
+        #     "convert_unverified" default every pre-TASK-97 caller
+        #     always had - safe, since cashflow_df (what fcf actually is,
+        #     here, for every path except net_income_financials/ebitda_
+        #     bridge - see _already_converted above) is never pre-
+        #     converted by any caller.
         _fx_check = None
-        if fin_ccy and listing_ccy and fin_ccy != listing_ccy and not _already_converted:
+        if fx_decision is not None:
+            _fx_check = {"decision": fx_decision}
+        elif fin_ccy and listing_ccy and fin_ccy != listing_ccy and not income_df_currency_converted:
             _fx_check = verify_statement_currency(ticker, info, income_df, fin_ccy, listing_ccy)
-        if _fx_check is not None and _fx_check["decision"] == "skip":
+        _fx_decision_resolved = _fx_check["decision"] if _fx_check is not None else "convert_unverified"
+
+        if _already_converted:
+            # Addendum 2 item 1: distinct from "no conversion needed"
+            # (same currency, fx_converted stays None) - this tells a
+            # caller the base WAS in a different currency but the
+            # conversion already happened upstream, once, in the store.
+            # Takes priority over _fx_decision_resolved: this fcf came
+            # FROM income_df itself, whose own already-converted state
+            # is a settled fact regardless of what the (unrelated)
+            # cashflow_df-oriented decision says.
+            meta["fx_converted_upstream"] = f"{fin_ccy}->{listing_ccy}"
+        elif _fx_decision_resolved == "skip" and fin_ccy and listing_ccy and fin_ccy != listing_ccy:
             meta["fx_converted_upstream"] = f"{fin_ccy}->{listing_ccy}"
             meta["fx_check_skip_verified"] = True
-        elif fin_ccy and listing_ccy and fin_ccy != listing_ccy and not _already_converted:
+        elif fin_ccy and listing_ccy and fin_ccy != listing_ccy:
             _fx, _fx_src = fx_rate(fin_ccy, listing_ccy)
             if _fx is None:
                 # Exchange-rate fallback-of-1 fix (3 Oct 2026, Director-
@@ -2607,16 +2668,10 @@ def dcf_intrinsic_value(
             meta["fx_rate_used"] = round(_fx, 4)
             if _fx_src == "fallback":
                 meta["fx_fallback"] = True
-            if _fx_check is not None and _fx_check["decision"] == "convert_unverified":
+            if _fx_decision_resolved == "convert_unverified":
                 meta["fx_unverified"] = True
-            elif _fx_check is not None and _fx_check["decision"] == "convert_ambiguous":
+            elif _fx_decision_resolved == "convert_ambiguous":
                 meta["fx_ambiguous"] = True
-        elif _already_converted:
-            # Addendum 2 item 1: distinct from "no conversion needed"
-            # (same currency, fx_converted stays None) - this tells a
-            # caller the base WAS in a different currency but the
-            # conversion already happened upstream, once, in the store.
-            meta["fx_converted_upstream"] = f"{fin_ccy}->{listing_ccy}"
 
         # --- Discount rate (CAPM, per stock) --------------------------------
         if discount_rate is not None:

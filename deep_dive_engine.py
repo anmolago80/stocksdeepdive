@@ -322,6 +322,18 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
     # to resolve currency from saves UNCONVERTED, so this is never
     # assumed True just because the table came from the store.
     _income_df_currency_converted = False
+    # TASK 97c (12 Dec 2026, Director-directed, CSL.AX regression): the
+    # ONE verify_statement_currency() decision already made, once, on
+    # this ticker's RAW statements - reused here instead of letting
+    # dcf_intrinsic_value() re-derive it from whichever income_df this
+    # branch below happens to hand it (which may already be converted,
+    # or partially converted, in ways _income_df_currency_converted's
+    # own flag check above doesn't always catch - see that root cause
+    # in fcf_valuation_engine.dcf_intrinsic_value()'s own fx_decision
+    # docstring). None (unset) whenever no bundle/store entry with a
+    # recorded decision is available on this path - dcf_intrinsic_
+    # value() then falls back to its own pre-existing behaviour.
+    _fx_decision = None
     # TASK 34 item 2 (5 Nov 2026, ELS.AX live case): best-effort cache-
     # age proxy for the [dcf_diag] log below - only set when a cached
     # fundamentals bundle happens to be read on this path anyway (the
@@ -335,6 +347,7 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
         if _fin_entry is not None:
             income_df = _fin_entry["income"]
             _income_df_currency_converted = bool(_fin_entry.get("currency_converted"))
+            _fx_decision = _fin_entry.get("fx_decision")
         elif not financials_income_store.deep_dive_attempted_recently(ticker):
             income_df = financials_income_store.fetch_for_deep_dive(ticker)
             if income_df is not None:
@@ -342,6 +355,7 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
                 _income_df_currency_converted = (
                     bool(_fetched_entry.get("currency_converted")) if _fetched_entry is not None else False
                 )
+                _fx_decision = _fetched_entry.get("fx_decision") if _fetched_entry is not None else None
         else:
             income_df = None
     else:
@@ -408,6 +422,12 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
                 _income_df_currency_converted = "currency_converted" in (
                     (_bundle.get("meta") or {}).get("flags") or []
                 )
+                # TASK 97c (12 Dec 2026, Director-directed, CSL.AX
+                # regression): the bundle's own raw-statement decision,
+                # reused directly rather than re-derived from this
+                # (possibly already-converted) income_df - see this
+                # function's own _fx_decision comment above.
+                _fx_decision = ((_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
         elif fcf_valuation_engine.needs_oneoff_check(cashflow_df):
             # Step 4 one-off detection, Deep Dive path (Commit 2 of
             # instruction_dcf_unreliable_pool_step4_nightly.md, owner-
@@ -431,6 +451,10 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
                 _income_df_currency_converted = "currency_converted" in (
                     (_oneoff_bundle.get("meta") or {}).get("flags") or []
                 )
+                # TASK 97c (12 Dec 2026, Director-directed, CSL.AX
+                # regression): same reused-decision fix as the
+                # peek_cached_bundle() branch above.
+                _fx_decision = ((_oneoff_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
         else:
             income_df = None
     # Stage 1a (3 Oct 2026, Director-directed): trading_currency_for()
@@ -446,6 +470,7 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
         growth_rate=growth_rate, manual_fcf=manual_fcf,
         income_df=income_df,
         income_df_currency_converted=_income_df_currency_converted,
+        fx_decision=_fx_decision,
     )
 
     # TASK 34 item 2 (5 Nov 2026, ELS.AX live case, Director-approved:

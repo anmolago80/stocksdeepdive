@@ -367,7 +367,26 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # real EPS/PE/Fair Value change for any ticker whose tier-3 divisor,
 # median parity, or ADR correction was affected, so the cache must
 # invalidate.
-ENGINE_VERSION = 61
+#
+# TASK 97c (12 Dec 2026, Director-directed, CSL.AX regression): TASK
+# 97's own fix had a gap - fcf_valuation_engine.dcf_intrinsic_value()
+# could still call verify_statement_currency() on an income_df a
+# caller had ALREADY converted upstream (get_bundle(), a financials_
+# income_store entry, ...), comparing an already-converted revenue
+# against info["totalRevenue"] (still in financialCurrency) - the
+# ratio naturally lands near the fx rate and is wrongly read as
+# "already in listing currency", silently un-converting the (never
+# pre-converted) cashflow-based FCF. New fx_decision parameter on
+# dcf_intrinsic_value()/resolve_intrinsic_value(): the ONE decision
+# get_bundle()/financials_income_store already made on raw statements,
+# threaded through every caller (auto_compounder_engine, deep_dive_
+# engine, nightly_scan, financials_dry_run, reverse_dcf_engine) instead
+# of ever re-derived from a possibly-already-converted table. A real
+# FCF/EPS/PE/Fair Value/MOS change for any ticker whose statements are
+# genuinely foreign-currency (CSL.AX/RMD.AX-style) and whose Deep
+# Dive/nightly-scan path previously under-converted them, so the cache
+# must invalidate.
+ENGINE_VERSION = 62
 
 
 def _valuation_source_hash():
@@ -3050,6 +3069,14 @@ def _run_dcf(bundle, ticker, discount_rate=None, perpetual_rate=None, growth_rat
         # passed through so the financials-mode/EBITDA-bridge income_df
         # -based FCF paths don't double-convert either.
         income_df_currency_converted=_income_df_currency_converted,
+        # TASK 97c (12 Dec 2026, Director-directed, CSL.AX regression):
+        # the ONE decision get_bundle() already made on this ticker's
+        # RAW statements - reused here instead of letting dcf_intrinsic_
+        # value() re-derive it from bundle["income"] (which may already
+        # be converted, or partially converted, in ways income_df_
+        # currency_converted's own flag check doesn't always catch - see
+        # that parameter's own docstring for the CSL.AX root cause).
+        fx_decision=((bundle.get("meta") or {}).get("fx_check") or {}).get("decision"),
     )
     if not result:
         return {
@@ -3221,6 +3248,10 @@ def _run_canonical_dcf(bundle, ticker, discount_rate=None, perpetual_rate=None,
         # everywhere").
         income_df=bundle.get("income"),
         income_df_currency_converted=_income_df_currency_converted,
+        # TASK 97c (12 Dec 2026, Director-directed, CSL.AX regression):
+        # same reused-decision fix as _run_dcf() above - see that
+        # function's own comment for the full reasoning.
+        fx_decision=((bundle.get("meta") or {}).get("fx_check") or {}).get("decision"),
     )
     if not result:
         return None

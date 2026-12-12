@@ -138,9 +138,25 @@ def compute(
     growth_rate=None,
     manual_fcf=None,
     growth_years=DEFAULT_GROWTH_YEARS,
+    income_df=None,
+    income_df_currency_converted=False,
+    fx_decision=None,
 ):
     """
     Reverse-DCF "what the price implies" for one ticker.
+
+    income_df / income_df_currency_converted / fx_decision (TASK 97c,
+    12 Dec 2026, Director-directed): pure passthrough to fcf_valuation_
+    engine.dcf_intrinsic_value() - see that function's own docstrings.
+    All default to their pre-existing values (None/False/None) for
+    every caller that predates this - this reverse-DCF card used to
+    always self-verify its own currency decision from scratch (no
+    income_df at all), which is SAFE (never double-converts, since it
+    never had an already-converted table to begin with) but could
+    reach a different fx decision than the SAME ticker's on-screen
+    Intrinsic Value/MOS figure whenever the real decision is "skip" -
+    passing the caller's own already-resolved inputs keeps this card
+    consistent with whichever figure it's meant to explain.
 
     discount_rate/perpetual_rate/growth_rate/manual_fcf are the SAME
     optional overrides fcf_valuation_engine.dcf_intrinsic_value() and
@@ -209,6 +225,9 @@ def compute(
         growth_rate=growth_rate,
         growth_years=growth_years,
         manual_fcf=manual_fcf,
+        income_df=income_df,
+        income_df_currency_converted=income_df_currency_converted,
+        fx_decision=fx_decision,
     )
 
     fcf_per_share = meta.get("fcf_per_share_used")

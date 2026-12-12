@@ -263,6 +263,12 @@ def compute_shadow_row(ticker, company_name, price, info, cashflow_df, currency,
     # per-entry, never hardcoded True just because it came from the
     # store.
     _income_df_currency_converted = bool(entry.get("currency_converted")) if entry is not None else False
+    # TASK 97c (12 Dec 2026, Director-directed, CSL.AX regression): the
+    # store entry's own recorded decision, reused rather than re-derived
+    # from shadow_income_df (which may already be converted) - see
+    # fcf_valuation_engine.dcf_intrinsic_value()'s own fx_decision
+    # docstring.
+    _fx_decision = entry.get("fx_decision") if entry is not None else None
 
     with _switch_on():
         shadow_iv, _shadow_growth, shadow_meta = fcf_valuation_engine.dcf_intrinsic_value(
@@ -270,6 +276,7 @@ def compute_shadow_row(ticker, company_name, price, info, cashflow_df, currency,
             discount_rate=discount_rate, perpetual_rate=perpetual_rate,
             growth_rate=growth_rate, manual_fcf=manual_fcf, income_df=shadow_income_df,
             income_df_currency_converted=_income_df_currency_converted,
+            fx_decision=_fx_decision,
         )
 
     shadow_mode = bool(shadow_meta.get("is_financials_mode"))

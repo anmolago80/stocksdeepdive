@@ -92,13 +92,23 @@ def _atomic_write(path, obj):
 
 
 def save(ticker, income_df, currency=None, source="yfinance", latest_cf_period=None,
-         currency_converted=True, fetched_at=None):
+         currency_converted=True, fetched_at=None, fx_decision=None):
     """Writes (or overwrites) this ticker's entry. `income_df` is stored
     via the SAME serialisation fundamentals_data.get_bundle()'s own cache
     uses (_df_to_json/_df_from_json), per this task's own requirement -
     one shared format, not a second copy of the same logic. A fresh
     save() always clears any prior `stale` flag - this IS the refresh
-    landing (see refresh_if_newer()'s own docstring)."""
+    landing (see refresh_if_newer()'s own docstring).
+
+    fx_decision (TASK 97c, 12 Dec 2026, Director-directed): the
+    verify_statement_currency() decision this entry's `income` was
+    saved under ("convert"/"skip"/"convert_unverified"/
+    "convert_ambiguous"), when the caller computed one - see
+    _save_direct_fetch()'s own docstring. None (the default) for a
+    caller that reused an already-resolved bundle without its own fresh
+    check (same "fx_decision not available -> safe default" contract
+    fcf_valuation_engine.dcf_intrinsic_value()'s own fx_decision
+    parameter documents)."""
     if income_df is None or getattr(income_df, "empty", True):
         return
     payload = {
@@ -106,6 +116,7 @@ def save(ticker, income_df, currency=None, source="yfinance", latest_cf_period=N
         "income": fundamentals_data._df_to_json(income_df),
         "currency": currency,
         "currency_converted": bool(currency_converted),
+        "fx_decision": fx_decision,
         "source": source,
         "latest_cf_period": latest_cf_period,
         "fetched_at": fetched_at or datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -324,7 +335,8 @@ def _save_direct_fetch(ticker, income_df, bundle, source):
             ticker, info, income_df, fin_ccy, listing_ccy
         )
     if fx_check_result is not None and fx_check_result["decision"] == "skip":
-        save(ticker, income_df, currency=listing_ccy, source=source, currency_converted=True)
+        save(ticker, income_df, currency=listing_ccy, source=source, currency_converted=True,
+             fx_decision="skip")
         return income_df
     if fin_ccy and listing_ccy:
         if fin_ccy != listing_ccy:
@@ -333,7 +345,8 @@ def _save_direct_fetch(ticker, income_df, bundle, source):
             )
         else:
             converted, converted_ok = income_df, True
-        save(ticker, converted, currency=listing_ccy, source=source, currency_converted=converted_ok)
+        save(ticker, converted, currency=listing_ccy, source=source, currency_converted=converted_ok,
+             fx_decision=(fx_check_result["decision"] if fx_check_result is not None else None))
         return converted
     save(ticker, income_df, currency=None, source=f"{source}_unconverted",
          currency_converted=False)
@@ -537,7 +550,14 @@ def run_nightly_prepass(due_universes, log=print, budget=None):
                 )
                 if not _known_stale:
                     save(ticker, cached_income, currency=(bundle.get("info") or {}).get("currency"),
-                         source="yfinance_bundle_cached", currency_converted=True)
+                         source="yfinance_bundle_cached", currency_converted=True,
+                         # TASK 97c (12 Dec 2026, Director-directed): the
+                         # SAME bundle's own raw-statement decision -
+                         # this cached income table was converted (or
+                         # left raw) by get_bundle() under that exact
+                         # decision, so it's the correct one to store
+                         # alongside it.
+                         fx_decision=((bundle.get("meta") or {}).get("fx_check") or {}).get("decision"))
                     outcome_by_ticker[ticker] = "from_store"
                     from_store += 1
                     continue

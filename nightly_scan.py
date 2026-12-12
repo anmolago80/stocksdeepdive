@@ -1111,6 +1111,14 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
     # fundamentals_data.get_bundle() - see that branch's own comment for
     # the double-conversion this closes.
     _income_df_currency_converted = False
+    # TASK 97c (12 Dec 2026, Director-directed, CSL.AX regression): the
+    # ONE verify_statement_currency() decision already made, once, on
+    # this ticker's RAW statements, whenever a source for it is on hand -
+    # see fcf_valuation_engine.dcf_intrinsic_value()'s own fx_decision
+    # docstring for why this must be reused rather than re-derived from
+    # income_df (which may already be converted by the time either
+    # branch below hands it over).
+    _fx_decision = None
     _financials_mode_live = (
         financials_classifier.is_financials_store_live()
         and financials_classifier.is_financials(info, ticker=ticker)
@@ -1120,6 +1128,7 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
         if _store_entry is not None:
             income_df = _store_entry["income"]
             _income_df_currency_converted = bool(_store_entry.get("currency_converted"))
+            _fx_decision = _store_entry.get("fx_decision")
     elif fcf_valuation_engine.needs_oneoff_check(cashflow_df):
         if oneoff_summary_out is not None:
             oneoff_summary_out["candidates"] = oneoff_summary_out.get("candidates", 0) + 1
@@ -1146,6 +1155,16 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
             # USD but list on the ASX (e.g. QBE.AX) lost roughly another
             # full USD->AUD conversion on top of the correct one.
             _income_df_currency_converted = True
+            # TASK 97c (12 Dec 2026, Director-directed, CSL.AX
+            # regression): the bundle's own raw-statement decision,
+            # reused directly instead of letting dcf_intrinsic_value()
+            # re-derive it from this already-converted income_df.
+            # peek_cached_bundle() is a second, zero-network read of the
+            # SAME bundle get_bundle() just cached moments ago (same
+            # pattern as this function's own "Way 1" comment below).
+            _oneoff_bundle = fundamentals_data.peek_cached_bundle(ticker)
+            if _oneoff_bundle:
+                _fx_decision = ((_oneoff_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
             if oneoff_summary_out is not None:
                 oneoff_summary_out["income_fetched"] = oneoff_summary_out.get("income_fetched", 0) + 1
 
@@ -1182,6 +1201,12 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
                     currency=(_ccy_bundle.get("info") or {}).get("currency") if _ccy_bundle else None,
                     source="yfinance_bundle_oneoff",
                     latest_cf_period=_cf_latest_period, currency_converted=True,
+                    # TASK 97c (12 Dec 2026, Director-directed): the SAME
+                    # bundle's own raw-statement decision, reused rather
+                    # than re-derived from this already-converted income
+                    # table later.
+                    fx_decision=((_ccy_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
+                    if _ccy_bundle else None,
                 )
             else:
                 # Way 2 (free): whatever fundamentals bundle already
@@ -1206,6 +1231,9 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
                             currency=(_cached_bundle.get("info") or {}).get("currency"),
                             source="yfinance_bundle_cached",
                             latest_cf_period=_cf_latest_period, currency_converted=True,
+                            # TASK 97c (12 Dec 2026, Director-directed):
+                            # same reused-decision fix as Way 1 above.
+                            fx_decision=((_cached_bundle.get("meta") or {}).get("fx_check") or {}).get("decision"),
                         )
 
     # Audit fix B3 / Fable finding V6 (10 Oct 2026): this was captured
@@ -1223,6 +1251,7 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
         growth_rate=growth_rate, manual_fcf=manual_fcf,
         income_df=income_df,
         income_df_currency_converted=_income_df_currency_converted,
+        fx_decision=_fx_decision,
     )
 
     # Stage 1b (3 Oct 2026, Director-directed, section 6 carry-over) -
@@ -1312,6 +1341,12 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
             currency=fcf_valuation_engine.trading_currency_for(ticker, info),
             discount_rate=discount_rate, perpetual_rate=perpetual_rate,
             growth_rate=growth_rate, manual_fcf=manual_fcf,
+            # TASK 97c (12 Dec 2026, Director-directed): the SAME income_
+            # df/fx_decision resolve_intrinsic_value() just used above -
+            # keeps this card's own currency handling consistent with
+            # the on-screen Intrinsic Value/MOS figure it explains.
+            income_df=income_df, income_df_currency_converted=_income_df_currency_converted,
+            fx_decision=_fx_decision,
         )
     except Exception:
         _reverse_dcf = {"ok": False}

@@ -49,6 +49,7 @@ def resolve_intrinsic_value(
     manual_fcf=None,
     income_df=None,
     income_df_currency_converted=False,
+    fx_decision=None,
 ):
     """
     Resolution order for intrinsic value:
@@ -109,6 +110,10 @@ def resolve_intrinsic_value(
     financials_income_store_and_top200_guard.md, 5 Oct 2026): pure
     passthrough to dcf_intrinsic_value() - see that function's own
     docstring. False (the default) for every caller that predates this.
+
+    fx_decision (TASK 97c, 12 Dec 2026, Director-directed): pure
+    passthrough to dcf_intrinsic_value() - see that function's own
+    docstring. None (the default) for every caller that predates this.
     """
     dcf_value, growth_used, dcf_meta = dcf_intrinsic_value(
         ticker,
@@ -121,6 +126,7 @@ def resolve_intrinsic_value(
         manual_fcf=manual_fcf,
         income_df=income_df,
         income_df_currency_converted=income_df_currency_converted,
+        fx_decision=fx_decision,
     )
     if dcf_value > 0:
         meta = {
