@@ -192,6 +192,21 @@ def _conn():
             queued_at TEXT NOT NULL
         )"""
     )
+    # TASK 90g (12 Dec 2026, owner-directed): one row per ticker whose
+    # income_stmt fetch most recently came back failed/empty in run_
+    # rising_stars_job() - read by rising_stars_engine.income_fetch_
+    # recently_failed() so a ticker Yahoo has nothing for (e.g.
+    # AHTS.OL) is skipped on sight for RISING_STARS_EMPTY_FETCH_SKIP_
+    # DAYS instead of burning a fetch slot on it again every night.
+    # REPLACES any prior row for the same ticker (same "latest only"
+    # shape as rising_stars_income_cache above) - a later SUCCESSFUL
+    # fetch clears the row entirely (see clear_income_fetch_failure()).
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS rising_stars_income_fetch_failures (
+            ticker TEXT PRIMARY KEY,
+            failed_at TEXT NOT NULL
+        )"""
+    )
     return conn
 
 
@@ -309,6 +324,36 @@ def all_income_cache():
         conn.row_factory = sqlite3.Row
         rows = conn.execute("SELECT * FROM rising_stars_income_cache").fetchall()
     return {r["ticker"]: _income_cache_row_to_dict(r) for r in rows}
+
+
+def record_income_fetch_failure(ticker, failed_at):
+    """TASK 90g (12 Dec 2026): upserts `ticker`'s most recent failed/
+    empty income_stmt fetch timestamp - REPLACES any prior row for
+    this ticker, same "latest only" shape as save_income_cache()."""
+    with _conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO rising_stars_income_fetch_failures (ticker, failed_at) "
+            "VALUES (?, ?)", (ticker, failed_at),
+        )
+
+
+def get_income_fetch_failure(ticker):
+    """One ticker's {"ticker", "failed_at"} dict, or None if it has
+    never failed (or its failure row was cleared by a later success)."""
+    with _conn() as conn:
+        conn.row_factory = sqlite3.Row
+        r = conn.execute(
+            "SELECT * FROM rising_stars_income_fetch_failures WHERE ticker = ?", (ticker,)
+        ).fetchone()
+    return {"ticker": r["ticker"], "failed_at": r["failed_at"]} if r else None
+
+
+def clear_income_fetch_failure(ticker):
+    """Removes `ticker`'s failure row, if any - called after a
+    SUCCESSFUL income_stmt fetch so a ticker that failed once but
+    recovers isn't skipped for the rest of the 7-day window."""
+    with _conn() as conn:
+        conn.execute("DELETE FROM rising_stars_income_fetch_failures WHERE ticker = ?", (ticker,))
 
 
 def record_info_failure_night(run_night):

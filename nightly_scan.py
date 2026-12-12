@@ -2585,13 +2585,22 @@ def run_rising_stars_job(log=print, run_night=None, now=None):
     DAYS), or older than the company's own latest reported quarter.
 
     Capped at RISING_STARS_MAX_FETCHES_PER_NIGHT (60), ~RISING_
-    STARS_FETCH_SPACING_SECONDS (3s) apart, STOPS on the very first
-    failed/empty income_stmt response (the same conservative "Yahoo
-    doesn't want more of this tonight" read _yf_call_with_retry's own
-    callers already apply elsewhere), and hard-stops at 01:15 UTC
-    (RISING_STARS_JOB_HARD_STOP_HOUR_UTC:MINUTE_UTC) regardless of
+    STARS_FETCH_SPACING_SECONDS (3s) apart, and hard-stops at 01:15
+    UTC (RISING_STARS_JOB_HARD_STOP_HOUR_UTC:MINUTE_UTC) regardless of
     how far it's gotten - never a caller that can run past its own
     window just because fetches are going well.
+
+    TASK 90g (12 Dec 2026, owner-directed): a single failed/empty
+    income_stmt response only skips THAT ticker (recorded via rising_
+    stars_store.record_income_fetch_failure() and skipped on sight for
+    RISING_STARS_EMPTY_FETCH_SKIP_DAYS - see rising_stars_engine.
+    income_fetch_recently_failed()) - the fetch loop stops early only
+    after RISING_STARS_INCOME_FETCH_CONSECUTIVE_ABORT_THRESHOLD
+    CONSECUTIVE failures (the real "Yahoo is throttling us tonight"
+    signal; any success resets the streak to 0). One ticker Yahoo
+    simply has no data for (e.g. a thinly-traded Oslo listing) used to
+    silently stop every other candidate's fetch that night - it no
+    longer does.
 
     Skips the WHOLE night (fetches nothing) if the main scan logged
     an .info fetch failure warning for any universe tonight
@@ -2642,6 +2651,13 @@ def run_rising_stars_job(log=print, run_night=None, now=None):
     fetched = 0
     cached = 0
     skipped_reasons = {}
+    # TASK 90g (12 Dec 2026, owner-directed): counts ONLY consecutive
+    # fetch failures - a success anywhere resets it to 0. The job now
+    # stops early only once this streak reaches RISING_STARS_INCOME_
+    # FETCH_CONSECUTIVE_ABORT_THRESHOLD (the real "Yahoo is throttling
+    # us tonight" signal); a single failed ticker among otherwise
+    # healthy fetches no longer kills the whole night's run.
+    _consecutive_fetch_failures = 0
 
     def _skip(reason):
         skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
@@ -2657,17 +2673,37 @@ def run_rising_stars_job(log=print, run_night=None, now=None):
         if not rising_stars_engine.income_cache_needs_refresh(cache_entry, current_mrq):
             cached += 1
             continue
+        # TASK 90g: a ticker that came back failed/empty within the
+        # last RISING_STARS_EMPTY_FETCH_SKIP_DAYS is skipped on sight -
+        # no point burning a fetch slot re-trying a ticker Yahoo has
+        # already shown it has nothing for this week (AHTS.OL etc.).
+        failure_entry = rising_stars_store.get_income_fetch_failure(ticker)
+        if rising_stars_engine.income_fetch_recently_failed(failure_entry, now_iso=_clock().isoformat()):
+            _skip("recently_failed")
+            continue
         if fetched >= rising_stars_engine.RISING_STARS_MAX_FETCHES_PER_NIGHT:
             _skip("cap")
             continue
         income_df = _yf_call_with_retry(
             lambda: yf.Ticker(ticker).income_stmt, log, ticker, "rising stars income statement")
         if income_df is None or income_df.empty:
+            _consecutive_fetch_failures += 1
+            rising_stars_store.record_income_fetch_failure(
+                ticker, failed_at=datetime.now(timezone.utc).isoformat())
+            _skip("fetch_failed")
+            if _consecutive_fetch_failures >= rising_stars_engine.RISING_STARS_INCOME_FETCH_CONSECUTIVE_ABORT_THRESHOLD:
+                log(f"[rising_stars] {ticker}: income statement fetch failed/empty - "
+                    f"{_consecutive_fetch_failures} consecutive failures, stopping tonight's "
+                    f"fetch run (Yahoo doesn't want more of this tonight)")
+                for _remaining in survivors[i + 1:]:
+                    _skip("consecutive_fetch_failures")
+                break
             log(f"[rising_stars] {ticker}: income statement fetch failed/empty - "
-                f"stopping tonight's fetch run (Yahoo doesn't want more of this tonight)")
-            for _remaining in survivors[i:]:
-                _skip("fetch_failed")
-            break
+                f"skipping this ticker ({_consecutive_fetch_failures} consecutive failure"
+                f"{'s' if _consecutive_fetch_failures != 1 else ''} so far)")
+            continue
+        _consecutive_fetch_failures = 0
+        rising_stars_store.clear_income_fetch_failure(ticker)
         fields = rising_stars_engine.extract_income_annual_fields(income_df)
         # TASK 90f (10 Dec 2026): a second, best-effort fetch of the
         # SAME ticker's balance sheet, for its "Ordinary Shares
