@@ -3819,6 +3819,25 @@ def _rising_stars_research_score(ticker):
     return top100_engine.composite_score(score_row)
 
 
+def _rising_stars_score_row(ticker):
+    """TASK 98c (Director-directed, 12 Dec 2026): a Rising Stars
+    ticker's own FULL score_row (with "dims", for the dimension-chip/
+    verdict/justification display a RATED card now also shows) - None
+    for a ticker never scored, OR one the model explicitly declined to
+    rate (score_row["not_rated"]). Rising Stars has only ONE "not shown
+    as a rated card yet" reason ("Scoring pending" - the nightly AI
+    batch hasn't returned), unlike Top 200's richer not_rated/failed
+    split, so both cases are folded into the same None here; the
+    caller treats a None result as "waiting for scoring" either way.
+    Same top100_store.latest_score_for_ticker() lookup _rising_stars_
+    research_score() above already uses - a second call rather than
+    sharing one, since most render paths need only one of the two."""
+    score_row = top100_store.latest_score_for_ticker(ticker, top100_engine.MODEL_TOP100)
+    if score_row is None or score_row.get("not_rated"):
+        return None
+    return score_row
+
+
 def _rising_stars_dataframe(saved_rows, enriched, lang):
     """TASK 90f (10 Dec 2026): `saved_rows` is rising_stars_store.
     get_saved_run()["rows"] - the nightly job's OWN already-evaluated
@@ -3878,36 +3897,74 @@ def _rising_stars_card_html(row, lang):
     Stars card - ticker, name, Rising Stars score, research score, and
     the key gate values, in the same dark-card visual language the
     Top 200 shelf/rated cards already use (border/background/text
-    colours match _render_row()/_shelf_row_html()) - no single
-    existing component fits this card's own data shape (the rated
-    card expects ten AI-rubric dimension chips; the unrated shelf row
-    has no research-score concept at all), so this is its own small,
-    purpose-built renderer rather than a forced reuse of either."""
+    colours match _render_row()/_shelf_row_html()).
+
+    TASK 98c (Director-directed, 12 Dec 2026): when `row["score_row"]`
+    is present (a RATED entrant - see _rising_stars_score_row()'s own
+    docstring), this card ALSO reuses the exact same dimension-chip
+    grid and verdict lines (_score_chip_html()/_inversion_line_html()/
+    _competitive_landscape_html()/_headwind_line_html()) a Top 200
+    rated card shows for the SAME ticker - the task's own "the SAME
+    Top 200 card component/content" instruction, reusing those four
+    functions directly rather than re-deriving the verdict logic a
+    second time (each already takes only `score_row`/`lang`, with no
+    dependency on Top-200-only fields like value_score/mos/sector a
+    Rising Stars row never has). `row["score_row"]` absent/None (every
+    pre-TASK-98c caller, and a WAITING entrant) renders exactly as
+    before this task - purely additive."""
     ticker = row["ticker"]
     company_name = row.get("company_name") or ""
     research_score = row.get("research_score")
+    score_row = row.get("score_row")
+    # TASK 98c (12 Dec 2026): `row` normally comes straight from
+    # _rising_stars_dataframe()'s own pandas DataFrame
+    # (_render_rising_stars_cards()'s own df.to_dict("records")) - a
+    # None value in any of these numeric columns is silently coerced
+    # to a real float NaN by pandas at DataFrame-construction time
+    # (the exact root cause of the live "Research Score: nan" bug -
+    # NaN is not None, so a plain "is not None" guard lets it through
+    # to an f-string, which renders the literal text "nan"). pd.isna()
+    # catches both None and NaN uniformly - every "missing" check in
+    # this card now goes through it.
+    _missing = pd.isna
     research_score_html = (
         f"<span style='background:#1b2e4a;color:#7fd0ff;border-radius:6px;padding:2px 8px;"
         f"font-weight:700;font-size:12px;'>{_t('col_research_score', lang)}: {research_score:.1f}</span>"
-        if research_score is not None else
+        if not _missing(research_score) else
         f"<span style='color:#5b6b85;font-size:12px;'>{_t('col_research_score', lang)}: -</span>"
     )
     stats = " &nbsp;·&nbsp; ".join(filter(None, [
         _rising_stars_stat_html(
             _t("rising_stars_col_revenue_growth", lang),
-            f"{row['revenue_growth']:.0f}%" if row.get("revenue_growth") is not None else None,
+            f"{row['revenue_growth']:.0f}%" if not _missing(row.get("revenue_growth")) else None,
         ),
         _rising_stars_stat_html(
             _t("rising_stars_col_gross_margin", lang),
-            f"{row['gross_margin']:.0f}%" if row.get("gross_margin") is not None else None,
+            f"{row['gross_margin']:.0f}%" if not _missing(row.get("gross_margin")) else None,
         ),
         _rising_stars_stat_html(_t("rising_stars_col_op_margin", lang), row.get("op_margin_text")),
         _rising_stars_stat_html(_t("rising_stars_col_runway", lang), row.get("runway_text")),
         _rising_stars_stat_html(
             _t("rising_stars_col_dilution", lang),
-            f"{row['dilution_pct']:+.1f}%" if row.get("dilution_pct") is not None else None,
+            f"{row['dilution_pct']:+.1f}%" if not _missing(row.get("dilution_pct")) else None,
         ),
     ]))
+    # TASK 98c: the SAME dimension-chip grid + verdict lines a Top 200
+    # rated card shows, reused directly - see this function's own
+    # docstring above. "" (no change at all to the card) whenever
+    # score_row is absent/None.
+    dims_html = (
+        "<div style='margin-top:6px;'>"
+        + "".join(
+            _score_chip_html(key, (score_row["dims"].get(key) or {}).get("score"),
+                              score_row["dims"].get(key), lang)
+            for key in top100_engine.DIMENSION_KEYS
+        )
+        + "</div>"
+        + _inversion_line_html(score_row, lang)
+        + _competitive_landscape_html(score_row, lang)
+        + _headwind_line_html(score_row, lang)
+    ) if score_row is not None else ""
     return (
         "<div style='border:1px solid #2a3f63;border-radius:10px;padding:10px 14px;"
         "margin-bottom:8px;background:#111b2e;'>"
@@ -3920,8 +3977,67 @@ def _rising_stars_card_html(row, lang):
         f"{research_score_html}"
         "</div></div>"
         f"<div style='margin-top:6px;font-size:12.5px;'>{stats}</div>"
+        + dims_html +
         "</div>"
     )
+
+
+def _rising_stars_waiting_row_html(detail, lang):
+    """TASK 98c (Director-directed, 12 Dec 2026): one row of the Rising
+    Stars "not yet scored" section - same visual shape (colours,
+    layout, ticker link) as the Top 200 page's own _not_rated_row_html()
+    (see that function's own docstring), plus days-in-list (Rising
+    Stars' own membership-history concept - rising_stars_store.
+    days_in_list_map() - which the Top 200 not-rated row has no
+    equivalent of, so this is its own small renderer rather than
+    reusing that function directly). Reason is always "Scoring
+    pending" - Rising Stars has just the one cause, unlike Top 200's
+    richer not_rated/failed split."""
+    date_text = (detail.get("date_joined") or "")[:10]
+    days_in_list = detail.get("days_in_list")
+    days_text = _t("rising_stars_days_in_list", lang, days=days_in_list) if days_in_list is not None else ""
+    return (
+        "<div style='display:flex;gap:10px;align-items:baseline;font-size:12.5px;"
+        "padding:4px 0;color:#8aa0b8;flex-wrap:wrap;'>"
+        f"<a href='/deep-dive?ticker={html.escape(detail['ticker'])}' target='_self' "
+        "style='color:#2dd4bf;font-weight:800;font-size:13px;text-decoration:none;'>"
+        f"{html.escape(detail['ticker'])}</a>"
+        f"<span>{html.escape(detail['company_name'] or detail['ticker'])}</span>"
+        f"<span style='color:#5b7290;'>{html.escape(detail['market'])}</span>"
+        + (f"<span style='color:#5b7290;'>{html.escape(date_text)}</span>" if date_text else "")
+        + (f"<span style='color:#5b7290;'>{html.escape(days_text)}</span>" if days_text else "")
+        + f"<span style='color:#5b7290;font-size:11px;'>{html.escape(_t('rising_stars_scoring_pending', lang))}</span>"
+        "</div>"
+    )
+
+
+def _render_rising_stars_waiting_section(waiting_rows, lang):
+    """TASK 98c (12 Dec 2026): the collapsed "not yet scored" section
+    underneath the rated cards - same st.expander/collapsed-by-default
+    pattern as _render_not_rated_section() (Top 200's own equivalent),
+    reused for its VISUAL/LABEL CONVENTION, not called directly: that
+    function's own data model (score_failures_for_model(), degenerate-
+    response handling, a model/failed 2-way split) is Top 200-specific
+    and doesn't apply here - Rising Stars has just the one reason,
+    "Scoring pending" (the nightly AI batch hasn't returned for this
+    entrant yet). Shows nothing at all when every entrant is rated."""
+    if not waiting_rows:
+        return
+    days_map = rising_stars_store.days_in_list_map([r["ticker"] for r in waiting_rows])
+    details = []
+    for row in waiting_rows:
+        days_in_list, date_joined = days_map.get(row["ticker"], (None, None))
+        details.append({
+            "ticker": row["ticker"], "company_name": row.get("company_name"),
+            "market": peer_context.market_for(row["ticker"]),
+            "days_in_list": days_in_list, "date_joined": date_joined,
+        })
+    with st.expander(_t("rising_stars_not_yet_scored_heading", lang), expanded=False):
+        st.caption(_t("rising_stars_not_yet_scored_caption", lang))
+        st.markdown(
+            "".join(_rising_stars_waiting_row_html(d, lang) for d in sorted(details, key=lambda d: d["ticker"])),
+            unsafe_allow_html=True,
+        )
 
 
 def _render_rising_stars_cards(df, lang):
@@ -3930,9 +4046,41 @@ def _render_rising_stars_cards(df, lang):
     rising_stars_engine.ranked_rising_stars() itself) as a card - no
     size limit beyond that existing cap (the task's own "large
     companies like MU stay" instruction: this never filters by market
-    cap or any other size signal, only by Rising Stars rank)."""
-    st.markdown("".join(_rising_stars_card_html(row, lang) for row in df.to_dict("records")),
-                unsafe_allow_html=True)
+    cap or any other size signal, only by Rising Stars rank).
+
+    TASK 98c (Director-directed, 12 Dec 2026): now splits into RATED
+    (a real score_row exists - _rising_stars_score_row()) and WAITING
+    groups. RATED entrants render first, in the SAME rank order the
+    table already shows, each as the full Top 200-style card
+    (_rising_stars_card_html()'s own dims_html block) plus the SAME
+    "why here" tap-expand justification panel a Top 200 rated row
+    shows (_render_row()'s own expander block, reused verbatim here -
+    both read the identical score_row["dims"] shape). WAITING entrants
+    (never scored, or the model explicitly declined) render underneath
+    in a collapsed section instead - see _render_rising_stars_waiting_
+    section()'s own docstring."""
+    rated, waiting = [], []
+    for row in df.to_dict("records"):
+        score_row = _rising_stars_score_row(row["ticker"])
+        if score_row is not None:
+            rated.append(dict(row, score_row=score_row))
+        else:
+            waiting.append(row)
+    for row in rated:
+        st.markdown(_rising_stars_card_html(row, lang), unsafe_allow_html=True)
+        score_row = row["score_row"]
+        with st.expander(f"{row['ticker']} — {_t('why_here_label', lang)}", expanded=False):
+            for key in top100_engine.DIMENSION_KEYS:
+                dim = score_row["dims"].get(key) or {}
+                if dim.get("score") is None and not dim.get("justification"):
+                    continue
+                score_text = str(dim["score"]) if dim.get("score") is not None else "—"
+                period = f" ({dim['source_period']})" if dim.get("source_period") else ""
+                st.markdown(
+                    f"**{html.escape(_t(f'dim_{key}', lang))} — {html.escape(score_text)}**"
+                    f"{html.escape(period)}  \n{html.escape(dim.get('justification') or '')}"
+                )
+    _render_rising_stars_waiting_section(waiting, lang)
 
 
 def _rising_stars_export_row(rank, row):
@@ -3941,7 +4089,16 @@ def _rising_stars_export_row(rank, row):
     table's columns + research score + every gate value" - research
     score and every one of the 6 gate values are already present as
     their own table column, so this is a direct 1:1 mapping, English
-    labels, no reshaping)."""
+    labels, no reshaping).
+
+    TASK 98c (12 Dec 2026): "Research Score" is explicitly NaN-guarded
+    - `row.get("research_score")`, read back from _rising_stars_
+    dataframe()'s own pandas DataFrame, is a real float NaN (not None)
+    for a waiting entrant whose underlying value was None (pandas'
+    own None-in-a-numeric-column coercion) - writing that raw NaN into
+    the workbook would show a literal "nan"/NaN cell instead of a
+    blank one."""
+    research_score = row.get("research_score")
     return {
         "Rank": rank,
         "Ticker": row["ticker"],
@@ -3953,7 +4110,7 @@ def _rising_stars_export_row(rank, row):
         "Op Margin (now vs 2y ago)": row.get("op_margin_text"),
         "Cash Runway": row.get("runway_text"),
         "Dilution %/yr": row.get("dilution_pct"),
-        "Research Score": row.get("research_score"),
+        "Research Score": research_score if pd.notna(research_score) else None,
         "Price": row.get("price"),
     }
 

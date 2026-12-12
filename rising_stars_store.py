@@ -192,7 +192,111 @@ def _conn():
             queued_at TEXT NOT NULL
         )"""
     )
+    # TASK 98c (Director-directed, 12 Dec 2026) - one row per ticker
+    # per night it appeared in the Rising Stars ranked list, kept 90
+    # days (rising_stars_saved_run above keeps only the latest 2 runs,
+    # which isn't enough history to show a card's own "days in list"/
+    # "date joined" - see record_membership()/days_in_list_map()
+    # below for the streak algorithm, the SAME walk-backward-through-
+    # consecutive-dates rule top100_store.current_streak_start_dates()
+    # already uses for the Top 200 "Recently added" badge).
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS rising_stars_membership_history (
+            ticker TEXT NOT NULL,
+            run_date TEXT NOT NULL,
+            PRIMARY KEY (ticker, run_date)
+        )"""
+    )
     return conn
+
+
+_MEMBERSHIP_HISTORY_RETENTION_DAYS = 90
+
+
+def record_membership(tickers, run_date):
+    """TASK 98c (12 Dec 2026): idempotent per (ticker, run_date) -
+    INSERT OR IGNORE, so calling this twice for the same night (a
+    manual re-run) never creates a duplicate or double-counts a day.
+    Also prunes any row older than _MEMBERSHIP_HISTORY_RETENTION_DAYS
+    (90) relative to `run_date`, same "a fresh write opportunistically
+    prunes" convention as every other store module's own retention
+    logic in this codebase."""
+    import datetime as _dt
+
+    try:
+        cutoff = (_dt.date.fromisoformat(run_date) - _dt.timedelta(
+            days=_MEMBERSHIP_HISTORY_RETENTION_DAYS)).isoformat()
+    except ValueError:
+        cutoff = None
+    with _conn() as conn:
+        if cutoff is not None:
+            conn.execute("DELETE FROM rising_stars_membership_history WHERE run_date < ?", (cutoff,))
+        for ticker in tickers:
+            conn.execute(
+                "INSERT OR IGNORE INTO rising_stars_membership_history (ticker, run_date) VALUES (?, ?)",
+                (ticker, run_date),
+            )
+
+
+def membership_history_dates(limit=_MEMBERSHIP_HISTORY_RETENTION_DAYS):
+    """Distinct run_date values ever recorded, most-recent-first,
+    capped at `limit` (default: the full retention window)."""
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT run_date FROM rising_stars_membership_history "
+            "ORDER BY run_date DESC LIMIT ?", (limit,),
+        ).fetchall()
+    return [r[0] for r in rows]
+
+
+def days_in_list_map(tickers):
+    """{ticker: (days_in_list, date_joined)} for each ticker in
+    `tickers` that is present on the LATEST recorded run_date - a
+    ticker not present on that date is skipped entirely (same "absent
+    from the latest snapshot -> skipped" contract top100_store.
+    current_streak_start_dates() already uses). `days_in_list` is the
+    length of the ticker's current UNBROKEN run of consecutive
+    recorded nights (walking backward from the latest date, stopping
+    at the first gap - same algorithm as that function, applied to
+    this table's own dates instead of the Top 200 pool's own table);
+    `date_joined` is
+    the run_date that streak started on. A ticker present on every one
+    of the retained dates gets that oldest date as date_joined - a
+    safe lower bound, same caveat current_streak_start_dates() already
+    documents (the true first appearance may be older than the 90-day
+    retention window)."""
+    if not tickers:
+        return {}
+    dates = membership_history_dates()
+    if not dates:
+        return {}
+    wanted = set(tickers)
+    with _conn() as conn:
+        placeholders = ",".join("?" * len(dates))
+        rows = conn.execute(
+            f"SELECT run_date, ticker FROM rising_stars_membership_history "
+            f"WHERE run_date IN ({placeholders})", dates,
+        ).fetchall()
+    membership_by_date = {}
+    for run_date, ticker in rows:
+        if ticker in wanted:
+            membership_by_date.setdefault(run_date, set()).add(ticker)
+
+    out = {}
+    latest = dates[0]
+    for ticker in wanted:
+        if ticker not in membership_by_date.get(latest, ()):
+            continue
+        start = latest
+        count = 1
+        for run_date in dates[1:]:
+            if ticker in membership_by_date.get(run_date, ()):
+                start = run_date
+                count += 1
+            else:
+                break
+        out[ticker] = (count, start)
+    return out
 
 
 def save_snapshot(rows, as_of):
