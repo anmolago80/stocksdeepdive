@@ -3388,13 +3388,16 @@ def _render_qos_changes_box(lang, show_heading=True):
     - same visual style as _changes_strip() above (reuses its exact
     row/chip HTML helpers), diffing top100_store's OWN stored top100_
     qos_pool snapshots (top100_engine.qos_changes()) rather than
-    recomputing quality_on_sale_candidates() live - cheap, and
-    independent of whether the Quality on sale TAB itself is rendered
-    this page view (TASK 99c, 12 Dec 2026: this option is ALWAYS
-    offered in the changes-box selector, regardless of that tab's own
-    gate - see _render_changes_box_selector()'s own docstring). No
-    per-ticker drop reason exists for Quality on sale (unlike the
-    Top 200 box) - see qos_changes()'s own docstring.
+    recomputing quality_on_sale_candidates() live - cheap. This
+    function itself is only ever called once the SELECTOR has already
+    decided to offer/show the Quality on sale option - the gate on
+    whether that happens lives one level up, in _render_changes_box_
+    selector()'s own `show_qos` param (TASK 99c fix, Director review
+    12 Dec 2026: the same _show_quality_on_sale_tab gate the Quality
+    on sale TAB itself uses - not the original draft's "always
+    offered regardless of that tab's own gate"; see that function's
+    own docstring). No per-ticker drop reason exists for Quality on
+    sale (unlike the Top 200 box) - see qos_changes()'s own docstring.
 
     `show_heading` (TASK 99c): False when the caller (the unified
     selector) already rendered its own "<heading> · Quality on sale"
@@ -3494,7 +3497,7 @@ def _changes_box_option_label(option, lang):
     return _t("changes_option_top200", lang)
 
 
-def _render_changes_box_selector(enriched, lang, show_rising_stars):
+def _render_changes_box_selector(enriched, lang, show_rising_stars, show_qos):
     """TASK 99c (Director/owner-directed, 12 Dec 2026) - replaces TASK
     99/99b's tab-following mechanism ENTIRELY: the label-matching
     script, the per-tab hidden st.container() boxes (country/market
@@ -3518,10 +3521,16 @@ def _render_changes_box_selector(enriched, lang, show_rising_stars):
     is visible this render (`show_rising_stars` - the exact same gate
     render_top100_page() uses for the tab itself), so a viewer who
     can't see that tab is never offered a changes view for data they
-    have no other way to see. "Quality on sale" has NO such gate (the
-    task's own explicit spec) - its data is cheap and independent of
-    whether that tab renders this page view, same as it always was."""
-    options = ["top200", "qos"]
+    have no other way to see. "Quality on sale" (TASK 99c fix, Director
+    review) has the SAME treatment via `show_qos` - the exact same
+    `_show_quality_on_sale_tab` gate (_quality_on_sale_live() or
+    owner) render_top100_page() uses for THAT tab - not the earlier,
+    always-on draft: offering a changes view for a tab a viewer can't
+    see is the exact gap this gate exists to close for Rising Stars
+    too, so Quality on sale gets no special exemption from it."""
+    options = ["top200"]
+    if show_qos:
+        options.append("qos")
     if show_rising_stars:
         options.append("rs")
     key = "sdd_chg_selected_option"
@@ -4660,11 +4669,13 @@ def render_top100_page(lang="en"):
     # radio selector (Top 200/Quality on sale/Rising Stars), replacing
     # TASK 99/99b's tab-following mechanism entirely - see _render_
     # changes_box_selector()'s own docstring for why (it never worked,
-    # desktop or mobile, and left an empty gap under the box). Only
-    # the Rising Stars OPTION is gated (same tab-visibility gate the
-    # Rising Stars TAB itself uses, just below) - Quality on sale has
-    # no such gate, per the task's own explicit spec.
-    _render_changes_box_selector(enriched, lang, show_rising_stars=_show_rising_stars_tab)
+    # desktop or mobile, and left an empty gap under the box). BOTH
+    # the Quality on sale and Rising Stars OPTIONS are gated (same
+    # tab-visibility gates those tabs themselves use, just below) -
+    # a viewer who can't see a tab is never offered a changes view
+    # for data they have no other way to see.
+    _render_changes_box_selector(enriched, lang, show_rising_stars=_show_rising_stars_tab,
+                                  show_qos=_show_quality_on_sale_tab)
 
     sort_mode = _render_sort_bar(lang)
     filters = _render_filter_bar(lang, enriched)

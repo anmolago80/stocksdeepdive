@@ -26,8 +26,14 @@ Covers:
   PART 3: the Rising Stars OPTION is offered only when show_rising_
           stars is True (the same gate the Rising Stars TAB itself
           uses) - absent from the radio's own options otherwise, and
-          selecting it is impossible. Quality on sale has NO such
-          gate (always offered), per the task's own explicit spec.
+          selecting it is impossible. TASK 99c fix (Director review,
+          12 Dec 2026): Quality on sale is gated the SAME way, via a
+          new show_qos param (the exact _show_quality_on_sale_tab
+          gate - _quality_on_sale_live() or owner - render_top100_
+          page() uses for that tab itself), replacing the original
+          draft's "always offered" behaviour - a public viewer with
+          the flag off sees options == ["top200"]; the owner sees
+          all three.
   PART 4: fewer than 2 saved Rising Stars runs -> the task's own
           explicit caption ("Changes show after the second nightly
           run."), told apart from "2 runs, genuinely no diff" (which
@@ -117,14 +123,18 @@ _rs_payload_2 = {"rows": [{"ticker": "FIGR"}, {"ticker": "SEZL"}], "funnel": {},
 rss.save_ranked_run("2026-12-09", _rs_payload_2)
 
 
-def _run_selector(show_rising_stars, preset_option=None):
+def _run_selector(show_rising_stars, preset_option=None, show_qos=True):
     """Runs _render_changes_box_selector() with `st` mocked just enough
     to drive it like the real Streamlit runtime would: a real dict for
     session_state (so the function's own session_state read/write
     round-trips correctly), and st.radio() returning whatever that
     dict holds for its own key (simulating "the user already has this
     option selected", or the function's own default-reset for a first
-    render). Returns (markdown_calls, container_keys, captions)."""
+    render). `show_qos` defaults to True so PARTs 1/2/4/6 (which exist
+    to test content/caption behaviour, not the gate itself) keep their
+    original "Quality on sale always visible" shape - PART 3 below is
+    the one that actually varies it. Returns (markdown_calls,
+    container_keys, captions)."""
     session_state = {}
     if preset_option is not None:
         session_state["sdd_chg_selected_option"] = preset_option
@@ -145,7 +155,8 @@ def _run_selector(show_rising_stars, preset_option=None):
             return cm
         fake_st.container.side_effect = _container_side_effect
 
-        tr._render_changes_box_selector(_enriched, "en", show_rising_stars=show_rising_stars)
+        tr._render_changes_box_selector(_enriched, "en", show_rising_stars=show_rising_stars,
+                                         show_qos=show_qos)
     return markdown_calls, container_keys, captions
 
 
@@ -186,7 +197,9 @@ check("[3b] Rising Stars' own new/dropped content rendered (SEZL new, "
 
 # ======================================================================
 # PART 3 - the Rising Stars OPTION only exists when show_rising_stars
-# is True; Quality on sale has no such gate.
+# is True; Quality on sale OPTION only exists when show_qos is True
+# (TASK 99c fix, Director review 12 Dec 2026 - the SAME _show_quality_
+# on_sale_tab gate render_top100_page() uses for that tab itself).
 # ======================================================================
 _captured_options = {}
 
@@ -196,28 +209,37 @@ def _capture_radio_options(label, options, **k):
     return options[0]
 
 
-with mock.patch.object(tr, "st") as fake_st4:
-    fake_st4.session_state = {}
-    fake_st4.radio.side_effect = _capture_radio_options
-    fake_st4.container.side_effect = lambda key=None, **k: mock.MagicMock(
-        __enter__=mock.MagicMock(return_value=mock.MagicMock()), __exit__=mock.MagicMock(return_value=False))
-    tr._render_changes_box_selector(_enriched, "en", show_rising_stars=False)
-check("[4a] show_rising_stars=False -> 'rs' is NOT one of the radio's own "
-      "options at all (never offered, not just hidden)",
-      "rs" not in _captured_options["options"])
-check("[4b] 'qos' IS still one of the options (no gate on it at all)",
-      "qos" in _captured_options["options"])
-check("[4c] 'top200' is always the first option",
-      _captured_options["options"][0] == "top200")
+def _run_part3(show_rising_stars, show_qos):
+    with mock.patch.object(tr, "st") as fake_st:
+        fake_st.session_state = {}
+        fake_st.radio.side_effect = _capture_radio_options
+        fake_st.container.side_effect = lambda key=None, **k: mock.MagicMock(
+            __enter__=mock.MagicMock(return_value=mock.MagicMock()), __exit__=mock.MagicMock(return_value=False))
+        tr._render_changes_box_selector(_enriched, "en", show_rising_stars=show_rising_stars,
+                                         show_qos=show_qos)
+    return list(_captured_options["options"])
 
-with mock.patch.object(tr, "st") as fake_st5:
-    fake_st5.session_state = {}
-    fake_st5.radio.side_effect = _capture_radio_options
-    fake_st5.container.side_effect = lambda key=None, **k: mock.MagicMock(
-        __enter__=mock.MagicMock(return_value=mock.MagicMock()), __exit__=mock.MagicMock(return_value=False))
-    tr._render_changes_box_selector(_enriched, "en", show_rising_stars=True)
-check("[4d] show_rising_stars=True -> 'rs' IS one of the options",
-      "rs" in _captured_options["options"])
+
+check("[4a] show_rising_stars=False, show_qos=True -> 'rs' is NOT one of "
+      "the radio's own options at all (never offered, not just hidden)",
+      "rs" not in _run_part3(show_rising_stars=False, show_qos=True))
+check("[4b] show_rising_stars=False, show_qos=True -> 'qos' IS still one "
+      "of the options", "qos" in _run_part3(show_rising_stars=False, show_qos=True))
+check("[4c] 'top200' is always the first option",
+      _run_part3(show_rising_stars=False, show_qos=True)[0] == "top200")
+check("[4d] show_rising_stars=True, show_qos=True -> 'rs' IS one of the options",
+      "rs" in _run_part3(show_rising_stars=True, show_qos=True))
+
+check("[4e] public viewer, flag off (show_rising_stars=False, show_qos="
+      "False) -> options == ['top200'] exactly - no Quality on sale, no "
+      "Rising Stars offered at all",
+      _run_part3(show_rising_stars=False, show_qos=False) == ["top200"])
+check("[4f] owner (show_rising_stars=True, show_qos=True) -> options == "
+      "['top200', 'qos', 'rs'] - all three offered",
+      _run_part3(show_rising_stars=True, show_qos=True) == ["top200", "qos", "rs"])
+check("[4g] show_qos=False, show_rising_stars=True -> 'qos' is NOT one of "
+      "the options even though Rising Stars is",
+      _run_part3(show_rising_stars=True, show_qos=False) == ["top200", "rs"])
 
 
 # ======================================================================
@@ -308,7 +330,7 @@ with mock.patch.object(tr, "st") as fake_st6:
     fake_st6.container.side_effect = lambda key=None, **k: mock.MagicMock(
         __enter__=mock.MagicMock(return_value=mock.MagicMock()), __exit__=mock.MagicMock(return_value=False))
     with mock.patch.object(te, "qos_changes", side_effect=RuntimeError("forced qos crash")):
-        tr._render_changes_box_selector(_enriched, "en", show_rising_stars=True)
+        tr._render_changes_box_selector(_enriched, "en", show_rising_stars=True, show_qos=True)
 check("[7a] a forced exception inside the selected (Quality on sale) "
       "option's own render is caught - never raised to the caller (the "
       "call above completing at all proves this)", True)
