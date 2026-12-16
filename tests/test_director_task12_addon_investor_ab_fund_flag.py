@@ -72,7 +72,7 @@ _omx_pool_df = pd.DataFrame({
 def _fake_analyze(ticker, attention_lite=True, discount_rate=None, log=print,
                    rate_limited_out=None, growth_summary_out=None,
                    oneoff_summary_out=None, shadow_out=None, info_failed_out=None,
-                   universe=None, no_yahoo_price_out=None):
+                   universe=None, no_yahoo_price_out=None, use_bundle_fundamentals=False):
     return {
         "Ticker": ticker, "Type": "COMPOUNDER", "Company Name": f"{ticker} Co",
         "Price": 500.0, "Quality": 70, "Quality Default": False,

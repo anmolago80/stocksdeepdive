@@ -802,7 +802,7 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
                          perpetual_rate=None, growth_rate=None, manual_fcf=None, log=print,
                          rate_limited_out=None, growth_summary_out=None, oneoff_summary_out=None,
                          shadow_out=None, info_failed_out=None, universe=None,
-                         no_yahoo_price_out=None):
+                         no_yahoo_price_out=None, use_bundle_fundamentals=False):
     """Core value/quality/psychology scoring for one ticker - the same
     resolvers and Long Score the site uses. Returns a plain dict, or None
     if no usable price data.
@@ -915,7 +915,39 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
     run_universe_scan()'s own "info_failure_rate" comment for the
     guard this feeds. run_universe_scan() is the only caller that
     passes this; every other caller leaves it None and is completely
-    unaffected."""
+    unaffected.
+
+    `use_bundle_fundamentals` (TASK 102a, 16 Dec 2026, Director/owner-
+    directed, PART A - URGENT valuation consistency): when True, this
+    ticker's cashflow_df/income_df/fx_decision/dcf_info are sourced
+    from fundamentals_data.get_bundle(ticker) - the EXACT same bundle,
+    and the EXACT same auto_compounder_engine._dcf_info_with_verified_
+    currency_override() conversion-suppression gate, deep_dive_engine.
+    analyze()/auto_compounder_engine's own _run_dcf()/_run_canonical_
+    dcf() already use (TASK 97d) - replacing this function's own
+    separately-fetched, never-pre-converted raw cashflow_df (converted,
+    when needed, at TODAY's spot fx rate inside dcf_intrinsic_value()
+    itself - a genuinely different number from the bundle's own, which
+    is converted ONCE, per period, at each column's own historical fx
+    rate). Confirmed live (13 Dec 2026): this is what still left CSL.AX/
+    JD/ASML's nightly-scan IV disagreeing with their own Deep Dive/Fair
+    Value figure even after TASK 97d's own fx_decision backstop (same
+    DECISION, still a different cashflow SOURCE/conversion METHOD).
+
+    Left False (the default) for every caller except run_universe_
+    scan()/run_imported_scan() (the two "real" scan paths, per _attach_
+    moat()'s own docstring) - digest_engine's weekly watchlist email
+    and portfolio_health_engine are completely unaffected, same reason
+    _attach_moat() itself is deliberately never called from inside this
+    function: a full bundle fetch is a real cost for a caller that
+    doesn't already pay for one elsewhere in the same iteration. For
+    run_universe_scan()/run_imported_scan() specifically it IS zero
+    added cost: _attach_moat()'s own moat_engine.compute_moat() call,
+    a few lines later in each of those two loops, for the SAME ticker,
+    already triggers this exact fundamentals_data.get_bundle() fetch
+    when ITS OWN (separate) scoring cache is cold - whichever of the
+    two calls runs first pays the real Yahoo fetch, the other is a
+    cache hit against get_bundle()'s own 24h statement-level cache."""
     tk = yf.Ticker(ticker)
     df = _yf_call_with_retry(lambda: tk.history(period="6mo"), log, ticker, "history",
                               rate_limited_out=rate_limited_out)
@@ -1119,6 +1151,12 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
     # income_df (which may already be converted by the time either
     # branch below hands it over).
     _fx_decision = None
+    # TASK 102a (16 Dec 2026, Director/owner-directed, PART A): `info`
+    # unmodified unless the new use_bundle_fundamentals branch below
+    # overrides it (the SAME financialCurrency-spoofing override the
+    # Fair Value tab's own _run_dcf()/_run_canonical_dcf() apply) - see
+    # this function's own use_bundle_fundamentals docstring.
+    dcf_info = info
     _financials_mode_live = (
         financials_classifier.is_financials_store_live()
         and financials_classifier.is_financials(info, ticker=ticker)
@@ -1129,6 +1167,49 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
             income_df = _store_entry["income"]
             _income_df_currency_converted = bool(_store_entry.get("currency_converted"))
             _fx_decision = _store_entry.get("fx_decision")
+    elif use_bundle_fundamentals:
+        # TASK 102a (16 Dec 2026, Director/owner-directed, PART A,
+        # URGENT): the SAME bundle Deep Dive/Fair Value use - see this
+        # function's own use_bundle_fundamentals docstring for the
+        # full root cause and the zero-added-cost reasoning. Wrapped in
+        # try/except, same "one bad ticker never kills the row"
+        # discipline _attach_moat()'s own docstring already states for
+        # its matching get_bundle() call - a bundle fetch failure here
+        # must fall through to this ticker's own raw cashflow_df/fx_
+        # decision=None (exactly today's pre-TASK-102a behaviour for
+        # this one ticker), never raise up through run_universe_scan()'s
+        # own per-ticker loop and abort the rest of the universe.
+        try:
+            _bundle = fundamentals_data.get_bundle(ticker)
+        except Exception as e:
+            log(f"[nightly_scan] {ticker}: use_bundle_fundamentals get_bundle() failed: {e}")
+            _bundle = None
+        if _bundle:
+            _bundle_cashflow = _bundle.get("cashflow")
+            # A bundle whose cashflow came back genuinely empty (a
+            # fetch gap, not a currency decision) must NEVER be
+            # combined with this SAME bundle's own currency flags
+            # applied to the OLD, separately-fetched cashflow_df - see
+            # deep_dive_engine.analyze()'s own matching PART A item 2
+            # fix for the identical reasoning. Leaving cashflow_df as
+            # this function's own raw fetch (and income_df/fx_decision
+            # as the bundle's own, still correct/independent facts
+            # about this ticker) is the safe fallback here.
+            if _bundle_cashflow is not None and not _bundle_cashflow.empty:
+                cashflow_df = _bundle_cashflow
+            income_df = _bundle.get("income")
+            dcf_info, _income_df_currency_converted = (
+                auto_compounder_engine._dcf_info_with_verified_currency_override(
+                    {"info": info, "meta": _bundle.get("meta")},
+                    fcf_valuation_engine.trading_currency_for(ticker, info),
+                )
+            )
+            _fx_decision = ((_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
+            if income_df is not None and not income_df.empty:
+                _income_df_fresh_fetch = True
+                if oneoff_summary_out is not None:
+                    oneoff_summary_out["candidates"] = oneoff_summary_out.get("candidates", 0) + 1
+                    oneoff_summary_out["income_fetched"] = oneoff_summary_out.get("income_fetched", 0) + 1
     elif fcf_valuation_engine.needs_oneoff_check(cashflow_df):
         if oneoff_summary_out is not None:
             oneoff_summary_out["candidates"] = oneoff_summary_out.get("candidates", 0) + 1
@@ -1259,13 +1340,19 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
     # which specific fetch pulled the numbers - equally valid applied to
     # this function's own separately-fetched cashflow_df/income_df as
     # to the bundle's own).
-    if _fx_decision is None and not _financials_mode_live:
+    # TASK 102a (16 Dec 2026): a no-op when use_bundle_fundamentals=True
+    # (the branch above already set _fx_decision from that SAME bundle,
+    # or correctly left it None for a same-currency ticker) - this
+    # backstop still matters for every OTHER caller (digest_engine,
+    # portfolio_health_engine), whose own income-fetch logic is
+    # unchanged by this task.
+    if _fx_decision is None and not _financials_mode_live and not use_bundle_fundamentals:
         _fx_bundle = fundamentals_data.get_bundle(ticker)
         if _fx_bundle:
             _fx_decision = ((_fx_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
 
     intrinsic, ivsrc, _g, iv_meta = resolve_intrinsic_value(
-        ticker, quality, info=info, cashflow_df=cashflow_df,
+        ticker, quality, info=dcf_info, cashflow_df=cashflow_df,
         # Stage 1a (3 Oct 2026, Director-directed): trading_currency_
         # for() adds the .L/.TO suffix fallback this bare info.get()
         # never had - a no-op whenever info["currency"] is populated.
@@ -1376,7 +1463,7 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
     # expected outcome for names on the P/E-blend fallback.
     try:
         _reverse_dcf = reverse_dcf_engine.compute(
-            ticker, current_price, info=info, cashflow_df=cashflow_df,
+            ticker, current_price, info=dcf_info, cashflow_df=cashflow_df,
             # Stage 1a (3 Oct 2026, Director-directed): same trading_
             # currency_for() swap as resolve_intrinsic_value() above.
             currency=fcf_valuation_engine.trading_currency_for(ticker, info),
@@ -2074,7 +2161,14 @@ def run_universe_scan(universe, max_tickers=None, log=print, run_night=None, can
                                        shadow_out=_shadow_rows,
                                        info_failed_out=_info_failed_flag,
                                        universe=universe,
-                                       no_yahoo_price_out=_no_yahoo_price_flag)
+                                       no_yahoo_price_out=_no_yahoo_price_flag,
+                                       # TASK 102a (16 Dec 2026): one of
+                                       # the two "real" scan paths - see
+                                       # analyze_ticker_lite()'s own
+                                       # use_bundle_fundamentals
+                                       # docstring for why this is zero
+                                       # added cost here specifically.
+                                       use_bundle_fundamentals=True)
             if _info_failed_flag[0]:
                 _info_fetch_failures += 1
             if _no_yahoo_price_flag[0]:
@@ -3062,7 +3156,12 @@ def run_imported_scan(max_tickers=IMPORTED_NIGHTLY_BATCH, log=print):
 
     for i, t in enumerate(pending):
         try:
-            row = analyze_ticker_lite(t, attention_lite=attention_lite, log=log)
+            row = analyze_ticker_lite(t, attention_lite=attention_lite, log=log,
+                                       # TASK 102a (16 Dec 2026): the
+                                       # other "real" scan path - same
+                                       # reasoning as run_universe_
+                                       # scan()'s own matching call site.
+                                       use_bundle_fundamentals=True)
             if row:
                 # Fix 9 item 2: same hard price backstop as
                 # run_universe_scan() - see that function's comment.

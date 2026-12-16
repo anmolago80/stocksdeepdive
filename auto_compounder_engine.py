@@ -405,7 +405,28 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # real FCF/IV/MOS change for every foreign-currency-reporting ticker
 # whose Deep Dive and/or nightly-scan figure previously disagreed with
 # its Fair Value tab figure, so the cache must invalidate again.
-ENGINE_VERSION = 63
+# TASK 102a (16 Dec 2026, Director/owner-directed, PART A, URGENT -
+# CSL.AX/JD/ASML live disagreement surviving TASK 97d): nightly_scan.
+# analyze_ticker_lite() still sourced cashflow_df from its OWN separate
+# tk.cashflow fetch, converted (when needed) at TODAY's spot fx rate -
+# TASK 97d's own fx_decision backstop fixed the DECISION (skip/convert)
+# but not the fact that nightly's cashflow was still a genuinely
+# different SOURCE, converted by a genuinely different METHOD, than
+# the bundle's own (historical, per-period) cashflow Deep Dive/Fair
+# Value now both use. run_universe_scan()/run_imported_scan() now pass
+# use_bundle_fundamentals=True, sourcing cashflow_df/income_df/dcf_info
+# from fundamentals_data.get_bundle() exactly like Deep Dive/Fair
+# Value (zero added Yahoo calls - see that param's own docstring).
+# Also closes a related gap in deep_dive_engine.analyze() itself: a
+# bundle whose OWN cashflow came back empty used to still apply that
+# SAME bundle's currency-conversion-confirmed flags to the unrelated
+# raw get_cashflow_df() fallback, wrongly suppressing dcf_intrinsic_
+# value()'s own conversion of a cashflow that was never actually
+# converted. A real FCF/IV/MOS change for every ticker the nightly
+# scan's own Top 200/Rising Stars selection and stored scores see,
+# whenever its reporting currency differs from its listing currency -
+# so the cache must invalidate again.
+ENGINE_VERSION = 64
 
 
 def _valuation_source_hash():

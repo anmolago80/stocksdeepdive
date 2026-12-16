@@ -242,7 +242,7 @@ _calls = []
 def _analyze_stub(ticker, attention_lite=True, discount_rate=None, log=print,
                    rate_limited_out=None, growth_summary_out=None, oneoff_summary_out=None,
                    shadow_out=None, info_failed_out=None, universe=None,
-                   no_yahoo_price_out=None):
+                   no_yahoo_price_out=None, use_bundle_fundamentals=False):
     _calls.append(ticker)
     if len(_calls) == 1:
         _cancel_after_first.set()
