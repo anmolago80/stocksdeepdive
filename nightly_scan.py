@@ -1162,7 +1162,11 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
         and financials_classifier.is_financials(info, ticker=ticker)
     )
     if _financials_mode_live:
-        _store_entry = financials_income_store.get(ticker)
+        # TASK 103 item 4 (16 Dec 2026, Director-directed): info=info
+        # lets a stored "skip" decision be lazily re-verified against
+        # the current currency rule using THIS call's own fresh info -
+        # see financials_income_store.get()'s own docstring.
+        _store_entry = financials_income_store.get(ticker, info=info)
         if _store_entry is not None:
             income_df = _store_entry["income"]
             _income_df_currency_converted = bool(_store_entry.get("currency_converted"))

@@ -347,7 +347,11 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
     # currency) cashflow the same way on both pages.
     dcf_info = info
     if _financials_mode_live:
-        _fin_entry = financials_income_store.get(ticker)
+        # TASK 103 item 4 (16 Dec 2026, Director-directed): info=info
+        # lets a stored "skip" decision be lazily re-verified against
+        # the current currency rule using THIS call's own fresh info -
+        # see financials_income_store.get()'s own docstring.
+        _fin_entry = financials_income_store.get(ticker, info=info)
         if _fin_entry is not None:
             income_df = _fin_entry["income"]
             _income_df_currency_converted = bool(_fin_entry.get("currency_converted"))
@@ -355,7 +359,7 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
         elif not financials_income_store.deep_dive_attempted_recently(ticker):
             income_df = financials_income_store.fetch_for_deep_dive(ticker)
             if income_df is not None:
-                _fetched_entry = financials_income_store.get(ticker)
+                _fetched_entry = financials_income_store.get(ticker, info=info)
                 _income_df_currency_converted = (
                     bool(_fetched_entry.get("currency_converted")) if _fetched_entry is not None else False
                 )

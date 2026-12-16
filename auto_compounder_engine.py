@@ -426,7 +426,20 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # scan's own Top 200/Rising Stars selection and stored scores see,
 # whenever its reporting currency differs from its listing currency -
 # so the cache must invalidate again.
-ENGINE_VERSION = 64
+# TASK 103 (16 Dec 2026, Director/owner-directed, live FRES.L/ATG.L/
+# HOC.L/RPI.L/VOF.L/RYM.AX/VUL.AX false positives): fcf_valuation_
+# engine.verify_statement_currency()'s near-1-fx "skip" branch now also
+# needs fractional-evidence confirmation (see that function's own
+# docstring) - a real FCF/IV/MOS change (lower, correctly, by 20-29%)
+# for every ticker previously wrongly reaching "skip" under the old
+# band-only rule whose fx rate happens to sit near 1 (USD/GBP, NZD/AUD,
+# EUR/AUD-reporting tickers chief among them) with ordinary, not
+# currency-pre-converted, statements - XRO.AX (genuinely pre-converted,
+# confirmed by its own fractional statement values) and VALE/TSM/JD-
+# shaped tickers (fx far enough from 1 to be exempt from this gate)
+# are unaffected. Cache must invalidate again for every downstream
+# consumer of fx_decision (Deep Dive, Fair Value, nightly scan).
+ENGINE_VERSION = 65
 
 
 def _valuation_source_hash():

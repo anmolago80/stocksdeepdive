@@ -151,7 +151,15 @@ check("[1a] fx_decision='skip' never calls verify_statement_currency() at all - 
 # caller's income_df is already converted (so, if self-verified
 # against it, would land on a false "skip"), but passing fx_decision
 # directly sidesteps that self-verify altogether.
-_income_already_converted = _mk_income_df(1_480_000_000.0)  # ~ratio 1.48, looks like "skip" if self-verified
+# TASK 103 (16 Dec 2026): a genuinely-already-converted statement, the
+# product of multiplying by a real (many-decimal) fx rate, naturally
+# carries a fractional remainder - the ".37" here is exactly that
+# remainder, restoring this fixture's own "looks already converted"
+# premise under verify_statement_currency()'s new near-1-fx fractional-
+# evidence gate (a round-number revenue, with none, would now
+# correctly land on "convert_ambiguous" instead of the "skip" this
+# setup check needs to reproduce).
+_income_already_converted = _mk_income_df(1_480_000_000.37)  # ~ratio 1.48, looks like "skip" if self-verified
 with mock.patch.object(fve, "fx_rate", return_value=(1.48, "live")):
     _, _, _meta_1b_buggy_flag = fve.dcf_intrinsic_value(
         "T1B", info=_info_usd_aud, cashflow_df=_cf_raw, income_df=_income_already_converted,
@@ -392,7 +400,15 @@ for _ticker, _ratio in _LIVE_MISSKIPPED:
     # The income_df a caller ALREADY converted upstream - its own
     # revenue, divided by info["totalRevenue"] (still in
     # financialCurrency), reproduces this ticker's EXACT live ratio.
-    _income_already_converted_sweep = _mk_income_df(1_000_000_000.0 * _ratio)
+    # TASK 103 (16 Dec 2026): "+ 0.37" is the fractional remainder a
+    # REAL already-converted statement would carry (multiplying by a
+    # real, many-decimal fx rate essentially never leaves a round
+    # number) - restores this fixture's own premise under verify_
+    # statement_currency()'s new near-1-fx fractional-evidence gate,
+    # for the handful of these 20 ratios that fall inside it
+    # (BAKKA.OL/CSL.AX/XRO.AX/RYM.AX); negligible on `ratio` itself
+    # (~1e-10 relative) so every other check here is unaffected.
+    _income_already_converted_sweep = _mk_income_df(1_000_000_000.0 * _ratio + 0.37)
     _cf_sweep = _mk_cf(50_000_000.0, -5_000_000.0)
 
     with mock.patch.object(fve, "fx_rate", return_value=(_ratio, "live")):

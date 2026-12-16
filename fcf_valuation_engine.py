@@ -642,6 +642,45 @@ def _row(cashflow_df, labels):
     return values
 
 
+_FX_SKIP_BAND_LOW = 0.5
+_FX_SKIP_BAND_HIGH = 2.0
+
+
+def _latest_column_fractional_evidence(income_df):
+    """TASK 103 (16 Dec 2026, Director/owner-directed) - verify_
+    statement_currency()'s own secondary evidence check for a "skip"
+    candidate whose fx rate is near 1 (see that function's own
+    docstring for why fx-near-1 makes ordinary revenue growth look
+    like a currency match). Tests the LATEST (most recent) column's
+    revenue/net income/operating income/gross profit rows - the SAME
+    four label-group constants this module already uses elsewhere
+    (_REVENUE_LABELS/_NET_INCOME_LABELS/_OPERATING_INCOME_LABELS/
+    _GROSS_PROFIT_LABELS) - never a generic scan of every row on the
+    statement, so per-share/ratio/tax-rate rows (Basic EPS, Tax Rate
+    For Calcs, ...) are excluded by construction, not by a separate
+    filter.
+
+    A raw, as-reported statement value is virtually always a round
+    number (companies report to the nearest thousand/million); a value
+    Yahoo has ALREADY multiplied by a real-world fx rate is virtually
+    never one. Returns True when a STRICT MAJORITY of the available
+    (non-null) values have a fractional part, False when a strict
+    majority don't, or None when there are no usable values at all
+    (no evidence either way - the caller treats this the same as
+    False, i.e. "not confirmed")."""
+    values = []
+    for labels in (_REVENUE_LABELS, _NET_INCOME_LABELS, _OPERATING_INCOME_LABELS, _GROSS_PROFIT_LABELS):
+        row = _row(income_df, labels)
+        if row:
+            v = row[0]
+            if v is not None and v == v:  # not NaN
+                values.append(float(v))
+    if not values:
+        return None
+    fractional_count = sum(1 for v in values if abs(v - round(v)) > 1e-6)
+    return fractional_count > len(values) / 2.0
+
+
 def verify_statement_currency(ticker, info, income_df, fin_ccy, listing_ccy, log=print):
     """TASK 97 (10 Dec 2026, Director-directed, VALE live case): the one
     shared currency-verification helper every site that gates a
@@ -672,7 +711,25 @@ def verify_statement_currency(ticker, info, income_df, fin_ccy, listing_ccy, log
         statement figures already line up with the LISTING-currency
         conversion of the quote-level revenue, i.e. the statements are
         already in listing currency (financialCurrency is simply wrong
-        for this ticker) -> "skip" - never convert.
+        for this ticker) -> "skip" - never convert. TASK 103 (16 Dec
+        2026, Director/owner-directed, live FRES.L/ATG.L/HOC.L/RPI.L/
+        VOF.L/RYM.AX/VUL.AX false positives): when the matched fx rate
+        is near 1 (between _FX_SKIP_BAND_LOW and _FX_SKIP_BAND_HIGH),
+        this band match is ALSO exactly what ordinary revenue growth
+        looks like by coincidence - a ticker whose statements are
+        genuinely still in financialCurrency can easily grow revenue
+        by a ratio that happens to land within 20% of an fx rate near
+        1.0, with nothing to do with currency at all. Outside that
+        band (VALE ~0.18, TSM ~0.03, JD ~0.14 - a real fx rate far from
+        1 essentially never coincides with ordinary YoY growth), the
+        original evidence stands alone, unconditionally. Inside it,
+        "skip" ALSO needs _latest_column_fractional_evidence()'s own
+        confirmation that the statement was genuinely already
+        multiplied by a real fx rate (a majority of its latest
+        column's values have a fractional part) - without that,
+        "convert_ambiguous" instead (still converts, same as the old
+        default, just flagged as uncertain rather than wrongly
+        skipped).
       - info["totalRevenue"] missing, or no revenue row found on
         income_df (no evidence either way) -> "convert_unverified" -
         converts exactly like the pre-TASK-97 default, flagged only so
@@ -735,6 +792,8 @@ def verify_statement_currency(ticker, info, income_df, fin_ccy, listing_ccy, log
     # evidence (see that module's own docstring) - reused here instead
     # of guessing, whenever one exists.
     reused_from_persisted = False
+    _fx = None
+    fractional = None
     if ratio is None:
         _persisted = fx_decision_store.get_confirmed_decision(ticker)
         if _persisted is not None:
@@ -747,7 +806,15 @@ def verify_statement_currency(ticker, info, income_df, fin_ccy, listing_ccy, log
     else:
         _fx, _ = fx_rate(fin_ccy, listing_ccy, log=None)
         if _fx and _fx > 0 and abs(ratio - _fx) <= 0.20 * _fx:
-            decision = "skip"
+            # TASK 103 (16 Dec 2026): a candidate "skip" - inside the
+            # near-1 band, ALSO needs fractional evidence (see this
+            # function's own docstring); outside it, the original
+            # band-only evidence stands alone, exactly as before.
+            if _FX_SKIP_BAND_LOW <= _fx <= _FX_SKIP_BAND_HIGH:
+                fractional = _latest_column_fractional_evidence(income_df)
+                decision = "skip" if fractional else "convert_ambiguous"
+            else:
+                decision = "skip"
         else:
             decision = "convert_ambiguous"
 
@@ -759,15 +826,21 @@ def verify_statement_currency(ticker, info, income_df, fin_ccy, listing_ccy, log
     # the comment above. Never re-persisted when THIS call itself only
     # reused a prior confirmation - that would overwrite its real
     # confirmed_at with a call that brought no new evidence of its own.
+    # TASK 103: also persists fx/fin_ccy/list_ccy now, so a future
+    # migration (or audit) has the real fx rate this decision was made
+    # against, not just the ratio.
     if not reused_from_persisted:
-        fx_decision_store.record_confirmed_decision(ticker, decision, ratio=ratio)
+        fx_decision_store.record_confirmed_decision(
+            ticker, decision, ratio=ratio, fx=_fx, fin_ccy=fin_ccy, list_ccy=listing_ccy,
+        )
 
     if log is not None:
         log(
             f"[fx_check] {ticker} fin_ccy={fin_ccy} list_ccy={listing_ccy} "
             f"info_totalRevenue={info_total_revenue} stmt_revenue={stmt_revenue} "
             f"ratio={round(ratio, 4) if ratio is not None else None} decision={decision} "
-            f"reused_persisted={reused_from_persisted}"
+            f"reused_persisted={reused_from_persisted} fx={round(_fx, 4) if _fx else None} "
+            f"fractional={fractional}"
         )
 
     return {
