@@ -151,12 +151,30 @@ def _recheck_skip_entry(ticker, obj, info):
         decision, so this is a ONE-TIME re-conversion per ticker, not
         a re-check on every call (the re-saved entry's own fx_decision
         is no longer "skip", so get() won't re-check it again).
-      - `info` lacks a usable currency pair or totalRevenue (can't
-        re-verify at all) -> "do not value from that entry" - returns
-        None rather than risk serving an unverifiable decision."""
+      - `info` lacks a usable currency pair at all -> "do not value
+        from that entry" - returns None rather than risk serving an
+        unverifiable decision.
+      - both currencies ARE known but `info` lacks totalRevenue (TASK
+        103 Director review fix, 16 Dec 2026): totalRevenue going
+        missing on this one call must never throw away a correct
+        far-from-1 skip (VALE-shaped) - the band exemption needs only
+        the fx rate itself, no revenue evidence. fx_rate(fin_ccy,
+        listing_ccy) outside [_FX_SKIP_BAND_LOW, _FX_SKIP_BAND_HIGH] ->
+        keep the entry unchanged (the band exemption is unconditional
+        either way). fx inside that band, or unavailable at all -> same
+        "do not value from an unverifiable entry" as above - a near-1
+        skip genuinely needs re-evidencing, and can't be told apart
+        from a false positive without it."""
     fin_ccy = ((info.get("financialCurrency") or info.get("currency") or "")).upper()
     listing_ccy = (info.get("currency") or "").upper()
-    if not fin_ccy or not listing_ccy or not info.get("totalRevenue"):
+    if not fin_ccy or not listing_ccy:
+        return None
+    if not info.get("totalRevenue"):
+        _fx, _ = fcf_valuation_engine.fx_rate(fin_ccy, listing_ccy, log=None)
+        if _fx and _fx > 0 and not (
+            fcf_valuation_engine._FX_SKIP_BAND_LOW <= _fx <= fcf_valuation_engine._FX_SKIP_BAND_HIGH
+        ):
+            return obj
         return None
     income_df = obj.get("income")
     recheck = fcf_valuation_engine.verify_statement_currency(

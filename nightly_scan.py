@@ -1199,15 +1199,30 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
             # this function's own raw fetch (and income_df/fx_decision
             # as the bundle's own, still correct/independent facts
             # about this ticker) is the safe fallback here.
-            if _bundle_cashflow is not None and not _bundle_cashflow.empty:
+            _bundle_cashflow_usable = _bundle_cashflow is not None and not _bundle_cashflow.empty
+            if _bundle_cashflow_usable:
                 cashflow_df = _bundle_cashflow
             income_df = _bundle.get("income")
-            dcf_info, _income_df_currency_converted = (
+            # TASK 103 Director review fix (16 Dec 2026): the comment
+            # above already said the override must never be combined
+            # with an unrelated raw cashflow_df, but the code used to
+            # apply dcf_info unconditionally anyway - reproduced live
+            # (USD reporter, AUD listing, empty bundle cashflow):
+            # nightly 30.715 vs Deep Dive 47.679, the raw foreign
+            # cashflow wrongly treated as already converted. Now
+            # applies dcf_info ONLY when _bundle_cashflow_usable,
+            # exactly deep_dive_engine.analyze()'s own guard -
+            # _income_df_currency_converted/_fx_decision still come
+            # from the bundle unconditionally in both cases (income_df
+            # IS always the bundle's own, independent of cashflow_df).
+            _override_info, _income_df_currency_converted = (
                 auto_compounder_engine._dcf_info_with_verified_currency_override(
                     {"info": info, "meta": _bundle.get("meta")},
                     fcf_valuation_engine.trading_currency_for(ticker, info),
                 )
             )
+            if _bundle_cashflow_usable:
+                dcf_info = _override_info
             _fx_decision = ((_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
             if income_df is not None and not income_df.empty:
                 _income_df_fresh_fetch = True
