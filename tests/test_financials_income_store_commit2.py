@@ -155,7 +155,15 @@ with mock.patch.object(ns, "_yf_call_with_retry") as _ytw, \
         "yahoo_estimate_status": "ok", "value_default": False,
         "fcf_distorted_years": [],
     })
-    _row = ns.analyze_ticker_lite("WAY1TICK", log=lambda *a, **k: None)
+    # TASK 103B (17 Dec 2026, Director/owner-directed): use_bundle_
+    # fundamentals now defaults to True for every caller, which takes
+    # elif-priority over the needs_oneoff_check() branch this C4 check
+    # specifically isolates (the "one-off check income statement"
+    # retry-wrapped fetch Way 1 relies on). Explicit False here keeps
+    # exercising that mechanism on its own terms - still the correct,
+    # supported fallback behaviour for a caller that opts out.
+    _row = ns.analyze_ticker_lite("WAY1TICK", log=lambda *a, **k: None,
+                                   use_bundle_fundamentals=False)
 
 assert _row is not None
 _entry1 = fis.get("WAY1TICK")
@@ -218,7 +226,10 @@ with mock.patch.object(ns, "_yf_call_with_retry") as _ytw2, \
         "yahoo_estimate_status": "ok", "value_default": False,
         "fcf_distorted_years": [],
     })
-    _row2 = ns.analyze_ticker_lite("WAY2TICK", log=lambda *a, **k: None)
+    # TASK 103B: same explicit opt-out as C4 above - isolates Way 2's
+    # own cached-bundle mechanism from the newer default bundle branch.
+    _row2 = ns.analyze_ticker_lite("WAY2TICK", log=lambda *a, **k: None,
+                                    use_bundle_fundamentals=False)
 
 assert _row2 is not None
 _entry2 = fis.get("WAY2TICK")
