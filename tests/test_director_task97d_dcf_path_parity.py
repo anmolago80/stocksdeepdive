@@ -353,16 +353,27 @@ def _run_nightly_capture(bundle, info, cashflow_df):
          mock.patch.object(ns.trade_filter_engine, "evaluate_trade", return_value={"signal": "-"}), \
          mock.patch("builtins.print", side_effect=lambda *a, **k: _printed.append(" ".join(str(x) for x in a))):
         _riv.return_value = (150.0, "dcf", 0.12, {"growth_source": "history", "value_default": False})
-        row = ns.analyze_ticker_lite("BUNDLETESTNIGHTLY", log=lambda *a, **k: None)
+        # TASK 103B (17 Dec 2026, Director/owner-directed): analyze_
+        # ticker_lite()'s own use_bundle_fundamentals now defaults to
+        # True for every caller - this PART's own backstop (below) only
+        # still fires when a caller explicitly opts OUT with False, kept
+        # as the correct fallback for a hypothetical future caller with
+        # a genuine reason to (see that parameter's own docstring) -
+        # exercised explicitly here rather than relying on a default
+        # that no longer reaches this code path.
+        row = ns.analyze_ticker_lite("BUNDLETESTNIGHTLY", log=lambda *a, **k: None,
+                                      use_bundle_fundamentals=False)
         assert row is not None
     return _riv.call_args.kwargs, _printed
 
 
 _vale_night_kwargs, _vale_night_printed = _run_nightly_capture(_vale_bundle, _vale_info, _vale_raw_cf)
 check("[4a] VALE-shaped, stable cashflow (needs_oneoff_check=False, no "
-      "income_df fetched tonight) -> fx_decision is backstopped from "
-      "the SAME-night bundle's own fx_check decision ('skip'), NOT "
-      "left None",
+      "income_df fetched tonight), use_bundle_fundamentals=False "
+      "explicitly (TASK 103B: no longer the default, but still the "
+      "correct fallback behaviour when a caller opts out) -> fx_decision "
+      "is backstopped from the SAME-night bundle's own fx_check decision "
+      "('skip'), NOT left None",
       _vale_night_kwargs.get("fx_decision") == "skip")
 check("[4b] ...income_df itself is still None (this backstop only "
       "supplies fx_decision, never fabricates an income_df)",

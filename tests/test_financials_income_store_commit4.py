@@ -127,7 +127,16 @@ def _run_scan(ticker, cashflow_df=STABLE_CF, info=None):
             "yahoo_estimate_status": "ok", "value_default": False,
             "fcf_distorted_years": [],
         })
-        row = ns.analyze_ticker_lite(ticker, log=lambda *a, **k: None)
+        # TASK 103B (17 Dec 2026, Director/owner-directed): use_bundle_
+        # fundamentals now defaults to True for every caller, which
+        # would take elif-priority over the needs_oneoff_check() branch
+        # this whole file isolates (the financials_income_store Way 1/
+        # Way 2/Way 3 mechanics, predating and orthogonal to TASK 102a/
+        # 103B's own bundle-branch work, which has its own dedicated
+        # test files). Explicit False keeps this file's every existing
+        # assertion about exactly when/how a fetch happens valid.
+        row = ns.analyze_ticker_lite(ticker, log=lambda *a, **k: None,
+                                      use_bundle_fundamentals=False)
         riv_kwargs = _riv.call_args.kwargs
     return row, len(_oneoff_calls), riv_kwargs
 

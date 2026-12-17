@@ -321,32 +321,49 @@ print("[task102a_3_deepdive_empty_bundle_cashflow_guard] an empty bundle "
 
 
 # ======================================================================
-# PART 4: digest_engine/portfolio_health_engine (every pre-existing
-# caller that never passes use_bundle_fundamentals) - source inspection
-# proof that they are wired unchanged.
+# PART 4: digest_engine/portfolio_health_engine/run_universe_scan - no
+# caller explicitly suppresses the bundle path.
+#
+# TASK 103B (17 Dec 2026, Director/owner-directed, URGENT - CORRECTION):
+# this PART used to assert digest_engine/portfolio_health_engine "never
+# opt in" to use_bundle_fundamentals and are therefore "unaffected" -
+# that rule was WRONG. Both callers already paid for the exact same
+# fundamentals_data.get_bundle() fetch via the TASK 97d fx_decision
+# backstop and then discarded its cashflow/income/dcf_info, using a
+# genuinely different (spot-rate-converted) cashflow instead - exactly
+# the CSL.AX Portfolio-page-vs-Deep-Dive disagreement (207.32 vs
+# 192.78) TASK 103B closes by flipping analyze_ticker_lite()'s own
+# use_bundle_fundamentals default to True. Neither caller needs to
+# (and still does not) pass the parameter explicitly any more - they
+# get the corrected bundle path through the new default - so the only
+# thing still worth checking here is that neither one passes an
+# explicit False that would opt back OUT of it.
 # ======================================================================
-print("PART 4: pre-existing callers unaffected (source inspection)")
+print("PART 4: no caller explicitly opts OUT of the bundle path")
 
 import inspect
 _digest_src = inspect.getsource(sys.modules.get("digest_engine")) if "digest_engine" in sys.modules else None
 if _digest_src is None:
     import digest_engine
     _digest_src = inspect.getsource(digest_engine)
-check("[4a] digest_engine.py never passes use_bundle_fundamentals",
-      "use_bundle_fundamentals" not in _digest_src)
+check("[4a] digest_engine.py never passes use_bundle_fundamentals=False "
+      "(relies on the new default=True instead)",
+      "use_bundle_fundamentals=False" not in _digest_src)
 
 import portfolio_health_engine
 _phe_src = inspect.getsource(portfolio_health_engine)
-check("[4b] portfolio_health_engine.py never passes use_bundle_fundamentals",
-      "use_bundle_fundamentals" not in _phe_src)
+check("[4b] portfolio_health_engine.py never passes "
+      "use_bundle_fundamentals=False (relies on the new default=True instead)",
+      "use_bundle_fundamentals=False" not in _phe_src)
 
 _ns_src = inspect.getsource(ns)
-check("[4c] run_universe_scan()'s own analyze_ticker_lite() call passes "
-      "use_bundle_fundamentals=True",
+check("[4c] run_universe_scan()'s own analyze_ticker_lite() call still "
+      "passes use_bundle_fundamentals=True explicitly (harmless now "
+      "it's also the default, kept for clarity at that call site)",
       _ns_src.count("use_bundle_fundamentals=True") >= 2)
-print("[task102a_4_callers_unaffected] digest_engine/portfolio_health_"
-      "engine never opt in; both real scan paths (run_universe_scan/"
-      "run_imported_scan) do OK")
+print("[task102a_4_callers_corrected] digest_engine/portfolio_health_engine "
+      "no longer opt OUT - see tests/test_director_task103b_default_bundle_"
+      "fundamentals.py for the full per-caller IV-parity proof OK")
 
 
 # ======================================================================

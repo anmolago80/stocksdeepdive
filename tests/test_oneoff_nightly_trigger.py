@@ -157,8 +157,14 @@ def _run_analyze(cashflow_df, income_fetch_result="not_called", bundle_income=No
             "yahoo_estimate_status": "ok", "value_default": False,
             "fcf_distorted_years": [0, 1] if _has_income else [],
         })
+        # TASK 103B (17 Dec 2026, Director/owner-directed): use_bundle_
+        # fundamentals now defaults to True, which would take elif-
+        # priority over the needs_oneoff_check() branch this whole file
+        # isolates. Explicit False keeps exercising that mechanism on
+        # its own terms.
         row = ns.analyze_ticker_lite(
             "FAKETICKER", log=lambda *a, **k: None, oneoff_summary_out=_summary,
+            use_bundle_fundamentals=False,
         )
         _riv_kwargs = _riv.call_args.kwargs
     return row, len(_oneoff_calls), _summary, _riv_kwargs
