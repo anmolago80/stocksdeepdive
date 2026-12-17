@@ -157,7 +157,16 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # OLD band-only rule for one of these tickers would otherwise keep
 # serving a wrongly "skip"-decided (20-29% too high IV) cashflow for up
 # to 24h even after this fix deploys.
-BUNDLE_VERSION = 13
+#
+# TASK 102 Part B (17 Dec 2026, Director/owner-directed): bumped again
+# so every disk-cached bundle refetches prices_10y/spx_prices_10y under
+# the new explicit auto_adjust=False - a bundle cached under the OLD
+# (unspecified, defaulted-True) dividend-adjusted series would otherwise
+# keep serving a wrongly-shrunk historical price (and therefore a wrong
+# PE-by-year/Fair-Value-PE/Value-Created/WACC-by-year/Price History/
+# Share Price Growth/Covariance-Correlation/IV-BV-vs-Price figure) for
+# up to 24h even after this fix deploys.
+BUNDLE_VERSION = 14
 
 
 def _data_dir():
@@ -2316,7 +2325,25 @@ def get_bundle(ticker, force_refresh=False):
     info, forward_eps_unit = _resolve_forward_eps_unit(ticker, info)
 
     try:
-        hist = tk.history(period="10y", interval="1mo")
+        # TASK 102 Part B (17 Dec 2026, Director/owner-directed): yfinance's
+        # own .history() defaults to auto_adjust=True (the dividend-AND-
+        # split-backward-adjusted close) when this kwarg is left
+        # unspecified - wrong for every consumer of prices_10y below
+        # (_year_end_prices()'s own PE-by-year/PE-average/Fair-Value-PE-
+        # method/Value-Created/WACC-by-year, the Price History chart,
+        # Share Price Growth, Covariance/Correlation vs S&P 500, and the
+        # IV/BV-vs-Price chart) - every one of them needs the price a
+        # holder actually paid/received AT THAT POINT IN TIME, not a
+        # value backward-shifted to account for dividends not yet paid.
+        # Confirmed live-shaped: a high-dividend payer (KO/VALE-style)
+        # shows a materially LOWER adjusted close than its real historical
+        # quote the further back the monthly point is from today, wrongly
+        # shrinking every one of those historical PE/price comparisons.
+        # auto_adjust=False explicitly requests the RAW (unadjusted) close
+        # instead - splits still apply (correctly - a 2:1 split really did
+        # halve the per-share price), only the dividend-backward-adjustment
+        # component is removed.
+        hist = tk.history(period="10y", interval="1mo", auto_adjust=False)
     except Exception:
         hist = None
         flags.append("price_history_unavailable")
@@ -2386,7 +2413,13 @@ def get_bundle(ticker, force_refresh=False):
             flags.append("dividend_unit_suspect")
 
     try:
-        spx_hist = yf.Ticker("^GSPC").history(period="10y", interval="1mo")
+        # TASK 102 Part B: same explicit auto_adjust=False as the
+        # ticker's own prices_10y above, for consistency - an index has
+        # no dividends/splits of its own to adjust for, so this is a
+        # no-op in practice, but relying on that silently (rather than
+        # stating the same intent explicitly on both calls) would be
+        # the wrong kind of coincidence to depend on.
+        spx_hist = yf.Ticker("^GSPC").history(period="10y", interval="1mo", auto_adjust=False)
         spx_prices_10y = _monthly_series(spx_hist)
     except Exception:
         spx_prices_10y = {"dates": [], "prices": []}

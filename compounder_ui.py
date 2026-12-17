@@ -817,9 +817,80 @@ def _cp_year_bar_chart(ticker, series, key, title, yaxis_title, fmt="num", color
             annotation_position="top right",
             annotation_font=dict(size=12, color="#e6edf5"),
         )
+    else:
+        _avg = None
+    # TASK 102 Part B (17 Dec 2026, Director/owner-directed, VALE live
+    # case): Plotly's own auto-ranged y-axis leaves no headroom for an
+    # "outside"-positioned bar label - confirmed live, VALE's own 2022
+    # EPS bar (its own largest value, a commodity-supercycle year) had
+    # its text label clipped at the very top of the chart canvas.
+    # Explicit range below adds 20% padding beyond the largest bar (and,
+    # for a series with any negative value, below the smallest) so every
+    # outside label - and the Average hline's own top-right annotation,
+    # which can sit just as close to the auto-ranged edge - has room to
+    # render in full. A single-bar/all-None series (nothing to pad
+    # against) falls through to Plotly's own default autorange, same as
+    # before this fix.
+    _finite_values = [v for v in values if v is not None]
+    if _finite_values:
+        _max_v, _min_v = max(_finite_values), min(_finite_values)
+        if _avg is not None:
+            _max_v, _min_v = max(_max_v, _avg), min(_min_v, _avg)
+        _span = _max_v - _min_v
+        _pad = _span * 0.2 if _span > 0 else (abs(_max_v) * 0.2 if _max_v else 1.0)
+        _range_top = _max_v + _pad
+        _range_bottom = _min_v - _pad if _min_v < 0 else min(0.0, _min_v - _pad * 0.25)
+        yaxis_range = [_range_bottom, _range_top]
+    else:
+        yaxis_range = None
     fig.update_layout(
         title=title, height=300, showlegend=False,
         margin=dict(l=10, r=10, t=40, b=10), yaxis_title=yaxis_title,
+        xaxis_type="category", yaxis_range=yaxis_range,
+    )
+    return fig
+
+
+def _cp_shares_outstanding_chart(ticker, series):
+    """Shares Outstanding by Year - a line chart (TASK 102 Part B,
+    17 Dec 2026, Director/owner-directed) over the balance sheet's own
+    fiscal-year-end share count (auto_compounder_engine._build_earnings_
+    trends()'s new "shares_outstanding" series entry - the SAME
+    "Ordinary Shares Number" row _reverse_split_suspected() already
+    reads, no new statement data). A CAGR annotation names the dominant
+    trend across the available history as dilution (rising share
+    count - existing holders' stake shrinking) or buybacks (falling
+    share count - existing holders' stake growing), so the chart
+    doesn't require the viewer to eyeball a slope. Returns None when
+    there are fewer than 2 fiscal years on file - a single point has no
+    trend to show."""
+    entry = series.get(ticker, {}).get("shares_outstanding")
+    if not entry or not entry.get("years") or len(entry["years"]) < 2:
+        return None
+    years = list(reversed(entry["years"]))
+    values = list(reversed(entry["values"]))
+    fig = go.Figure(go.Scatter(
+        x=years, y=values, mode="lines+markers", line=dict(color="#a78bfa"),
+        marker=dict(size=7), text=[_cp_format(v, "num") for v in values],
+        hovertemplate="%{x}: %{text}<extra></extra>",
+    ))
+    n_periods = len(values) - 1
+    first, last = values[0], values[-1]
+    if n_periods >= 1 and first:
+        cagr = (last / first) ** (1.0 / n_periods) - 1.0
+        if cagr > 0.0005:
+            trend_text, trend_color = f"Dilution: {cagr * 100:+.1f}% CAGR", "#fb7185"
+        elif cagr < -0.0005:
+            trend_text, trend_color = f"Buybacks: {cagr * 100:+.1f}% CAGR", "#34d399"
+        else:
+            trend_text, trend_color = "Flat: ~0% CAGR", "#e6edf5"
+        fig.add_annotation(
+            xref="paper", yref="paper", x=1, y=1, xanchor="right", yanchor="top",
+            text=trend_text, showarrow=False, font=dict(size=12, color=trend_color),
+        )
+    fig.update_layout(
+        title="Shares Outstanding by Year", height=300, showlegend=False,
+        margin=dict(l=10, r=10, t=40, b=10), yaxis_title="Shares",
         xaxis_type="category",
     )
     return fig
@@ -1555,6 +1626,13 @@ def render_section(sections, ticker, section_label, gate=None, lang="en", is_aut
                     sdd_plotly_chart(
                         fig, config={"displayModeBar": False}, text_description=text_description,
                     )
+        # TASK 102 Part B (17 Dec 2026, Director/owner-directed): new
+        # chart directly below the EPS/EPS Growth/PE Ratio row above -
+        # full width, same "a new chart goes below the existing row"
+        # convention the IV/BV-vs-Price chart already established.
+        fig4 = _cp_shares_outstanding_chart(ticker, series)
+        if fig4:
+            sdd_plotly_chart(fig4, config={"displayModeBar": False})
     elif section_label == "Cost of Capital":
         fig = _cp_wacc_roic_chart(ticker, section.get("wacc_roic_series", {}))
         if fig:

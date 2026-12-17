@@ -439,7 +439,19 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # shaped tickers (fx far enough from 1 to be exempt from this gate)
 # are unaffected. Cache must invalidate again for every downstream
 # consumer of fx_decision (Deep Dive, Fair Value, nightly scan).
-ENGINE_VERSION = 65
+#
+# TASK 102 Part B (17 Dec 2026, Director/owner-directed): fundamentals_
+# data.py's own prices_10y/spx_prices_10y now fetch the RAW (unadjusted)
+# close instead of yfinance's default dividend-backward-adjusted one -
+# a real, generally-higher historical price for any dividend payer, the
+# further back the point, changing every consumer: _year_end_prices()'s
+# own PE-by-year/PE-ratio-average/Fair-Value-PE-method/Value-Created/
+# WACC-by-year, the Price History chart, Share Price Growth, Covariance/
+# Correlation vs S&P 500, and the IV/BV-vs-Price chart. _build_earnings_
+# trends() also gained a new "shares_outstanding" series entry (the new
+# Shares Outstanding by Year chart) - a new, additive field, not a
+# changed one, but bumped together since both ship in the same task.
+ENGINE_VERSION = 66
 
 
 def _valuation_source_hash():
@@ -4770,6 +4782,21 @@ def _build_earnings_trends(bundle, ticker, ref):
     if pe_series:
         series["pe_ratio"] = {"years": [y for y, _ in pe_series], "values": [v for _, v in pe_series],
                                "estimated": pe_estimated}
+
+    # TASK 102 Part B (17 Dec 2026, Director/owner-directed): new
+    # "Shares Outstanding" line chart - the balance sheet's own
+    # "Ordinary Shares Number" row, by fiscal year, newest-first - the
+    # SAME row _reverse_split_suspected() above already reads, so this
+    # adds no new statement data, just surfaces what's already fetched.
+    # No "TTM"/current point (unlike EPS) - a fiscal-year-end count is
+    # the natural, unambiguous grain for a dilution/buyback trend; the
+    # viewer's own "Shares Outstanding" metric elsewhere on the page
+    # already shows today's live figure.
+    shares_series = [(y, v) for y, v in _series(bundle.get("balance"), "ordinary_shares_number") if v]
+    if shares_series:
+        series["shares_outstanding"] = {
+            "years": [y for y, _ in shares_series], "values": [v for _, v in shares_series],
+        }
 
     fy_vals = [v for _, v in fy_eps]
     n_fy = len(fy_vals)
