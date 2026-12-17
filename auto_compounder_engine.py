@@ -4734,23 +4734,32 @@ def _shares_outstanding_split_adjust(dated, splits):
 
     Whether Yahoo's own "Ordinary Shares Number" row is itself split-
     adjusted historically isn't confirmed, so this handles both
-    shapes: for each consecutive pair of fiscal year-ends with a real
-    split event between them, if the OLDER year's raw count times
-    that split's ratio lands within 15% of the NEWER year's raw count,
-    the row was NOT pre-adjusted for that split - every year strictly
-    before the boundary is scaled up by the ratio so the whole series
-    is comparable in today's share units. If that check doesn't match,
-    Yahoo's row is assumed already adjusted for that split and nothing
-    changes for this pair. Chained splits (more than one in the
+    shapes: for each consecutive pair of fiscal year-ends, every real
+    split event that falls between them is multiplied together into
+    one combined ratio (review fix, 18 Dec 2026, Director-directed:
+    two splits landing in the same year-gap - e.g. a 2-for-1 then a
+    3-for-1 - used to only use the first one found, leaving a false
+    "large change" warning for the other). If the OLDER year's raw
+    count times that combined ratio lands within 15% of the NEWER
+    year's raw count, the row was NOT pre-adjusted for those splits -
+    every year strictly before the boundary is scaled up by the
+    combined ratio so the whole series is comparable in today's share
+    units. If that check doesn't match, Yahoo's row is assumed already
+    adjusted for those splits and nothing changes for this pair.
+    Chained splits across DIFFERENT gaps (more than one in the
     history) compound correctly because later gaps are checked against
     the UNADJUSTED values at each boundary, and each explained gap only
     ever scales the years strictly before its own boundary.
 
-    A single-year change over 30% that no split explains sets
-    `warning` (the first one found) instead of leaving it to silently
-    distort the CAGR annotation - a merger, new listing or capital
-    raise moves the count for a reason that isn't dilution or
-    buybacks."""
+    A change that no split explains sets `warning` (the first one
+    found) instead of leaving it to silently distort the CAGR
+    annotation - a merger, new listing or capital raise moves the
+    count for a reason that isn't dilution or buybacks. Review fix
+    (18 Dec 2026, Director-directed): the threshold is the ANNUALIZED
+    rate between the two year-ends, not the raw total change - two
+    fiscal years reported 4 years apart with a genuine 40% TOTAL rise
+    (a benign ~8.8%/year) used to be flagged as if that whole 40% had
+    happened in one year."""
     values = [v for _, v in dated]
     adjusted = list(values)
     warning = None
@@ -4758,21 +4767,23 @@ def _shares_outstanding_split_adjust(dated, splits):
         older_date, older_val = dated[i]
         newer_date, _ = dated[i + 1]
         newer_val = values[i + 1]
-        ratio = None
+        ratio = 1.0
+        found_split = False
         for sd, sr in splits:
             if sr and sr != 1.0 and older_date < sd <= newer_date:
-                ratio = sr
-                break
+                ratio *= sr
+                found_split = True
         explained = False
-        if ratio and older_val:
+        if found_split and older_val:
             expected = older_val * ratio
             if expected and abs(newer_val - expected) / abs(expected) <= 0.15:
                 for j in range(i + 1):
                     adjusted[j] *= ratio
                 explained = True
-        if not explained and older_val and warning is None:
-            pct_change = abs(newer_val - older_val) / abs(older_val)
-            if pct_change > 0.30:
+        if not explained and older_val and newer_val and warning is None:
+            years_between = max(1, newer_date.year - older_date.year)
+            annual_rate = abs((newer_val / older_val) ** (1.0 / years_between) - 1.0)
+            if annual_rate > 0.30:
                 warning = (
                     "Large change in share count, check for a merger, "
                     "listing or capital raise"

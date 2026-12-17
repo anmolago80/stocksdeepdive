@@ -34,6 +34,7 @@ import html
 import math
 import os
 import re
+import textwrap
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -860,6 +861,36 @@ def _cp_year_bar_chart(ticker, series, key, title, yaxis_title, fmt="num", color
     return fig
 
 
+def _cp_short_count(value):
+    """Compact share-count display (TASK 102 Part B review fix, 18 Dec
+    2026, Director-directed) - the Shares Outstanding chart's own
+    Average annotation and hover text showed a raw "4,315,000,000.00",
+    unreadable at a glance; this reads "4.32B" instead. Only used by
+    this chart - every other caller of _cp_format() keeps its own
+    existing formatting unchanged."""
+    if value is None:
+        return "N/A"
+    sign = "-" if value < 0 else ""
+    v = abs(value)
+    if v >= 1e9:
+        return f"{sign}{v / 1e9:,.2f}B"
+    if v >= 1e6:
+        return f"{sign}{v / 1e6:,.2f}M"
+    if v >= 1e3:
+        return f"{sign}{v / 1e3:,.2f}K"
+    return f"{sign}{v:,.2f}"
+
+
+def _cp_wrap_label(text, width=46):
+    """Wrap an annotation's text at ~`width` characters per line, joined
+    with "<br>" for Plotly's own HTML-subset renderer (TASK 102 Part B
+    review fix, 18 Dec 2026, Director-directed) - the Shares
+    Outstanding chart's own trend/warning text can run long, especially
+    once translated to Spanish, and a single un-wrapped line was being
+    cut off on a phone-width chart."""
+    return "<br>".join(textwrap.wrap(text, width=width)) if text else text
+
+
 def _cp_shares_outstanding_chart(ticker, series, lang="en"):
     """Shares Outstanding by Year - a line chart (TASK 102 Part B,
     17 Dec 2026, Director/owner-directed; review fixes 18 Dec 2026)
@@ -887,10 +918,21 @@ def _cp_shares_outstanding_chart(ticker, series, lang="en"):
         gap in the line (connectgaps=False against a dense year grid),
         never drawn as if the two surrounding years were neighbours.
       - the dashed "Average" line (same style as the EPS by Year
-        chart), worked out on the shown, adjusted values. The y-axis
-        is left on Plotly's own default autorange for a Scatter trace
-        - it never starts from 0 - so a tight cluster of large share
-        counts isn't squashed against the bottom of the canvas."""
+        chart), worked out on the shown, adjusted values, in a short
+        "4.32B"-style count rather than a raw long number.
+
+    Review fixes, second round (18 Dec 2026, Director-tested at 760/
+    560/360px):
+      - explicit integer year tick labels (tickmode="array") - a plain
+        numeric x-axis was showing fractional ticks like "2,023.5".
+      - the trend/warning annotation moved above the plot, under the
+        title (never overlapping the line itself, and no longer cut
+        off on a phone), wrapped at ~46 chars - the top margin is
+        raised to fit two wrapped lines.
+      - an explicit y-axis range (padded 15% of the span, or 0.5% of
+        the max when the series is nearly flat, e.g. TSM) - still
+        never starts at 0, but avoids the ugly un-rounded tick labels
+        Plotly's own default autorange produced on a near-flat series."""
     entry = series.get(ticker, {}).get("shares_outstanding")
     if not entry or not entry.get("years") or len(entry["years"]) < 2:
         return None
@@ -906,7 +948,7 @@ def _cp_shares_outstanding_chart(ticker, series, lang="en"):
     fig = go.Figure(go.Scatter(
         x=full_years, y=dense_values, mode="lines+markers", line=dict(color="#a78bfa"),
         marker=dict(size=7), connectgaps=False,
-        text=[_cp_format(v, "num") if v is not None else "" for v in dense_values],
+        text=[_cp_short_count(v) if v is not None else "" for v in dense_values],
         hovertemplate="%{x}: %{text}<extra></extra>",
     ))
 
@@ -917,11 +959,16 @@ def _cp_shares_outstanding_chart(ticker, series, lang="en"):
             y=_avg, line_dash="dash", line_color="#e6edf5", line_width=1.5,
             annotation_text=i18n.t(
                 "compounder.earnings_trends.shares_outstanding_average", lang,
-                value=_cp_format(_avg, "num"),
+                value=_cp_short_count(_avg),
             ),
             annotation_position="top right",
             annotation_font=dict(size=12, color="#e6edf5"),
         )
+        _lo, _hi = min(real_values), max(real_values)
+        _pad = max((_hi - _lo) * 0.15, _hi * 0.005)
+        yaxis_range = [_lo - _pad, _hi + _pad]
+    else:
+        yaxis_range = None
 
     n_periods = years_int[-1] - years_int[0]
     first, last = values[0], values[-1]
@@ -946,15 +993,28 @@ def _cp_shares_outstanding_chart(ticker, series, lang="en"):
         else:
             trend_text = i18n.t("compounder.earnings_trends.shares_outstanding_flat", lang)
             trend_color = "#e6edf5"
+    _wrapped_lines = 0
     if trend_text:
+        _wrapped_trend = _cp_wrap_label(trend_text)
+        _wrapped_lines = _wrapped_trend.count("<br>") + 1
         fig.add_annotation(
-            xref="paper", yref="paper", x=1, y=1, xanchor="right", yanchor="top",
-            text=trend_text, showarrow=False, font=dict(size=12, color=trend_color),
+            xref="paper", yref="paper", x=0, y=1.02, xanchor="left", yanchor="bottom",
+            text=_wrapped_trend, showarrow=False, align="left",
+            font=dict(size=12, color=trend_color),
         )
+    # Review fix (18 Dec 2026, Director-tested at 360px, Spanish text):
+    # a fixed t=100 fit 2 wrapped lines, but the longer Spanish warning
+    # wraps to 3 - its first line then overlapped the title above it.
+    # Scale the top margin by the actual wrapped line count instead of
+    # a single fixed guess.
+    _top_margin = 100 if _wrapped_lines <= 2 else 100 + (_wrapped_lines - 2) * 22
     fig.update_layout(
         title=i18n.t("compounder.earnings_trends.shares_outstanding_title", lang),
         height=300, showlegend=False,
-        margin=dict(l=10, r=10, t=40, b=10), yaxis_title="Shares",
+        margin=dict(l=10, r=10, t=_top_margin, b=10),
+        yaxis_title=i18n.t("compounder.earnings_trends.shares_outstanding_yaxis", lang),
+        yaxis_range=yaxis_range,
+        xaxis=dict(tickmode="array", tickvals=full_years, ticktext=[str(y) for y in full_years]),
     )
     return fig
 

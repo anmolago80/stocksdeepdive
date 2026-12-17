@@ -419,20 +419,43 @@ check(f"[6b] the 3 missing years are None (a real gap), not interpolated or "
 check("[6b] connectgaps is False, so the None points actually break the line",
       _sparse_fig.data[0].connectgaps is False)
 
-# [6c] the dashed Average line, worked out on the real (non-gap) values.
+# [6c] the dashed Average line, worked out on the real (non-gap) values,
+# shown as a short count (review fix item 3), not a raw long number.
 _has_avg_line = any(getattr(sh, "line", None) and sh.line.dash == "dash" for sh in _sparse_fig.layout.shapes)
 check("[6c] a dashed Average hline is present", _has_avg_line)
-_avg_annotations = [a.text for a in _sparse_fig.layout.annotations if "1,100,000,000" in (a.text or "")
-                     or "Average" in (a.text or "")]
+_avg_annotations = [a.text for a in _sparse_fig.layout.annotations if "Average" in (a.text or "")]
 check(f"[6c] the Average annotation reflects the mean of the 2 real values "
-      f"((1.0bn+1.2bn)/2 = 1.1bn) - got annotations {[a.text for a in _sparse_fig.layout.annotations]}",
-      len(_avg_annotations) >= 1)
+      f"((1.0bn+1.2bn)/2 = 1.1bn), as a short count ('1.10B'), not a raw long "
+      f"number - got annotations {[a.text for a in _sparse_fig.layout.annotations]}",
+      len(_avg_annotations) == 1 and "1.10B" in _avg_annotations[0]
+      and "1,100,000,000" not in _avg_annotations[0])
 
-# [6d] the y-axis is left on Plotly's own autorange - never forced to
-# start from 0 for this large-share-count scale.
-check("[6d] no explicit yaxis_range is set (Plotly's own default autorange, "
-      "which never starts from 0 for a Scatter trace)",
-      _sparse_fig.layout.yaxis.range is None)
+# [6d] REVIEW FIX item 4: an explicit, padded y-axis range (TSM's own
+# near-flat series used to show an ugly un-rounded autorange tick like
+# "5.1864729945B") - still never starts from 0.
+_rng6d = _sparse_fig.layout.yaxis.range
+check(f"[6d] an explicit yaxis_range is now set (the Director's own tested "
+      f"padding formula, replacing the old 'rely on Plotly autorange' "
+      f"approach) - got {_rng6d}", _rng6d is not None)
+check(f"[6d] the range still never starts from (or includes) 0 for this "
+      f"large-share-count scale - got {_rng6d}", _rng6d[0] > 0)
+_expected_lo = 1.0e9 - max((1.2e9 - 1.0e9) * 0.15, 1.2e9 * 0.005)
+_expected_hi = 1.2e9 + max((1.2e9 - 1.0e9) * 0.15, 1.2e9 * 0.005)
+check(f"[6d] the range matches the Director's own formula "
+      f"(_lo-pad, _hi+pad, pad=max(span*0.15, hi*0.005)) - got {_rng6d}, "
+      f"expected ({_expected_lo}, {_expected_hi})",
+      abs(_rng6d[0] - _expected_lo) < 1.0 and abs(_rng6d[1] - _expected_hi) < 1.0)
+
+# [6d2] TSM-shaped near-flat series: range still pads sensibly (the
+# live incident this fix targets) - pad floor is 0.5% of the max when
+# the span itself is tiny.
+_tsm_flat_entry = {"years": ["2021", "2022", "2023", "2024"],
+                    "values": [5.1864729945e9, 5.1864729945e9, 4.805998141e9, 5.1864729945e9],
+                    "warning": None}
+_tsm_flat_fig = _chart_for(_tsm_flat_entry)
+_rng_tsm = _tsm_flat_fig.layout.yaxis.range
+check(f"[6d2] TSM-shaped near-flat series: explicit range set, never "
+      f"touching 0 - got {_rng_tsm}", _rng_tsm is not None and _rng_tsm[0] > 0)
 
 # [6e] at most the most recent 10 fiscal years are shown.
 _many_years = [str(2010 + i) for i in range(16)]  # 2010..2025, 16 years
@@ -449,6 +472,91 @@ print("[task102b_part6_shares_outstanding_display_fixes] the CAGR annotation "
       "the line rather than a false neighbour, a dashed Average line is drawn "
       "over the real values, the y-axis is never forced to start at 0, and at "
       "most the most recent 10 fiscal years are shown OK")
+
+
+# ======================================================================
+# PART 6B: review fix items 1/2/7 - integer year-axis ticks, the
+# trend/warning text repositioned above the plot and wrapped, and the
+# y-axis title translated.
+# ======================================================================
+print("PART 6B: integer year ticks, wrapped above-plot trend text, yaxis title i18n")
+
+# [1] the year axis no longer shows a fractional tick like "2,023.5" -
+# explicit integer tickvals/ticktext covering every shown year.
+check(f"[1] xaxis uses explicit integer tick labels, one per shown year - got "
+      f"tickvals={_sparse_fig.layout.xaxis.tickvals}, ticktext={_sparse_fig.layout.xaxis.ticktext}",
+      list(_sparse_fig.layout.xaxis.tickvals) == [2021, 2022, 2023, 2024, 2025]
+      and list(_sparse_fig.layout.xaxis.ticktext) == ["2021", "2022", "2023", "2024", "2025"])
+check("[1] tickmode is 'array' (not Plotly's own default numeric tick spacing)",
+      _sparse_fig.layout.xaxis.tickmode == "array")
+
+# [2a] the trend annotation sits ABOVE the plot, under the title - not
+# inside the plot area where it could sit on top of the line, and not
+# cut off at the plot's own right edge on a phone-width chart.
+_trend_anno = [a for a in _sparse_fig.layout.annotations if "Dilution" in (a.text or "")][0]
+check(f"[2a] the trend annotation is positioned above the plot (y > 1, "
+      f"left-anchored) - got x={_trend_anno.x}, y={_trend_anno.y}, "
+      f"xanchor={_trend_anno.xanchor}, yanchor={_trend_anno.yanchor}",
+      _trend_anno.x == 0 and _trend_anno.y > 1.0
+      and _trend_anno.xanchor == "left" and _trend_anno.yanchor == "bottom")
+check(f"[2a] the top margin is raised to fit two wrapped lines without "
+      f"touching the title - got {_sparse_fig.layout.margin.t}",
+      _sparse_fig.layout.margin.t >= 80)
+
+# [2b] a long warning (English) wraps at ~46 characters instead of
+# running off a phone-width chart.
+_long_warning_entry = {"years": ["2021", "2022", "2023", "2024"],
+                        "values": [460_000_000.0, 480_000_000.0, 500_000_000.0, 700_000_000.0],
+                        "warning": "Large change in share count, check for a merger, listing or capital raise"}
+_long_warning_fig = _chart_for(_long_warning_entry)
+_warning_anno = [a for a in _long_warning_fig.layout.annotations if "merger" in (a.text or "")][0]
+check(f"[2b] the English warning wraps onto more than one line (<br> present) "
+      f"- got {_warning_anno.text!r}", "<br>" in _warning_anno.text)
+check("[2b] no single wrapped line is much longer than ~46 characters",
+      all(len(line) <= 50 for line in _warning_anno.text.split("<br>")))
+
+# [2c] the Spanish warning (longer than the English one) also wraps.
+_long_warning_fig_es = _chart_for(_long_warning_entry, lang="es")
+_warning_anno_es = [a for a in _long_warning_fig_es.layout.annotations if "fusión" in (a.text or "")][0]
+check(f"[2c] the Spanish warning also wraps onto more than one line - got "
+      f"{_warning_anno_es.text!r}", "<br>" in _warning_anno_es.text)
+check("[2c] no single wrapped Spanish line is much longer than ~46 characters",
+      all(len(line) <= 50 for line in _warning_anno_es.text.split("<br>")))
+
+# [2d] REVIEW FIX (Director-tested at 360px, Spanish text): the
+# Spanish warning wraps to 3 lines (longer than the English 2) - the
+# top margin must grow to fit the extra line, or its first line
+# overlaps the title above it, as it did before this fix.
+_n_lines_en = _warning_anno.text.count("<br>") + 1
+_n_lines_es = _warning_anno_es.text.count("<br>") + 1
+check(f"[2d] the Spanish warning wraps to MORE lines than the English one "
+      f"(3 vs 2) - got EN={_n_lines_en}, ES={_n_lines_es}",
+      _n_lines_es > _n_lines_en)
+check(f"[2d] the top margin scales up for the extra wrapped line (not a fixed "
+      f"t=100 that only fit 2 lines) - got EN margin.t={_long_warning_fig.layout.margin.t}, "
+      f"ES margin.t={_long_warning_fig_es.layout.margin.t}",
+      _long_warning_fig_es.layout.margin.t > _long_warning_fig.layout.margin.t)
+
+# [3] short counts in the hover text, not a raw long number.
+_hover_text = list(_sparse_fig.data[0].text)
+check(f"[3] hover text uses short counts ('1.00B'/'1.20B'), not raw long "
+      f"numbers - got {_hover_text}",
+      "1.00B" in _hover_text and "1.20B" in _hover_text
+      and not any("1,000,000,000" in (t or "") for t in _hover_text))
+
+# [7] the y-axis title is translated to Spanish.
+_es_axis_fig = _chart_for(_sparse_entry, lang="es")
+check(f"[7] EN y-axis title is 'Shares' - got {_sparse_fig.layout.yaxis.title.text!r}",
+      _sparse_fig.layout.yaxis.title.text == "Shares")
+check(f"[7] ES y-axis title is translated to 'Acciones' - got "
+      f"{_es_axis_fig.layout.yaxis.title.text!r}",
+      _es_axis_fig.layout.yaxis.title.text == "Acciones")
+
+print("[task102b_part6b_axis_position_i18n] the year axis shows clean integer "
+      "tick labels, the trend/warning annotation sits above the plot (never on "
+      "the line, never cut off) and wraps at ~46 characters in both English and "
+      "Spanish with a raised top margin, hover text uses short counts, and the "
+      "y-axis title is translated OK")
 
 
 # ======================================================================
@@ -541,11 +649,45 @@ _no_split_entry = _shares_entry_for(_dilution_balance, info=_split_info(), split
 check("[7f] no split, smooth series: no 'large change' warning",
       _no_split_entry["warning"] is None)
 
+# [7g] REVIEW FIX item 5: two splits landing in the SAME year-gap (a
+# 2-for-1 then a 3-for-1, combined 6x) - the old code only used the
+# first one found (ratio 2.0), so 1bn -> 6bn looked like an
+# unexplained 500% jump and raised a false "large change" warning.
+_two_in_one_year_balance = _mk_balance([6_000_000_000.0, 1_000_000_000.0], dates=["2024-12-31", "2023-12-31"])
+_two_in_one_year_splits = {"dates": ["2024-03-01", "2024-06-01"], "ratios": [2.0, 3.0]}
+_two_in_one_year_entry = _shares_entry_for(_two_in_one_year_balance, info=_split_info(),
+                                             splits=_two_in_one_year_splits)
+check(f"[7g] two splits in the same year-gap: both ratios are multiplied "
+      f"together (2x * 3x = 6x), correctly explaining the 1bn->6bn jump - got "
+      f"{_two_in_one_year_entry}",
+      _two_in_one_year_entry["values"] == [6_000_000_000.0, 6_000_000_000.0]
+      and _two_in_one_year_entry["warning"] is None)
+
+# [7h] REVIEW FIX item 6: a genuine 40% TOTAL rise spread over 4 years
+# (only 2020 and 2024 reported - Yahoo's own statement depth has a
+# gap) is a benign ~8.8%/year, not a one-year 40% jump - the old code
+# compared the raw total change and falsely flagged it.
+_gapped_years_balance = _mk_balance([140_000_000.0, 100_000_000.0], dates=["2024-12-31", "2020-12-31"])
+_gapped_years_entry = _shares_entry_for(_gapped_years_balance, info=_split_info(),
+                                          splits={"dates": [], "ratios": []})
+check(f"[7h] a 40% TOTAL rise over a real 4-year reporting gap (annualized "
+      f"~8.8%/yr) does NOT trigger the 'large change' warning - got "
+      f"{_gapped_years_entry}", _gapped_years_entry["warning"] is None)
+# Contrast: the SAME 40% change in a single year (no gap) DOES warn.
+_one_year_issue_balance = _mk_balance([700_000_000.0, 500_000_000.0], dates=["2024-12-31", "2023-12-31"])
+_one_year_issue_entry = _shares_entry_for(_one_year_issue_balance, info=_split_info(),
+                                            splits={"dates": [], "ratios": []})
+check(f"[7h] contrast: the same 40% change concentrated in ONE year still "
+      f"warns - got {_one_year_issue_entry}", _one_year_issue_entry["warning"] is not None)
+
 print("[task102b_part7_split_detection] a genuine Yahoo-unadjusted split "
-      "(forward, reverse, or two chained) is scaled into today's share units; "
-      "an already-adjusted split or a smooth series is left unchanged; an "
-      "unexplained >30% change (no split) is flagged with a plain warning "
-      "instead of a misleading CAGR - all for this chart only OK")
+      "(forward, reverse, two chained across different gaps, or two combined "
+      "in the same gap) is scaled into today's share units; an already-"
+      "adjusted split or a smooth series is left unchanged; an unexplained "
+      "ANNUALIZED rate over 30%/yr (no split) is flagged with a plain warning "
+      "instead of a misleading CAGR, correctly distinguishing a one-year jump "
+      "from the same total change spread over a real reporting gap - all for "
+      "this chart only OK")
 
 
 # ======================================================================

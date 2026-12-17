@@ -3993,6 +3993,7 @@ EN = {
     # only (no column mapping exists yet for the uploaded-workbook
     # equivalent - see that chart's own docstring).
     "compounder.earnings_trends.shares_outstanding_title": "Shares Outstanding by Year",
+    "compounder.earnings_trends.shares_outstanding_yaxis": "Shares",
     "compounder.earnings_trends.shares_outstanding_dilution": "Dilution: {pct}% CAGR",
     "compounder.earnings_trends.shares_outstanding_buybacks": "Buybacks: {pct}% CAGR",
     "compounder.earnings_trends.shares_outstanding_flat": "Flat: ~0% CAGR",
@@ -8205,6 +8206,7 @@ ES = {
     # revisión, 18 Dic 2026, indicadas por el Director) - pestaña
     # Tendencias de Resultados, solo páginas en vivo.
     "compounder.earnings_trends.shares_outstanding_title": "Acciones en circulación por año",
+    "compounder.earnings_trends.shares_outstanding_yaxis": "Acciones",
     "compounder.earnings_trends.shares_outstanding_dilution": "Dilución: {pct}% CAGR",
     "compounder.earnings_trends.shares_outstanding_buybacks": "Recompras: {pct}% CAGR",
     "compounder.earnings_trends.shares_outstanding_flat": "Estable: ~0% CAGR",
