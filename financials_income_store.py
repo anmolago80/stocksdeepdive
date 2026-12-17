@@ -125,9 +125,87 @@ def save(ticker, income_df, currency=None, source="yfinance", latest_cf_period=N
     _atomic_write(_path(ticker), payload)
 
 
-def get(ticker):
+def _recheck_skip_entry(ticker, obj, info):
+    """TASK 103 item 4 (16 Dec 2026, Director-directed): a stored entry
+    whose fx_decision is "skip" was decided under whatever rule was
+    live at the time it was saved - possibly the OLD band-only rule,
+    which could be one of the near-1-fx false-positive shapes TASK
+    103's fractional-evidence gate now catches (FRES.L/ATG.L/HOC.L/
+    RPI.L/VOF.L/RYM.AX/VUL.AX-shaped). Re-verifies against the CURRENT
+    rule here, at first use, with the caller's live `info` for
+    financialCurrency/currency/totalRevenue - no new Yahoo fetch,
+    since a "skip" entry's own stored `income` is already the raw
+    (unconverted) statement fcf_valuation_engine.verify_statement_
+    currency() needs as input.
+
+    Three outcomes:
+      - still "skip" under the current rule (this naturally covers
+        VALE/TSM/JD-shaped entries too, whose fx sits outside the
+        near-1 band the new rule gates on - no special-casing needed,
+        the band-exemption clause in verify_statement_currency() is
+        unconditional) -> entry is fine as-is, returned unchanged.
+      - no longer "skip" (now "convert" or "convert_ambiguous") -> the
+        stored raw income table was never actually converted (that's
+        what "skip" meant) - converts it now via fundamentals_data.
+        _convert_statement_currency() and re-saves under the new
+        decision, so this is a ONE-TIME re-conversion per ticker, not
+        a re-check on every call (the re-saved entry's own fx_decision
+        is no longer "skip", so get() won't re-check it again).
+      - `info` lacks a usable currency pair at all -> "do not value
+        from that entry" - returns None rather than risk serving an
+        unverifiable decision.
+      - both currencies ARE known but `info` lacks totalRevenue (TASK
+        103 Director review fix, 16 Dec 2026): totalRevenue going
+        missing on this one call must never throw away a correct
+        far-from-1 skip (VALE-shaped) - the band exemption needs only
+        the fx rate itself, no revenue evidence. fx_rate(fin_ccy,
+        listing_ccy) outside [_FX_SKIP_BAND_LOW, _FX_SKIP_BAND_HIGH] ->
+        keep the entry unchanged (the band exemption is unconditional
+        either way). fx inside that band, or unavailable at all -> same
+        "do not value from an unverifiable entry" as above - a near-1
+        skip genuinely needs re-evidencing, and can't be told apart
+        from a false positive without it."""
+    fin_ccy = ((info.get("financialCurrency") or info.get("currency") or "")).upper()
+    listing_ccy = (info.get("currency") or "").upper()
+    if not fin_ccy or not listing_ccy:
+        return None
+    if not info.get("totalRevenue"):
+        _fx, _ = fcf_valuation_engine.fx_rate(fin_ccy, listing_ccy, log=None)
+        if _fx and _fx > 0 and not (
+            fcf_valuation_engine._FX_SKIP_BAND_LOW <= _fx <= fcf_valuation_engine._FX_SKIP_BAND_HIGH
+        ):
+            return obj
+        return None
+    income_df = obj.get("income")
+    recheck = fcf_valuation_engine.verify_statement_currency(
+        ticker, info, income_df, fin_ccy, listing_ccy
+    )
+    if recheck["decision"] == "skip":
+        return obj
+    if fin_ccy != listing_ccy:
+        converted, converted_ok = fundamentals_data._convert_statement_currency(
+            income_df, fin_ccy, listing_ccy
+        )
+    else:
+        converted, converted_ok = income_df, True
+    save(ticker, converted, currency=listing_ccy, source=obj.get("source"),
+         currency_converted=converted_ok, fx_decision=recheck["decision"],
+         latest_cf_period=obj.get("latest_cf_period"))
+    return get(ticker)
+
+
+def get(ticker, info=None):
     """Returns the stored entry (income_df reconstructed as a DataFrame)
-    or None if there's no entry at all, or it's corrupt. Never raises."""
+    or None if there's no entry at all, or it's corrupt. Never raises.
+
+    TASK 103 item 4 (16 Dec 2026, Director-directed): `info` (optional,
+    default None - every pre-existing call site is unaffected) lets a
+    caller holding a FRESH `info` lazily re-verify a stored "skip"
+    decision against the CURRENT currency rule before this entry is
+    used to value anything - see _recheck_skip_entry()'s own docstring
+    for the three outcomes. An entry that isn't "skip" (or a "skip"
+    entry the current rule still confirms) is returned exactly as
+    read, `info` or not."""
     path = _path(ticker)
     try:
         if not os.path.exists(path):
@@ -135,9 +213,11 @@ def get(ticker):
         with open(path) as f:
             obj = json.load(f)
         obj["income"] = fundamentals_data._df_from_json(obj.get("income"))
-        return obj
     except Exception:
         return None
+    if info is not None and obj.get("fx_decision") == "skip":
+        return _recheck_skip_entry(ticker, obj, info)
+    return obj
 
 
 def mark_stale(ticker):

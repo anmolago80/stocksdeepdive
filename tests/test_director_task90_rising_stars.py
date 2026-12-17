@@ -598,7 +598,8 @@ def _fake_analyze_ticker_lite_for_batch(ticker, attention_lite=True, discount_ra
                                           perpetual_rate=None, growth_rate=None, manual_fcf=None,
                                           log=print, rate_limited_out=None, growth_summary_out=None,
                                           oneoff_summary_out=None, shadow_out=None, info_failed_out=None,
-                                          universe=None, no_yahoo_price_out=None):
+                                          universe=None, no_yahoo_price_out=None,
+                                          use_bundle_fundamentals=False):
     return dict(_rising_stars_fixture_rows[ticker])
 
 

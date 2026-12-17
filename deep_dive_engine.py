@@ -347,7 +347,11 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
     # currency) cashflow the same way on both pages.
     dcf_info = info
     if _financials_mode_live:
-        _fin_entry = financials_income_store.get(ticker)
+        # TASK 103 item 4 (16 Dec 2026, Director-directed): info=info
+        # lets a stored "skip" decision be lazily re-verified against
+        # the current currency rule using THIS call's own fresh info -
+        # see financials_income_store.get()'s own docstring.
+        _fin_entry = financials_income_store.get(ticker, info=info)
         if _fin_entry is not None:
             income_df = _fin_entry["income"]
             _income_df_currency_converted = bool(_fin_entry.get("currency_converted"))
@@ -355,7 +359,7 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
         elif not financials_income_store.deep_dive_attempted_recently(ticker):
             income_df = financials_income_store.fetch_for_deep_dive(ticker)
             if income_df is not None:
-                _fetched_entry = financials_income_store.get(ticker)
+                _fetched_entry = financials_income_store.get(ticker, info=info)
                 _income_df_currency_converted = (
                     bool(_fetched_entry.get("currency_converted")) if _fetched_entry is not None else False
                 )
@@ -399,26 +403,50 @@ def analyze(ticker, get_price_history, get_ticker_info, get_cashflow_df,
                 except Exception:
                     _dcf_diag_cache_age = None
             _bundle_cashflow = _bundle.get("cashflow")
-            if _bundle_cashflow is not None and not _bundle_cashflow.empty:
+            _bundle_cashflow_usable = _bundle_cashflow is not None and not _bundle_cashflow.empty
+            if _bundle_cashflow_usable:
                 cashflow_df = _bundle_cashflow
             income_df = _bundle.get("income")
+            # TASK 102a (16 Dec 2026, Director/owner-directed, PART A
+            # item 2): the override below spoofs dcf_info's
+            # financialCurrency to suppress dcf_intrinsic_value()'s own
+            # conversion - correct ONLY when cashflow_df is genuinely
+            # this bundle's own (historically, per-period, already-
+            # converted-or-verified-skip) cashflow. When the bundle's
+            # own cashflow came back empty (a fetch gap, not a currency
+            # decision - cashflow_df above falls back to the earlier,
+            # raw, never-pre-converted get_cashflow_df() fetch),
+            # applying this SAME bundle's currency-confirmed flags to
+            # that unrelated raw cashflow would wrongly tell dcf_
+            # intrinsic_value() "already handled" for a cashflow it
+            # never actually touched - dcf_info stays unmodified (this
+            # function's own live info) in that case, so dcf_intrinsic_
+            # value() applies its own conversion to the raw fallback
+            # cashflow, correctly steered by the bundle's own fx_
+            # decision just below (a fact about this ticker's reporting
+            # currency, not tied to which fetch produced the cashflow
+            # bytes - independently valid either way).
             # auto_compounder_engine._dcf_info_with_verified_currency_
             # override() - the SAME helper the Fair Value tab's own
             # _run_dcf()/_run_canonical_dcf() call before every dcf_
             # intrinsic_value() call, reused directly rather than re-
-            # derived here (this codebase's own precedent for a
-            # private-by-convention function whose exact logic is
-            # needed in a second place). Passed THIS function's own
-            # live `info` (not the bundle's own separately-fetched
-            # info) wrapped with the bundle's own meta, so only the
-            # currency-conversion-CONFIRMATION gate comes from the
-            # bundle - every other field this page's DCF call sees
-            # stays this page's own live figures, unchanged.
-            dcf_info, _income_df_currency_converted = (
+            # derived here. Passed THIS function's own live `info` (not
+            # the bundle's own separately-fetched info) wrapped with
+            # the bundle's own meta, so only the currency-conversion-
+            # CONFIRMATION gate comes from the bundle - every other
+            # field this page's DCF call sees stays this page's own
+            # live figures, unchanged. _income_df_currency_converted is
+            # correct either way (income_df IS the bundle's own, always
+            # - see above); the returned (spoofed) info is only applied
+            # to dcf_info when _bundle_cashflow_usable, per this
+            # block's own comment above.
+            _override_info, _income_df_currency_converted = (
                 auto_compounder_engine._dcf_info_with_verified_currency_override(
                     {"info": info, "meta": _bundle.get("meta")}, _dcf_diag_listing_ccy
                 )
             )
+            if _bundle_cashflow_usable:
+                dcf_info = _override_info
             _fx_decision = ((_bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
         else:
             income_df = None

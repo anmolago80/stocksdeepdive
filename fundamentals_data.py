@@ -149,7 +149,15 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # logic (e.g. VALE, with its statements wrongly shrunk ~5x) would
 # otherwise keep serving that wrong figure for up to 24h even after this
 # fix deploys.
-BUNDLE_VERSION = 12
+#
+# TASK 103 (16 Dec 2026, Director/owner-directed, live FRES.L/ATG.L/
+# HOC.L/RPI.L/VOF.L/RYM.AX/VUL.AX false positives): bumped again so
+# every disk-cached bundle rebuilds under verify_statement_currency()'s
+# new near-1-fx fractional-evidence gate - a bundle cached under the
+# OLD band-only rule for one of these tickers would otherwise keep
+# serving a wrongly "skip"-decided (20-29% too high IV) cashflow for up
+# to 24h even after this fix deploys.
+BUNDLE_VERSION = 13
 
 
 def _data_dir():

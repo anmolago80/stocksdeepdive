@@ -52,6 +52,55 @@ DB_PATH = os.path.join(_data_dir(), "stocksdeepdive.db")
 # own guard below.
 _CONFIRMED_DECISIONS = ("skip", "convert")
 
+# TASK 103 (16 Dec 2026, Director-directed): bumped when the DECISION
+# RULE itself changes (not when a column is merely added) - see
+# _migrate_rule_version_2() below, the migration this version triggers.
+CURRENT_RULE_VERSION = 2
+
+# Intentionally WIDER than this module's own live decision-band
+# constants (fcf_valuation_engine._FX_SKIP_BAND_LOW/_HIGH = 0.5-2.0) -
+# a safety margin so the one-time migration below drops every
+# persisted "skip" that COULD plausibly have been reached under the
+# near-1-fx ambiguity TASK 103's new rule targets, even one just
+# outside that live band, rather than trusting the exact boundary.
+_MIGRATION_AMBIGUOUS_LOW = 0.4
+_MIGRATION_AMBIGUOUS_HIGH = 2.4
+
+
+def _migrate_rule_version_2(conn):
+    """One-time, idempotent (only rows with rule_version IS NULL - i.e.
+    never migrated - are touched; every row this writes gets a real
+    rule_version, so a re-run is a cheap no-op once the table is caught
+    up) migration for TASK 103's near-1-fx fractional-evidence gate.
+
+    A persisted "skip" decided under the OLD band-only rule is no
+    longer trustworthy if its own ratio sits where the NEW rule could
+    have reached "convert_ambiguous" instead (FRES.L/ATG.L/HOC.L/RPI.L/
+    VOF.L/RYM.AX/VUL.AX-shaped) - those rows are dropped outright,
+    re-decided fresh at the next real-evidence call, same as a ticker
+    that was never confirmed. A "skip" with no persisted ratio (NULL)
+    is dropped the same way - there's no way to tell it apart from one
+    of those without re-evidencing it. Every other old row - every
+    "convert" (the new rule never changes that branch), and any "skip"
+    whose ratio is far enough from 1 that the new rule changes nothing
+    for it (VALE's 0.1779 included) - is kept and simply re-stamped to
+    CURRENT_RULE_VERSION."""
+    rows = conn.execute(
+        "SELECT ticker, decision, ratio FROM fx_decision_confirmed WHERE rule_version IS NULL"
+    ).fetchall()
+    for ticker, decision, ratio in rows:
+        if decision == "skip" and (
+            ratio is None or _MIGRATION_AMBIGUOUS_LOW <= ratio <= _MIGRATION_AMBIGUOUS_HIGH
+        ):
+            conn.execute("DELETE FROM fx_decision_confirmed WHERE ticker = ?", (ticker,))
+        else:
+            conn.execute(
+                "UPDATE fx_decision_confirmed SET rule_version = ? WHERE ticker = ?",
+                (CURRENT_RULE_VERSION, ticker),
+            )
+    if rows:
+        conn.commit()
+
 
 def _conn():
     conn = sqlite3.connect(DB_PATH, timeout=10)
@@ -64,27 +113,55 @@ def _conn():
             confirmed_at TEXT NOT NULL
         )"""
     )
+    # TASK 103 (16 Dec 2026): guarded ALTERs, same pattern rising_stars_
+    # store.py/blog_store.py/portfolio_store.py already use - sqlite
+    # has no "ADD COLUMN IF NOT EXISTS"; each is a no-op once the
+    # column is already there (an already-deployed DB from before this
+    # task reaches this exact path every call until it's added once).
+    for _col_sql in (
+        "ALTER TABLE fx_decision_confirmed ADD COLUMN fx REAL",
+        "ALTER TABLE fx_decision_confirmed ADD COLUMN fin_ccy TEXT",
+        "ALTER TABLE fx_decision_confirmed ADD COLUMN list_ccy TEXT",
+        "ALTER TABLE fx_decision_confirmed ADD COLUMN rule_version INTEGER",
+    ):
+        try:
+            conn.execute(_col_sql)
+        except sqlite3.OperationalError:
+            pass
+    _migrate_rule_version_2(conn)
     return conn
 
 
-def record_confirmed_decision(ticker, decision, ratio=None, now_iso=None):
+def record_confirmed_decision(
+    ticker, decision, ratio=None, fx=None, fin_ccy=None, list_ccy=None, now_iso=None,
+):
     """Persists `decision` for `ticker`, REPLACING any prior row (latest
     confirmed decision only) - a no-op (returns False) when `decision`
     isn't one of the two evidence-backed values in _CONFIRMED_DECISIONS,
     so a caller can call this unconditionally on every verify_statement_
     currency() result without its own branch to guard the write. Returns
-    True when it actually wrote a row."""
+    True when it actually wrote a row. TASK 103: also stores the fx rate
+    and currency pair this decision was made against (fx/fin_ccy/
+    list_ccy) and the rule_version it was decided under, so a future
+    rule change can migrate or audit old rows without re-fetching
+    anything."""
     if not ticker or decision not in _CONFIRMED_DECISIONS:
         return False
     confirmed_at = now_iso or datetime.now(timezone.utc).isoformat()
     conn = _conn()
     try:
         conn.execute(
-            "INSERT INTO fx_decision_confirmed (ticker, decision, ratio, confirmed_at) "
-            "VALUES (?, ?, ?, ?) "
+            "INSERT INTO fx_decision_confirmed "
+            "(ticker, decision, ratio, confirmed_at, fx, fin_ccy, list_ccy, rule_version) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(ticker) DO UPDATE SET decision=excluded.decision, "
-            "ratio=excluded.ratio, confirmed_at=excluded.confirmed_at",
-            (ticker.upper(), decision, ratio, confirmed_at),
+            "ratio=excluded.ratio, confirmed_at=excluded.confirmed_at, "
+            "fx=excluded.fx, fin_ccy=excluded.fin_ccy, list_ccy=excluded.list_ccy, "
+            "rule_version=excluded.rule_version",
+            (
+                ticker.upper(), decision, ratio, confirmed_at,
+                fx, fin_ccy, list_ccy, CURRENT_RULE_VERSION,
+            ),
         )
         conn.commit()
     finally:
@@ -94,23 +171,33 @@ def record_confirmed_decision(ticker, decision, ratio=None, now_iso=None):
 
 def get_confirmed_decision(ticker):
     """Returns {"decision": "skip"|"convert", "ratio": float|None,
-    "confirmed_at": iso_str} for `ticker`, or None when nothing has ever
-    been confirmed for it. No staleness check here, deliberately - a
-    financialCurrency-vs-listing-currency mismatch (or its absence) is a
-    standing fact about how a company reports, not something that goes
-    stale the way a price or a cached statement does; the moment any
-    path gets real evidence again, it overwrites this row with a fresh
-    confirmed_at, same as before."""
+    "confirmed_at": iso_str, "fx": float|None, "fin_ccy": str|None,
+    "list_ccy": str|None, "rule_version": int|None} for `ticker`, or
+    None when nothing has ever been confirmed for it. No staleness
+    check here, deliberately - a financialCurrency-vs-listing-currency
+    mismatch (or its absence) is a standing fact about how a company
+    reports, not something that goes stale the way a price or a cached
+    statement does; the moment any path gets real evidence again, it
+    overwrites this row with a fresh confirmed_at, same as before."""
     if not ticker:
         return None
     conn = _conn()
     try:
         row = conn.execute(
-            "SELECT decision, ratio, confirmed_at FROM fx_decision_confirmed WHERE ticker = ?",
+            "SELECT decision, ratio, confirmed_at, fx, fin_ccy, list_ccy, rule_version "
+            "FROM fx_decision_confirmed WHERE ticker = ?",
             (ticker.upper(),),
         ).fetchone()
     finally:
         conn.close()
     if row is None:
         return None
-    return {"decision": row[0], "ratio": row[1], "confirmed_at": row[2]}
+    return {
+        "decision": row[0],
+        "ratio": row[1],
+        "confirmed_at": row[2],
+        "fx": row[3],
+        "fin_ccy": row[4],
+        "list_ccy": row[5],
+        "rule_version": row[6],
+    }

@@ -350,7 +350,7 @@ _OTHER_POOL_DF = pd.DataFrame({"Ticker": ["AAPL"], "Sector": ["Technology"]})
 def _fake_analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None, log=print,
                                rate_limited_out=None, growth_summary_out=None, oneoff_summary_out=None,
                                shadow_out=None, info_failed_out=None, universe=None,
-                               no_yahoo_price_out=None):
+                               no_yahoo_price_out=None, use_bundle_fundamentals=False):
     return {"Ticker": ticker, "Price": 10.0, "Long Score": 50}
 
 
