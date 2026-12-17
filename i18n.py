@@ -3988,6 +3988,19 @@ EN = {
         "This stock isn't in the daily bid/ask recording set — figures "
         "here are model estimates from its daily prices."
     ),
+    # Shares Outstanding by Year chart (TASK 102 Part B review fixes,
+    # 18 Dec 2026, Director-directed) - Earnings Trends tab, live pages
+    # only (no column mapping exists yet for the uploaded-workbook
+    # equivalent - see that chart's own docstring).
+    "compounder.earnings_trends.shares_outstanding_title": "Shares Outstanding by Year",
+    "compounder.earnings_trends.shares_outstanding_dilution": "Dilution: {pct}% CAGR",
+    "compounder.earnings_trends.shares_outstanding_buybacks": "Buybacks: {pct}% CAGR",
+    "compounder.earnings_trends.shares_outstanding_flat": "Flat: ~0% CAGR",
+    "compounder.earnings_trends.shares_outstanding_average": "Average {value}",
+    "compounder.earnings_trends.shares_outstanding_large_change": (
+        "Large change in share count, check for a merger, listing or "
+        "capital raise"
+    ),
     # Company description (17 Sep 2026), Deep Dive page only, Option A:
     # a one-liner under the title row (first sentence of the provider's
     # own business summary, truncated ~140 chars) that opens into a full
@@ -8187,6 +8200,18 @@ ES = {
         "Esta acción no está en el conjunto de registro diario de compra/"
         "venta — las cifras aquí son estimaciones del modelo a partir de "
         "sus precios diarios."
+    ),
+    # Acciones en circulación por año (TASK 102 Part B, correcciones de
+    # revisión, 18 Dic 2026, indicadas por el Director) - pestaña
+    # Tendencias de Resultados, solo páginas en vivo.
+    "compounder.earnings_trends.shares_outstanding_title": "Acciones en circulación por año",
+    "compounder.earnings_trends.shares_outstanding_dilution": "Dilución: {pct}% CAGR",
+    "compounder.earnings_trends.shares_outstanding_buybacks": "Recompras: {pct}% CAGR",
+    "compounder.earnings_trends.shares_outstanding_flat": "Estable: ~0% CAGR",
+    "compounder.earnings_trends.shares_outstanding_average": "Promedio {value}",
+    "compounder.earnings_trends.shares_outstanding_large_change": (
+        "Cambio grande en el número de acciones, revise si hubo una "
+        "fusión, una nueva cotización o una ampliación de capital"
     ),
     # Descripción de la empresa (17 Sep 2026) - ES DRAFT, not
     # professionally reviewed (same convention as every other ES batch

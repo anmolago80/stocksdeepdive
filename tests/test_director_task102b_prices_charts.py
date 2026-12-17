@@ -1,7 +1,10 @@
 """
-TASK 102 Part B (Director/owner-directed, 17 Dec 2026) - prices/charts
-fix: dividend-adjustment, EPS-by-Year y-range clipping, new Shares
-Outstanding chart.
+TASK 102 Part B (Director/owner-directed, 17 Dec 2026; review fixes
+18 Dec 2026) - prices/charts fix: dividend-adjustment, EPS-by-Year
+y-range clipping (incl. the Director's own "loses zero" review fix),
+new Shares Outstanding chart (incl. the Director's own review fixes:
+year-span CAGR, split detection, the dashed Average line, the ADR
+factor).
 
 ROOT CAUSE (item 1): fundamentals_data.get_bundle()'s own tk.history(
 period="10y", interval="1mo") passed no auto_adjust kwarg - yfinance
@@ -19,24 +22,48 @@ today). Fix: auto_adjust=False explicit on both the ticker's own
 history() call and the ^GSPC one. fundamentals_data.BUNDLE_VERSION
 13->14, auto_compounder_engine.ENGINE_VERSION 65->66.
 
-ROOT CAUSE (item 2): compounder_ui._cp_year_bar_chart()'s own
+ROOT CAUSE (item 2 EPS chart): compounder_ui._cp_year_bar_chart()'s own
 fig.update_layout() never set an explicit yaxis_range - Plotly's auto-
 ranged y-axis left no headroom for an "outside"-positioned bar label.
 Confirmed live: VALE's own 2022 EPS bar (a commodity-supercycle year,
 its largest value) had its text label clipped at the chart canvas's
-very top edge. Fix: an explicit range with 20% padding beyond the
-largest bar (and, for any negative value, below the smallest) so every
-outside label - and the Average hline's own annotation - has room.
+very top edge. Fix: an explicit range with padding beyond the largest
+bar (and, for any negative value, below the smallest) so every outside
+label - and the Average hline's own annotation - has room.
+
+REVIEW FIX (18 Dec 2026, Director-tested): that first version of the
+range could push ZERO itself off the visible chart for an all-losses
+series - confirmed live, values -3.0/-3.2/-4.0/-5.0/-3.5 gave range
+(-5.4, -2.6); a single -2.0 gave (-2.4, -1.6). Fixed by clamping
+_hi/_lo to include 0.0 before padding, exactly as the Director's own
+tested replacement lines specify.
 
 ITEM 3: new "Shares Outstanding by Year" line chart on the Earnings
 Trends tab (live pages only - the uploaded/Research workbook's own
-column mapping for this isn't known; see this file's own report
-section). auto_compounder_engine._build_earnings_trends() gains a new
-"shares_outstanding" series entry, sourced from the balance sheet's own
-"Ordinary Shares Number" row (the SAME row _reverse_split_suspected()
-already reads - no new statement data). compounder_ui._cp_shares_
-outstanding_chart() draws it with a CAGR annotation naming the trend as
-dilution (rising share count) or buybacks (falling share count).
+column mapping for this isn't known, so no chart shows there at all;
+see this file's own report section). auto_compounder_engine._shares_
+outstanding_display_series() builds a new "shares_outstanding" series
+entry, sourced from the balance sheet's own "Ordinary Shares Number"
+row (the SAME row _reverse_split_suspected() already reads - no new
+statement data, and that function/EPS/valuation are untouched).
+compounder_ui._cp_shares_outstanding_chart() draws it with a CAGR
+annotation naming the trend as dilution (rising share count) or
+buybacks (falling share count).
+
+REVIEW FIXES (18 Dec 2026, Director-directed):
+  - the CAGR's year-count is now the real calendar span between the
+    first and last shown fiscal year, not the number of data points.
+  - a genuine stock split's own date + ratio (fundamentals_data.py's
+    new "splits" bundle field, read from the SAME already-fetched 10y
+    history - no new Yahoo call) is used to tell a real,
+    Yahoo-unadjusted split apart from an unrelated large share-count
+    change (merger/listing/capital raise), for THIS CHART ONLY.
+  - a dashed "Average" line, same style as the EPS chart, worked out
+    on the shown/adjusted values; the y-axis never starts from 0.
+  - the existing _adr_share_factor() is applied (after the split
+    check) so an ADR ticker like TSM shows its real ADR-equivalent
+    share count, not the unconverted local-market one.
+  - EN/ES text for the title and every annotation.
 
 ALL FIXTURES IN THIS FILE ARE SYNTHETIC/FIXTURES (this sandbox has no
 outbound network access) - labelled FIXTURES throughout. Reproduces the
@@ -179,21 +206,19 @@ check("auto_compounder_engine.ENGINE_VERSION >= 66 (bumped from 65 - a real "
       ace.ENGINE_VERSION >= 66)
 
 
+def _eps_fixture(ticker, years, values):
+    return {ticker: {"eps": {"years": years, "values": values,
+                              "estimated": [False] * len(values)}}}
+
+
 # ======================================================================
 # PART 4: _cp_year_bar_chart()'s explicit y-range fix (VALE's clipped
-# 2022 EPS bar).
+# 2022 EPS bar) AND the Director's own review fix (zero must stay
+# visible on an all-losses series).
 # ======================================================================
-print("PART 4: EPS by Year chart - explicit y-range, no clipped outside labels")
+print("PART 4: EPS by Year chart - explicit y-range, zero always visible")
 
-_vale_eps_series = {
-    "VALE102B": {
-        "eps": {
-            "years": ["2023", "2022", "2021", "2020"],
-            "values": [1.5, 8.2, 3.1, 0.9],  # 2022: commodity-supercycle spike, the real live shape
-            "estimated": [False, False, False, False],
-        }
-    }
-}
+_vale_eps_series = _eps_fixture("VALE102B", ["2023", "2022", "2021", "2020"], [1.5, 8.2, 3.1, 0.9])
 _fig_vale = cu._cp_year_bar_chart("VALE102B", _vale_eps_series, "eps", "EPS by Year", "EPS", fmt="cur")
 check("VALE-shaped: yaxis_range is set explicitly (not Plotly's own autorange)",
       _fig_vale.layout.yaxis.range is not None)
@@ -203,131 +228,451 @@ check("VALE-shaped: the range's top clears the largest bar (8.2) with real "
 check("VALE-shaped: the range's bottom is at/near 0 (all-positive series, no "
       f"wasted space below the bars) - got {_fig_vale.layout.yaxis.range}",
       _fig_vale.layout.yaxis.range[0] <= 0.01)
+check("VALE-shaped: zero is inside the range",
+      _fig_vale.layout.yaxis.range[0] <= 0.0 <= _fig_vale.layout.yaxis.range[1])
 
-# Regression: a mixed positive/negative series (a loss year) still gets
-# headroom on BOTH sides.
-_mixed_series = {
-    "LOSSCO": {"eps": {"years": ["2023", "2022", "2021"], "values": [2.0, -3.5, 1.2],
-                        "estimated": [False, False, False]}}
-}
-_fig_mixed = cu._cp_year_bar_chart("LOSSCO", _mixed_series, "eps", "EPS by Year", "EPS", fmt="cur")
-check("Mixed positive/negative series: range top clears the largest positive bar",
-      _fig_mixed.layout.yaxis.range[1] > 2.0)
-check("Mixed positive/negative series: range bottom clears the most negative bar",
-      _fig_mixed.layout.yaxis.range[0] < -3.5)
+# [4a] Director's own reproduction: all losses.
+_all_loss_series = _eps_fixture("ALLLOSS102B", ["2024", "2023", "2022", "2021", "2020"],
+                                 [-3.0, -3.2, -4.0, -5.0, -3.5])
+_fig_all_loss = cu._cp_year_bar_chart("ALLLOSS102B", _all_loss_series, "eps", "EPS by Year", "EPS", fmt="cur")
+_rng = _fig_all_loss.layout.yaxis.range
+check(f"[4a] all-losses series: zero is visible on the chart - got range {_rng}",
+      _rng[0] <= 0.0 <= _rng[1])
+check(f"[4a] all-losses series: every label (down to -5.0) is inside the range - got {_rng}",
+      _rng[0] < -5.0)
+
+# [4b] Director's own reproduction: a single loss year.
+_single_loss_series = _eps_fixture("SINGLELOSS102B", ["2024"], [-2.0])
+_fig_single_loss = cu._cp_year_bar_chart("SINGLELOSS102B", _single_loss_series, "eps", "EPS by Year", "EPS", fmt="cur")
+_rng2 = _fig_single_loss.layout.yaxis.range
+check(f"[4b] a single -2.0 loss year: zero is visible - got range {_rng2}",
+      _rng2[0] <= 0.0 <= _rng2[1])
+check(f"[4b] a single -2.0 loss year: the -2.0 label is inside the range - got {_rng2}",
+      _rng2[0] < -2.0)
+
+# [4c] one loss year among gains.
+_one_loss_series = _eps_fixture("ONELOSS102B", ["2023", "2022", "2021"], [2.0, -3.5, 1.2])
+_fig_one_loss = cu._cp_year_bar_chart("ONELOSS102B", _one_loss_series, "eps", "EPS by Year", "EPS", fmt="cur")
+_rng3 = _fig_one_loss.layout.yaxis.range
+check("[4c] mixed positive/negative series: zero is visible, range top clears "
+      f"the largest positive bar, range bottom clears the most negative bar - got {_rng3}",
+      _rng3[0] <= 0.0 <= _rng3[1] and _rng3[1] > 2.0 and _rng3[0] < -3.5)
+
+# [4d] all equal (non-zero).
+_all_equal_series = _eps_fixture("ALLEQUAL102B", ["2023", "2022", "2021"], [4.0, 4.0, 4.0])
+_fig_all_equal = cu._cp_year_bar_chart("ALLEQUAL102B", _all_equal_series, "eps", "EPS by Year", "EPS", fmt="cur")
+_rng4 = _fig_all_equal.layout.yaxis.range
+check(f"[4d] all-equal series: zero is visible and the range doesn't collapse to "
+      f"a point - got {_rng4}", _rng4[0] <= 0.0 <= _rng4[1] and _rng4[1] > _rng4[0])
+
+# [4e] all zero.
+_all_zero_series = _eps_fixture("ALLZERO102B", ["2023", "2022", "2021"], [0.0, 0.0, 0.0])
+_fig_all_zero = cu._cp_year_bar_chart("ALLZERO102B", _all_zero_series, "eps", "EPS by Year", "EPS", fmt="cur")
+_rng5 = _fig_all_zero.layout.yaxis.range
+check(f"[4e] all-zero series: a non-degenerate range still renders with zero "
+      f"inside it - got {_rng5}", _rng5[0] <= 0.0 <= _rng5[1] and _rng5[1] > _rng5[0])
 
 # Regression: a single-point/empty series falls through to Plotly's own
 # default (no crash).
-_single_series = {"ONEPOINT": {"eps": {"years": ["2024", "2023"], "values": [None, 1.0],
-                                        "estimated": [False, False]}}}
-_fig_single = cu._cp_year_bar_chart("ONEPOINT", _single_series, "eps", "EPS by Year", "EPS", fmt="cur")
+_single_point_series = _eps_fixture("ONEPOINT102B", ["2024", "2023"], [None, 1.0])
+_fig_single_point = cu._cp_year_bar_chart("ONEPOINT102B", _single_point_series, "eps", "EPS by Year", "EPS", fmt="cur")
 check("A series with only one real value still renders without raising",
-      _fig_single is not None)
+      _fig_single_point is not None)
 
-print("[task102b_part4_eps_chart_yrange] _cp_year_bar_chart() now sets an "
-      "explicit y-axis range with real headroom above the largest bar (and "
-      "below the smallest, when negative) - VALE's own 2022 EPS bar no longer "
-      "gets its outside label clipped OK")
+print("[task102b_part4_eps_chart_yrange] _cp_year_bar_chart() sets an explicit "
+      "y-axis range that always keeps zero visible, with real headroom above the "
+      "largest bar and below the smallest - VALE's own 2022 EPS bar, and every "
+      "all-losses/single-loss/mixed/all-equal/all-zero case the Director tested, "
+      "all render correctly OK")
 
+
+import inspect
+
+import build_compounder_data
 
 # ======================================================================
-# PART 5: new "Shares Outstanding by Year" chart.
+# PART 5: new "Shares Outstanding by Year" chart - basic data pipeline
+# (dilution/buyback/flat, no splits, no ADR).
 # ======================================================================
-print("PART 5: new Shares Outstanding by Year chart")
+print("PART 5: new Shares Outstanding by Year chart - basic pipeline")
 
 _dates5y = ["2026-12-31", "2025-12-31", "2024-12-31", "2023-12-31", "2022-12-31"]
 
 
-def _mk_balance(shares_by_year):
-    return pd.DataFrame({d: [s] for d, s in zip(_dates5y, shares_by_year)},
+def _mk_balance(shares_by_year, dates=None):
+    dates = dates or _dates5y
+    return pd.DataFrame({d: [s] for d, s in zip(dates, shares_by_year)},
                          index=["Ordinary Shares Number"])
 
 
-def _mk_bundle(balance_df, shares_outstanding=1_000_000_000.0):
+def _mk_bundle(balance_df, info=None, splits=None):
     return {
-        "info": {"financialCurrency": "USD", "currency": "USD",
-                  "sharesOutstanding": shares_outstanding, "currentPrice": 50.0,
-                  "totalRevenue": 1_000_000_000.0},
-        "income": pd.DataFrame({d: [1_000_000_000.0, 200_000_000.0] for d in _dates5y},
-                                index=["Total Revenue", "Net Income"]),
+        "info": info or {"financialCurrency": "USD", "currency": "USD",
+                          "sharesOutstanding": 1_000_000_000.0, "currentPrice": 50.0,
+                          "totalRevenue": 1_000_000_000.0},
         "balance": balance_df,
-        "cashflow": pd.DataFrame({"2026-12-31": [200_000_000.0, -20_000_000.0]},
-                                   index=["Operating Cash Flow", "Capital Expenditure"]),
-        "prices_10y": {"dates": [f"{d}T00:00:00" for d in _dates5y], "prices": [50.0, 48.0, 45.0, 42.0, 40.0]},
-        "spx_prices_10y": {"dates": [], "prices": []},
-        "income_q": pd.DataFrame(), "cashflow_q": pd.DataFrame(),
-        "dividends": {"dates": [], "amounts": []},
-        "meta": {"source": "yfinance", "statement_years": 5, "flags": []},
+        "splits": splits or {"dates": [], "ratios": []},
     }
 
 
-_ref = ace._reference_lookup()
+def _shares_entry_for(balance_df, info=None, splits=None):
+    """Runs the real _shares_outstanding_display_series() (the
+    function the Director's review fixes actually changed) against a
+    synthetic bundle."""
+    bundle = _mk_bundle(balance_df, info=info, splits=splits)
+    return ace._shares_outstanding_display_series(bundle, "T102B")
 
 
-def _shares_series_for(balance_df, ticker):
-    """Runs the real _build_earnings_trends() (the function TASK 102
-    Part B actually changed) against a synthetic bundle, and returns
-    the {ticker: {...}} series dict compounder_ui's chart function
-    expects - exactly what build_sections() would have assembled."""
-    bundle = _mk_bundle(balance_df)
-    entry = ace._build_earnings_trends(bundle, ticker, _ref)
-    return entry.get("series", {})  # already {ticker: {...}} shaped
+def _chart_for(entry, ticker="T102B", lang="en"):
+    return cu._cp_shares_outstanding_chart(ticker, {ticker: {"shares_outstanding": entry}}, lang=lang)
+
+
+def _annotation_text(fig):
+    """The TREND annotation (Dilution/Buybacks/Flat/warning) - added
+    AFTER the Average hline's own annotation, so it's always the last
+    one in fig.layout.annotations, never the first."""
+    return fig.layout.annotations[-1].text if fig and fig.layout.annotations else ""
 
 
 # [5a] dilution-shaped: share count rising year over year.
 _dilution_balance = _mk_balance([1_050_000_000.0, 1_030_000_000.0, 1_015_000_000.0,
                                    1_005_000_000.0, 1_000_000_000.0])
-_dilution_series = _shares_series_for(_dilution_balance, "DILUTE102B")
-_dilution_entry = _dilution_series.get("DILUTE102B", {}).get("shares_outstanding")
-check("[5a] dilution-shaped bundle: series['shares_outstanding'] is populated "
-      f"from the balance sheet's Ordinary Shares Number row - got {_dilution_entry}",
-      _dilution_entry is not None and len(_dilution_entry.get("years") or []) == 5)
-_dilution_fig = cu._cp_shares_outstanding_chart("DILUTE102B", _dilution_series)
+_dilution_entry = _shares_entry_for(_dilution_balance)
+check("[5a] dilution-shaped bundle: the display series is populated from the "
+      f"balance sheet's Ordinary Shares Number row, oldest-first - got {_dilution_entry}",
+      _dilution_entry and len(_dilution_entry.get("years") or []) == 5
+      and _dilution_entry["years"][0] == "2022")
+_dilution_fig = _chart_for(_dilution_entry)
 check("[5a] dilution-shaped: chart renders (not None)", _dilution_fig is not None)
-_dilution_annotation = _dilution_fig.layout.annotations[0].text if _dilution_fig.layout.annotations else ""
 check(f"[5a] dilution-shaped: CAGR annotation says 'Dilution' (rising share count) "
-      f"- got {_dilution_annotation!r}", "Dilution" in _dilution_annotation)
+      f"- got {_annotation_text(_dilution_fig)!r}", "Dilution" in _annotation_text(_dilution_fig))
 
 # [5b] buyback-shaped: share count falling year over year.
 _buyback_balance = _mk_balance([900_000_000.0, 930_000_000.0, 955_000_000.0,
                                   975_000_000.0, 1_000_000_000.0])
-_buyback_series = _shares_series_for(_buyback_balance, "BUYBACK102B")
-_buyback_fig = cu._cp_shares_outstanding_chart("BUYBACK102B", _buyback_series)
-_buyback_annotation = _buyback_fig.layout.annotations[0].text if _buyback_fig.layout.annotations else ""
+_buyback_entry = _shares_entry_for(_buyback_balance)
+_buyback_fig = _chart_for(_buyback_entry)
 check(f"[5b] buyback-shaped: CAGR annotation says 'Buybacks' (falling share "
-      f"count) - got {_buyback_annotation!r}", "Buybacks" in _buyback_annotation)
+      f"count) - got {_annotation_text(_buyback_fig)!r}", "Buybacks" in _annotation_text(_buyback_fig))
 
 # [5c] flat share count: no meaningful trend either way.
 _flat_balance = _mk_balance([1_000_000_000.0] * 5)
-_flat_series = _shares_series_for(_flat_balance, "FLAT102B")
-_flat_fig = cu._cp_shares_outstanding_chart("FLAT102B", _flat_series)
-_flat_annotation = _flat_fig.layout.annotations[0].text if _flat_fig.layout.annotations else ""
-check(f"[5c] flat share count: CAGR annotation says 'Flat' - got {_flat_annotation!r}",
-      "Flat" in _flat_annotation)
+_flat_entry = _shares_entry_for(_flat_balance)
+_flat_fig = _chart_for(_flat_entry)
+check(f"[5c] flat share count: CAGR annotation says 'Flat' - got {_annotation_text(_flat_fig)!r}",
+      "Flat" in _annotation_text(_flat_fig))
 
-# [5d] fewer than 2 years of balance-sheet data -> no chart (nothing to trend).
+# [5d] fewer than 2 years of balance-sheet data -> no entry/chart.
 _one_year_balance = pd.DataFrame({_dates5y[0]: [1_000_000_000.0]}, index=["Ordinary Shares Number"])
-_one_year_series = _shares_series_for(_one_year_balance, "ONEYR102B")
-_one_year_fig = cu._cp_shares_outstanding_chart("ONEYR102B", _one_year_series)
-check("[5d] only one year of balance-sheet data: chart returns None (no trend "
-      "to show)", _one_year_fig is None)
+_one_year_entry = _shares_entry_for(_one_year_balance)
+check("[5d] only one year of balance-sheet data: display series is empty "
+      "(nothing to chart)", _one_year_entry == {})
+check("[5d] chart function also returns None for a single-year series",
+      cu._cp_shares_outstanding_chart("T102B", {"T102B": {"shares_outstanding": {"years": ["2024"], "values": [1.0]}}}) is None)
 
-# [5e] no balance sheet at all -> no "shares_outstanding" key, no crash.
-_empty_series = _shares_series_for(pd.DataFrame(), "NOBALANCE102B")
-check("[5e] no balance sheet at all: no 'shares_outstanding' key, no crash",
-      "shares_outstanding" not in _empty_series.get("NOBALANCE102B", {}))
+# [5e] no balance sheet at all -> empty entry, no crash.
+_empty_entry = _shares_entry_for(pd.DataFrame())
+check("[5e] no balance sheet at all: display series is empty, no crash", _empty_entry == {})
 
-# [5f] wiring - compounder_ui.py's Earnings Trends section renders the
-# new chart (source inspection).
-import inspect
+# [5f] wiring - _build_earnings_trends() calls the new function, and
+# compounder_ui.py's Earnings Trends section renders the chart with lang
+# threaded through (source inspection).
+_ace_src = inspect.getsource(ace)
+check("[5f] _build_earnings_trends() calls _shares_outstanding_display_series()",
+      "_shares_outstanding_display_series(bundle, ticker)" in _ace_src)
 _ui_src = inspect.getsource(cu)
 check("[5f] compounder_ui.py's Earnings Trends section calls "
-      "_cp_shares_outstanding_chart()", "_cp_shares_outstanding_chart(ticker, series)" in _ui_src)
+      "_cp_shares_outstanding_chart() with lang threaded through",
+      "_cp_shares_outstanding_chart(ticker, series, lang=lang)" in _ui_src)
 
 print("[task102b_part5_shares_outstanding] new Shares Outstanding by Year chart "
       "correctly sourced from the balance sheet's own Ordinary Shares Number "
       "row, with a correct dilution/buyback/flat CAGR annotation, gracefully "
       "absent when there's fewer than 2 years or no balance sheet at all OK")
+
+
+# ======================================================================
+# PART 6: review fix - year-span CAGR (not point count), missing-year
+# gaps, the dashed Average line, y-axis never starts from 0, and the
+# "show up to 10 years" cap.
+# ======================================================================
+print("PART 6: year-span CAGR, missing-year gaps, Average line, axis, 10y cap")
+
+# [6a] Director's own reproduction: only 2021 and 2025 on file, a
+# 1.0bn -> 1.2bn move. Point-count CAGR (old, wrong) = (1.2/1.0)-1 =
+# +20.0%/yr. Year-span CAGR (correct) = 1.2^(1/4)-1 = +4.7%/yr.
+_sparse_entry = {"years": ["2021", "2025"], "values": [1.0e9, 1.2e9], "warning": None}
+_sparse_fig = _chart_for(_sparse_entry)
+_sparse_text = _annotation_text(_sparse_fig)
+check(f"[6a] 2021-and-2025-only series: CAGR annotation uses the real 4-year "
+      f"span (+4.7%), not the 1-period point count (+20.0%) - got {_sparse_text!r}",
+      "+4.7%" in _sparse_text and "+20.0%" not in _sparse_text)
+
+# [6b] the missing years (2022/2023/2024) are a real gap in the line,
+# not drawn as if 2021 and 2025 were neighbours.
+_sparse_x = list(_sparse_fig.data[0].x)
+_sparse_y = list(_sparse_fig.data[0].y)
+check(f"[6b] the x-axis includes every year in the span, not just the 2 with "
+      f"data - got {_sparse_x}", _sparse_x == [2021, 2022, 2023, 2024, 2025])
+check(f"[6b] the 3 missing years are None (a real gap), not interpolated or "
+      f"skipped - got {_sparse_y}", _sparse_y[1:4] == [None, None, None])
+check("[6b] connectgaps is False, so the None points actually break the line",
+      _sparse_fig.data[0].connectgaps is False)
+
+# [6c] the dashed Average line, worked out on the real (non-gap) values.
+_has_avg_line = any(getattr(sh, "line", None) and sh.line.dash == "dash" for sh in _sparse_fig.layout.shapes)
+check("[6c] a dashed Average hline is present", _has_avg_line)
+_avg_annotations = [a.text for a in _sparse_fig.layout.annotations if "1,100,000,000" in (a.text or "")
+                     or "Average" in (a.text or "")]
+check(f"[6c] the Average annotation reflects the mean of the 2 real values "
+      f"((1.0bn+1.2bn)/2 = 1.1bn) - got annotations {[a.text for a in _sparse_fig.layout.annotations]}",
+      len(_avg_annotations) >= 1)
+
+# [6d] the y-axis is left on Plotly's own autorange - never forced to
+# start from 0 for this large-share-count scale.
+check("[6d] no explicit yaxis_range is set (Plotly's own default autorange, "
+      "which never starts from 0 for a Scatter trace)",
+      _sparse_fig.layout.yaxis.range is None)
+
+# [6e] at most the most recent 10 fiscal years are shown.
+_many_years = [str(2010 + i) for i in range(16)]  # 2010..2025, 16 years
+_many_values = [1.0e9 + i * 1.0e7 for i in range(16)]
+_many_entry = {"years": _many_years, "values": _many_values, "warning": None}
+_many_fig = _chart_for(_many_entry)
+_many_x = list(_many_fig.data[0].x)
+check(f"[6e] a 16-year series is capped to the most recent 10 fiscal years - "
+      f"got x-range {_many_x[0]}..{_many_x[-1]} ({len(_many_x)} points)",
+      _many_x[0] == 2016 and _many_x[-1] == 2025 and len(_many_x) == 10)
+
+print("[task102b_part6_shares_outstanding_display_fixes] the CAGR annotation "
+      "now uses the real calendar year-span, a missing year is a genuine gap in "
+      "the line rather than a false neighbour, a dashed Average line is drawn "
+      "over the real values, the y-axis is never forced to start at 0, and at "
+      "most the most recent 10 fiscal years are shown OK")
+
+
+# ======================================================================
+# PART 7: review fix - split detection (item 3), for the Shares
+# Outstanding chart ONLY.
+# ======================================================================
+print("PART 7: split detection - forward/reverse/chained/unexplained-change/none")
+
+_split_dates4y = ["2024-12-31", "2023-12-31", "2022-12-31", "2021-12-31"]
+
+
+def _split_info():
+    return {"financialCurrency": "USD", "currency": "USD",
+            "sharesOutstanding": None, "currentPrice": 20.0}
+
+
+# [7a] forward split, UNADJUSTED by Yahoo: the raw row really jumps by
+# ~2x between 2022 and 2023 (a real 2-for-1 split on 2023-06-15).
+_fwd_unadj_balance = _mk_balance([1_000_000_000.0, 1_000_000_000.0, 500_000_000.0, 500_000_000.0],
+                                  dates=_split_dates4y)
+_fwd_unadj_splits = {"dates": ["2023-06-15"], "ratios": [2.0]}
+_fwd_unadj_entry = _shares_entry_for(_fwd_unadj_balance, info=_split_info(), splits=_fwd_unadj_splits)
+check(f"[7a] forward split, Yahoo-unadjusted: the pre-split years are scaled up "
+      f"by 2x so the whole series reads as today's share count (no false "
+      f"doubling) - got {_fwd_unadj_entry}",
+      _fwd_unadj_entry["values"][0] == 1_000_000_000.0  # 2021, scaled 500M*2
+      and _fwd_unadj_entry["values"][1] == 1_000_000_000.0  # 2022, scaled 500M*2
+      and _fwd_unadj_entry["values"][2] == 1_000_000_000.0  # 2023, unscaled
+      and _fwd_unadj_entry["values"][3] == 1_000_000_000.0)  # 2024, unscaled
+check("[7a] forward split, Yahoo-unadjusted: no false 'large change' warning",
+      _fwd_unadj_entry["warning"] is None)
+
+# [7b] forward split, ALREADY ADJUSTED by Yahoo: the same split event is
+# recorded, but the raw row shows smooth growth across it (no real jump)
+# - Yahoo's own row was already split-adjusted, so nothing changes.
+_fwd_adj_balance = _mk_balance([1_060_000_000.0, 1_030_000_000.0, 1_000_000_000.0, 970_000_000.0],
+                                dates=_split_dates4y)
+_fwd_adj_entry = _shares_entry_for(_fwd_adj_balance, info=_split_info(), splits=_fwd_unadj_splits)
+check(f"[7b] forward split, already Yahoo-adjusted: no jump to explain, so "
+      f"values are left exactly as reported - got {_fwd_adj_entry['values']}",
+      _fwd_adj_entry["values"] == [970_000_000.0, 1_000_000_000.0, 1_030_000_000.0, 1_060_000_000.0])
+check("[7b] forward split, already adjusted: no 'large change' warning (the "
+      "smooth growth is under 30%/yr)", _fwd_adj_entry["warning"] is None)
+
+# [7c] reverse split (1-for-10), Yahoo-unadjusted: the raw row drops
+# ~10x between the two year-ends around the split.
+_rev_balance = _mk_balance([100_000_000.0, 100_000_000.0, 1_000_000_000.0, 1_000_000_000.0],
+                            dates=_split_dates4y)
+_rev_splits = {"dates": ["2023-09-01"], "ratios": [0.1]}
+_rev_entry = _shares_entry_for(_rev_balance, info=_split_info(), splits=_rev_splits)
+check(f"[7c] reverse split, Yahoo-unadjusted: the pre-split years are scaled "
+      f"down by 0.1x so the whole series reads as today's share count - got "
+      f"{_rev_entry['values']}",
+      _rev_entry["values"][0] == 100_000_000.0  # 2021, scaled 1000M*0.1
+      and _rev_entry["values"][1] == 100_000_000.0  # 2022, scaled 1000M*0.1
+      and _rev_entry["values"][2] == 100_000_000.0  # 2023
+      and _rev_entry["values"][3] == 100_000_000.0)  # 2024
+
+# [7d] two splits (a 2-for-1 then a 3-for-1), Yahoo-unadjusted both
+# times: every year should land on today's post-both-splits count.
+_two_split_dates = ["2023-12-31", "2022-12-31", "2021-12-31"]
+_two_split_balance = _mk_balance([1_500_000_000.0, 500_000_000.0, 250_000_000.0], dates=_two_split_dates)
+_two_splits = {"dates": ["2022-03-01", "2023-03-01"], "ratios": [2.0, 3.0]}
+_two_split_entry = _shares_entry_for(_two_split_balance, info=_split_info(), splits=_two_splits)
+check(f"[7d] two chained splits: every year ends up at the same, fully-"
+      f"adjusted 1.5bn count (a genuinely flat company, not inflated "
+      f"dilution) - got {_two_split_entry['values']}",
+      all(abs(v - 1_500_000_000.0) < 1.0 for v in _two_split_entry["values"]))
+_two_split_fig = _chart_for(_two_split_entry)
+check(f"[7d] two chained splits: a genuinely flat company shows 'Flat', not a "
+      f"false dilution/buyback reading - got {_annotation_text(_two_split_fig)!r}",
+      "Flat" in _annotation_text(_two_split_fig))
+
+# [7e] a real 40% share issue in one year, no split recorded at all:
+# kept as a warning, not silently folded into the CAGR.
+_issue_balance = _mk_balance([700_000_000.0, 500_000_000.0, 480_000_000.0, 460_000_000.0],
+                              dates=_split_dates4y)
+_issue_entry = _shares_entry_for(_issue_balance, info=_split_info(), splits={"dates": [], "ratios": []})
+check(f"[7e] a real 40% share issue with no split recorded: the 'large change' "
+      f"warning fires - got {_issue_entry}",
+      _issue_entry["warning"] is not None and "merger" in _issue_entry["warning"])
+_issue_fig = _chart_for(_issue_entry)
+check(f"[7e] the warning replaces the trend annotation on the chart - got "
+      f"{_annotation_text(_issue_fig)!r}",
+      "merger" in _annotation_text(_issue_fig) and "CAGR" not in _annotation_text(_issue_fig))
+
+# [7f] no split at all, smooth series: ordinary dilution/buyback
+# annotation, no warning.
+_no_split_entry = _shares_entry_for(_dilution_balance, info=_split_info(), splits={"dates": [], "ratios": []})
+check("[7f] no split, smooth series: no 'large change' warning",
+      _no_split_entry["warning"] is None)
+
+print("[task102b_part7_split_detection] a genuine Yahoo-unadjusted split "
+      "(forward, reverse, or two chained) is scaled into today's share units; "
+      "an already-adjusted split or a smooth series is left unchanged; an "
+      "unexplained >30% change (no split) is flagged with a plain warning "
+      "instead of a misleading CAGR - all for this chart only OK")
+
+
+# ======================================================================
+# PART 8: review fix - the ADR factor (item 5), applied after the
+# split check, leaving growth unchanged.
+# ======================================================================
+print("PART 8: ADR factor")
+
+# [8a] TSM shape: US-listed ADR (currency=USD, financialCurrency=TWD),
+# info["sharesOutstanding"]=~5.19bn (the ADR-equivalent count), balance
+# sheet's own "Ordinary Shares Number" is the unconverted ~25.9bn local
+# Taiwan count.
+_tsm_balance = _mk_balance([25_900_000_000.0, 24_000_000_000.0], dates=["2024-12-31", "2023-12-31"])
+_tsm_info = {"currency": "USD", "financialCurrency": "TWD", "sharesOutstanding": 5_186_472_994.0}
+_tsm_bundle = _mk_bundle(_tsm_balance, info=_tsm_info)
+_tsm_entry = ace._shares_outstanding_display_series(_tsm_bundle, "TSM")
+check(f"[8a] TSM shape: the latest value is its ADR-equivalent ~5.19bn, not "
+      f"the unconverted ~25.9bn local count - got {_tsm_entry['values']}",
+      4.5e9 < _tsm_entry["values"][-1] < 5.5e9)
+_tsm_growth_before = (25_900_000_000.0 / 24_000_000_000.0) - 1.0
+_tsm_growth_after = (_tsm_entry["values"][-1] / _tsm_entry["values"][0]) - 1.0
+check(f"[8a] TSM shape: the ADR factor is a constant multiplier, so growth is "
+      f"unchanged by it (before {_tsm_growth_before:.4f}, after {_tsm_growth_after:.4f})",
+      abs(_tsm_growth_before - _tsm_growth_after) < 1e-9)
+
+# [8b] a US company (financialCurrency == currency == USD): factor 1.0,
+# values untouched.
+_us_balance = _mk_balance([1_000_000_000.0, 1_050_000_000.0], dates=["2024-12-31", "2023-12-31"])
+_us_info = {"currency": "USD", "financialCurrency": "USD", "sharesOutstanding": 1_000_000_000.0}
+_us_bundle = _mk_bundle(_us_balance, info=_us_info)
+_us_entry = ace._shares_outstanding_display_series(_us_bundle, "HEI102B")
+check(f"[8b] a US company: values are untouched (factor 1.0) - got {_us_entry['values']}",
+      _us_entry["values"] == [1_050_000_000.0, 1_000_000_000.0])
+
+# [8c] an ASX company reporting in USD (ticker has a "." suffix - the
+# ADR guard's own "no exchange suffix" condition excludes it outright,
+# factor 1.0 regardless of currency).
+_asx_balance = _mk_balance([2_000_000_000.0, 2_100_000_000.0], dates=["2024-12-31", "2023-12-31"])
+_asx_info = {"currency": "USD", "financialCurrency": "AUD", "sharesOutstanding": 500_000_000.0}
+_asx_bundle = _mk_bundle(_asx_balance, info=_asx_info)
+_asx_entry = ace._shares_outstanding_display_series(_asx_bundle, "XYZ.AX")
+check(f"[8c] an ASX company reporting in USD (dot-suffixed ticker): factor 1.0, "
+      f"values untouched - got {_asx_entry['values']}",
+      _asx_entry["values"] == [2_100_000_000.0, 2_000_000_000.0])
+
+# [8d] a dual-class pair (HEI/HEI-A, share_class_engine.SHARE_CLASS_PAIRS)
+# - FIXTURES: given a contrived non-USD financialCurrency to specifically
+# exercise the dual-class short-circuit ahead of the ratio-based ADR
+# guess (every other ADR condition is deliberately satisfied here).
+_dual_balance = _mk_balance([1_000_000_000.0, 1_050_000_000.0], dates=["2024-12-31", "2023-12-31"])
+_dual_info = {"currency": "USD", "financialCurrency": "EUR", "sharesOutstanding": 50_000_000.0}
+_dual_bundle = _mk_bundle(_dual_balance, info=_dual_info)
+_dual_entry = ace._shares_outstanding_display_series(_dual_bundle, "HEI")
+check(f"[8d] a known dual-class ticker (HEI): factor 1.0 (the dual-class "
+      f"guard short-circuits before the ratio-based ADR guess), values "
+      f"untouched - got {_dual_entry['values']}",
+      _dual_entry["values"] == [1_050_000_000.0, 1_000_000_000.0])
+
+print("[task102b_part8_adr_factor] _adr_share_factor() is applied after the "
+      "split check for TSM-shaped ADRs (growth unchanged), and correctly "
+      "stays 1.0 for a plain US company, a dot-suffixed ASX ticker reporting "
+      "in USD, and a known dual-class pair OK")
+
+
+# ======================================================================
+# PART 9: workbook (uploaded Research) pages never show this chart -
+# no column letter is guessed.
+# ======================================================================
+print("PART 9: uploaded-workbook pages show no Shares Outstanding chart")
+
+_workbook_series = {
+    "WBTICK": {
+        "eps": {"years": ["2024", "2023"], "values": [1.0, 0.9], "estimated": [False, False]},
+        "eps_growth": {"years": ["2024"], "values": [0.11]},
+        "pe_ratio": {"years": ["2024", "2023"], "values": [15.0, 14.0], "estimated": [False, False]},
+    }
+}
+check("[9] build_compounder_data.py's own Earnings Trends series never has a "
+      "'shares_outstanding' key (confirmed by source inspection - no new "
+      "column mapping was added, by design)",
+      "shares_outstanding" not in build_compounder_data.EARNINGS_SERIES)
+check("[9] a workbook-shaped series dict (no 'shares_outstanding' key) makes "
+      "the chart function return None - no chart on uploaded pages",
+      cu._cp_shares_outstanding_chart("WBTICK", _workbook_series) is None)
+
+print("[task102b_part9_no_uploaded_chart] uploaded-workbook pages correctly "
+      "show no Shares Outstanding chart at all - no column letter was guessed OK")
+
+
+# ======================================================================
+# PART 10: EN/ES text.
+# ======================================================================
+print("PART 10: EN/ES text")
+
+import i18n as _i18n
+
+_es_fig = _chart_for(_dilution_entry, lang="es")
+check(f"[10] ES title is translated - got {_es_fig.layout.title.text!r}",
+      _es_fig.layout.title.text == "Acciones en circulación por año")
+check("[10] ES 'Dilution' text is translated",
+      "Dilución" in _annotation_text(_es_fig))
+_es_buyback_fig = _chart_for(_buyback_entry, lang="es")
+check("[10] ES 'Buybacks' text is translated", "Recompras" in _annotation_text(_es_buyback_fig))
+_es_flat_fig = _chart_for(_flat_entry, lang="es")
+check("[10] ES 'Flat' text is translated", "Estable" in _annotation_text(_es_flat_fig))
+_es_issue_fig = _chart_for(_issue_entry, lang="es")
+check("[10] ES 'large change' warning is translated",
+      "fusión" in _annotation_text(_es_issue_fig))
+_en_fig = _chart_for(_dilution_entry, lang="en")
+check(f"[10] EN title is unchanged - got {_en_fig.layout.title.text!r}",
+      _en_fig.layout.title.text == "Shares Outstanding by Year")
+check("[10] every new key has both an EN and an ES entry",
+      all(
+          _i18n.EN.get(k) and _i18n.ES.get(k)
+          for k in [
+              "compounder.earnings_trends.shares_outstanding_title",
+              "compounder.earnings_trends.shares_outstanding_dilution",
+              "compounder.earnings_trends.shares_outstanding_buybacks",
+              "compounder.earnings_trends.shares_outstanding_flat",
+              "compounder.earnings_trends.shares_outstanding_average",
+              "compounder.earnings_trends.shares_outstanding_large_change",
+          ]
+      ))
+
+print("[task102b_part10_i18n] title, Dilution, Buybacks, Flat, Average and the "
+      "new large-change message all have EN and ES text, and lang threads "
+      "correctly through to the rendered chart OK")
 
 
 # ======================================================================

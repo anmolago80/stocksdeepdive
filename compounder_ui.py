@@ -824,22 +824,31 @@ def _cp_year_bar_chart(ticker, series, key, title, yaxis_title, fmt="num", color
     # "outside"-positioned bar label - confirmed live, VALE's own 2022
     # EPS bar (its own largest value, a commodity-supercycle year) had
     # its text label clipped at the very top of the chart canvas.
-    # Explicit range below adds 20% padding beyond the largest bar (and,
-    # for a series with any negative value, below the smallest) so every
+    # Explicit range below adds padding beyond the largest bar (and, for
+    # a series with any negative value, below the smallest) so every
     # outside label - and the Average hline's own top-right annotation,
     # which can sit just as close to the auto-ranged edge - has room to
     # render in full. A single-bar/all-None series (nothing to pad
     # against) falls through to Plotly's own default autorange, same as
     # before this fix.
+    #
+    # Review fix item 1 (18 Dec 2026, Director-tested, real incident):
+    # the first version of this range (an unconditional _max_v+pad /
+    # _min_v-pad) could push zero itself off the visible chart for an
+    # all-losses series - confirmed live: values -3.0/-3.2/-4.0/-5.0/
+    # -3.5 gave range (-5.4, -2.6); a single -2.0 gave (-2.4, -1.6).
+    # Clamping _hi/_lo to include 0.0 (so the padded range always spans
+    # at least [0, max] and [min, 0]) keeps the zero line on the chart
+    # whatever the series' own sign.
     _finite_values = [v for v in values if v is not None]
     if _finite_values:
         _max_v, _min_v = max(_finite_values), min(_finite_values)
         if _avg is not None:
             _max_v, _min_v = max(_max_v, _avg), min(_min_v, _avg)
-        _span = _max_v - _min_v
-        _pad = _span * 0.2 if _span > 0 else (abs(_max_v) * 0.2 if _max_v else 1.0)
-        _range_top = _max_v + _pad
-        _range_bottom = _min_v - _pad if _min_v < 0 else min(0.0, _min_v - _pad * 0.25)
+        _hi, _lo = max(0.0, _max_v), min(0.0, _min_v)
+        _pad = (_hi - _lo) * 0.2 or 1.0
+        _range_top = _hi + _pad if _hi > 0 else _pad * 0.25
+        _range_bottom = _lo - _pad if _lo < 0 else 0.0
         yaxis_range = [_range_bottom, _range_top]
     else:
         yaxis_range = None
@@ -851,47 +860,101 @@ def _cp_year_bar_chart(ticker, series, key, title, yaxis_title, fmt="num", color
     return fig
 
 
-def _cp_shares_outstanding_chart(ticker, series):
+def _cp_shares_outstanding_chart(ticker, series, lang="en"):
     """Shares Outstanding by Year - a line chart (TASK 102 Part B,
-    17 Dec 2026, Director/owner-directed) over the balance sheet's own
-    fiscal-year-end share count (auto_compounder_engine._build_earnings_
-    trends()'s new "shares_outstanding" series entry - the SAME
-    "Ordinary Shares Number" row _reverse_split_suspected() already
-    reads, no new statement data). A CAGR annotation names the dominant
-    trend across the available history as dilution (rising share
+    17 Dec 2026, Director/owner-directed; review fixes 18 Dec 2026)
+    over the balance sheet's own fiscal-year-end share count
+    (auto_compounder_engine._shares_outstanding_display_series()'s
+    "shares_outstanding" series entry, already split-adjusted and
+    ADR-scaled for display, oldest-first). A CAGR annotation names the
+    dominant trend across the shown history as dilution (rising share
     count - existing holders' stake shrinking) or buybacks (falling
     share count - existing holders' stake growing), so the chart
-    doesn't require the viewer to eyeball a slope. Returns None when
-    there are fewer than 2 fiscal years on file - a single point has no
-    trend to show."""
+    doesn't require the viewer to eyeball a slope - replaced with a
+    plain warning instead when the data builder found a change over
+    30% in one year that no split explains (a merger, new listing or
+    capital raise, not dilution/buybacks). Returns None when there
+    are fewer than 2 fiscal years on file - a single point has no
+    trend to show.
+
+    Review fixes (18 Dec 2026, Director-directed):
+      - the CAGR's own year-count is now the real calendar span
+        between the first and last SHOWN fiscal year (last - first),
+        not the number of data points - a series with only 2021 and
+        2025 on file used to treat that 4-year move as if it were 1.
+      - at most the most recent 10 fiscal years are shown.
+      - a fiscal year with no data inside that shown range is a real
+        gap in the line (connectgaps=False against a dense year grid),
+        never drawn as if the two surrounding years were neighbours.
+      - the dashed "Average" line (same style as the EPS by Year
+        chart), worked out on the shown, adjusted values. The y-axis
+        is left on Plotly's own default autorange for a Scatter trace
+        - it never starts from 0 - so a tight cluster of large share
+        counts isn't squashed against the bottom of the canvas."""
     entry = series.get(ticker, {}).get("shares_outstanding")
     if not entry or not entry.get("years") or len(entry["years"]) < 2:
         return None
-    years = list(reversed(entry["years"]))
-    values = list(reversed(entry["values"]))
+    years_int = [int(y) for y in entry["years"]]
+    values = list(entry["values"])
+    warning = entry.get("warning")
+    if len(years_int) > 10:
+        years_int, values = years_int[-10:], values[-10:]
+
+    full_years = list(range(years_int[0], years_int[-1] + 1))
+    value_by_year = dict(zip(years_int, values))
+    dense_values = [value_by_year.get(y) for y in full_years]
     fig = go.Figure(go.Scatter(
-        x=years, y=values, mode="lines+markers", line=dict(color="#a78bfa"),
-        marker=dict(size=7), text=[_cp_format(v, "num") for v in values],
+        x=full_years, y=dense_values, mode="lines+markers", line=dict(color="#a78bfa"),
+        marker=dict(size=7), connectgaps=False,
+        text=[_cp_format(v, "num") if v is not None else "" for v in dense_values],
         hovertemplate="%{x}: %{text}<extra></extra>",
     ))
-    n_periods = len(values) - 1
+
+    real_values = [v for v in dense_values if v is not None]
+    if len(real_values) >= 2:
+        _avg = sum(real_values) / len(real_values)
+        fig.add_hline(
+            y=_avg, line_dash="dash", line_color="#e6edf5", line_width=1.5,
+            annotation_text=i18n.t(
+                "compounder.earnings_trends.shares_outstanding_average", lang,
+                value=_cp_format(_avg, "num"),
+            ),
+            annotation_position="top right",
+            annotation_font=dict(size=12, color="#e6edf5"),
+        )
+
+    n_periods = years_int[-1] - years_int[0]
     first, last = values[0], values[-1]
-    if n_periods >= 1 and first:
+    trend_text = trend_color = None
+    if warning:
+        trend_text = i18n.t("compounder.earnings_trends.shares_outstanding_large_change", lang)
+        trend_color = "#fbbf24"
+    elif n_periods >= 1 and first:
         cagr = (last / first) ** (1.0 / n_periods) - 1.0
         if cagr > 0.0005:
-            trend_text, trend_color = f"Dilution: {cagr * 100:+.1f}% CAGR", "#fb7185"
+            trend_text = i18n.t(
+                "compounder.earnings_trends.shares_outstanding_dilution", lang,
+                pct=f"{cagr * 100:+.1f}",
+            )
+            trend_color = "#fb7185"
         elif cagr < -0.0005:
-            trend_text, trend_color = f"Buybacks: {cagr * 100:+.1f}% CAGR", "#34d399"
+            trend_text = i18n.t(
+                "compounder.earnings_trends.shares_outstanding_buybacks", lang,
+                pct=f"{cagr * 100:+.1f}",
+            )
+            trend_color = "#34d399"
         else:
-            trend_text, trend_color = "Flat: ~0% CAGR", "#e6edf5"
+            trend_text = i18n.t("compounder.earnings_trends.shares_outstanding_flat", lang)
+            trend_color = "#e6edf5"
+    if trend_text:
         fig.add_annotation(
             xref="paper", yref="paper", x=1, y=1, xanchor="right", yanchor="top",
             text=trend_text, showarrow=False, font=dict(size=12, color=trend_color),
         )
     fig.update_layout(
-        title="Shares Outstanding by Year", height=300, showlegend=False,
+        title=i18n.t("compounder.earnings_trends.shares_outstanding_title", lang),
+        height=300, showlegend=False,
         margin=dict(l=10, r=10, t=40, b=10), yaxis_title="Shares",
-        xaxis_type="category",
     )
     return fig
 
@@ -1630,7 +1693,7 @@ def render_section(sections, ticker, section_label, gate=None, lang="en", is_aut
         # chart directly below the EPS/EPS Growth/PE Ratio row above -
         # full width, same "a new chart goes below the existing row"
         # convention the IV/BV-vs-Price chart already established.
-        fig4 = _cp_shares_outstanding_chart(ticker, series)
+        fig4 = _cp_shares_outstanding_chart(ticker, series, lang=lang)
         if fig4:
             sdd_plotly_chart(fig4, config={"displayModeBar": False})
     elif section_label == "Cost of Capital":

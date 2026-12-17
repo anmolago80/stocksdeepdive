@@ -165,7 +165,11 @@ _CACHE_TTL_SECONDS = 24 * 3600
 # keep serving a wrongly-shrunk historical price (and therefore a wrong
 # PE-by-year/Fair-Value-PE/Value-Created/WACC-by-year/Price History/
 # Share Price Growth/Covariance-Correlation/IV-BV-vs-Price figure) for
-# up to 24h even after this fix deploys.
+# up to 24h even after this fix deploys. This same version number also
+# now carries the new "splits" field (item 3 of the Director's review
+# of this task, 18 Dec 2026) - this whole BUNDLE_VERSION hasn't shipped
+# to production yet (still on its own review branch), so no separate
+# bump is needed for an addition that ships in the same release.
 BUNDLE_VERSION = 14
 
 
@@ -230,6 +234,7 @@ def _bundle_to_cache(bundle):
         "prices_10y": bundle.get("prices_10y"),
         "dividends": bundle.get("dividends"),
         "spx_prices_10y": bundle.get("spx_prices_10y"),
+        "splits": bundle.get("splits"),
         "meta": bundle.get("meta"),
     }
 
@@ -250,6 +255,10 @@ def _bundle_from_cache(obj):
         "prices_10y": obj.get("prices_10y") or {"dates": [], "prices": []},
         "dividends": obj.get("dividends") or {"dates": [], "amounts": []},
         "spx_prices_10y": obj.get("spx_prices_10y") or {"dates": [], "prices": []},
+        # "splits" is a newer field than some still-live cache entries -
+        # TASK 102 Part B item 3 (18 Dec 2026) - .get(...) tolerates
+        # that the same way income_q/cashflow_q do above.
+        "splits": obj.get("splits") or {"dates": [], "ratios": []},
         "meta": obj.get("meta") or {},
     }
 
@@ -527,6 +536,33 @@ def _monthly_series(hist_df):
         return {"dates": dates, "prices": prices}
     except Exception:
         return {"dates": [], "prices": []}
+
+
+def _extract_splits(hist_df):
+    """{"dates": [...], "ratios": [...]} for every non-zero "Stock
+    Splits" event in an ALREADY-fetched yfinance history DataFrame -
+    TASK 102 Part B item 3 (18 Dec 2026, Director-directed review
+    fix): the new Shares Outstanding chart needs to tell a genuine
+    stock split (the balance sheet's own "Ordinary Shares Number"
+    jumping to reflect it) apart from an unrelated large share-count
+    change (a merger, listing, or capital raise). "Stock Splits" is
+    already a column on the SAME `hist` DataFrame prices_10y is built
+    from (passed in here as `hist_df`) - no new Yahoo call. A ratio is
+    yfinance's own convention: 2.0 for a 2-for-1 forward split, 0.5 for
+    a 1-for-2 reverse split."""
+    if hist_df is None or hist_df.empty or "Stock Splits" not in hist_df.columns:
+        return {"dates": [], "ratios": []}
+    try:
+        col = hist_df["Stock Splits"].dropna().sort_index()
+        col = col[col != 0]
+        if col.empty:
+            return {"dates": [], "ratios": []}
+        return {
+            "dates": [d.isoformat() for d in col.index.to_pydatetime()],
+            "ratios": [float(v) for v in col.values],
+        }
+    except Exception:
+        return {"dates": [], "ratios": []}
 
 
 # -----------------------------------
@@ -2348,6 +2384,13 @@ def get_bundle(ticker, force_refresh=False):
         hist = None
         flags.append("price_history_unavailable")
     prices_10y = _monthly_series(hist)
+    # TASK 102 Part B item 3 (18 Dec 2026, Director-directed review
+    # fix): capture any real split events from the SAME `hist` just
+    # fetched above - no new Yahoo call. auto_compounder_engine's new
+    # Shares Outstanding chart uses this to tell a genuine, Yahoo-
+    # unadjusted split apart from an unrelated large share-count
+    # change - see _extract_splits()'s own docstring.
+    splits = _extract_splits(hist)
     _is_london_ticker = isinstance(ticker, str) and ticker.upper().endswith(".L")
     if not prices_10y["dates"]:
         flags.append("price_history_unavailable")
@@ -2435,6 +2478,7 @@ def get_bundle(ticker, force_refresh=False):
         "prices_10y": prices_10y,
         "dividends": dividends,
         "spx_prices_10y": spx_prices_10y,
+        "splits": splits,
         "meta": {
             "source": source,
             "statement_years": statement_years,

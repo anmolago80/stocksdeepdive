@@ -4719,6 +4719,111 @@ def _build_retained_earnings(bundle, ticker, ref):
 # Earnings Trends
 # -----------------------------------
 
+def _shares_outstanding_split_adjust(dated, splits):
+    """(adjusted_values, warning) for the Shares Outstanding chart ONLY
+    (TASK 102 Part B item 3, 18 Dec 2026, Director-directed review
+    fix) - never touches _reverse_split_suspected(), EPS or any
+    valuation figure, which all read the same raw balance-sheet row
+    independently and are unaffected by this function.
+
+    `dated` is [(date, value), ...] oldest-first, every value already
+    non-None (the caller filters). `splits` is [(date, ratio), ...]
+    from the bundle's own "splits" field (fundamentals_data.py's
+    _extract_splits() - already-fetched 10y history, no new Yahoo
+    call), parsed into date objects.
+
+    Whether Yahoo's own "Ordinary Shares Number" row is itself split-
+    adjusted historically isn't confirmed, so this handles both
+    shapes: for each consecutive pair of fiscal year-ends with a real
+    split event between them, if the OLDER year's raw count times
+    that split's ratio lands within 15% of the NEWER year's raw count,
+    the row was NOT pre-adjusted for that split - every year strictly
+    before the boundary is scaled up by the ratio so the whole series
+    is comparable in today's share units. If that check doesn't match,
+    Yahoo's row is assumed already adjusted for that split and nothing
+    changes for this pair. Chained splits (more than one in the
+    history) compound correctly because later gaps are checked against
+    the UNADJUSTED values at each boundary, and each explained gap only
+    ever scales the years strictly before its own boundary.
+
+    A single-year change over 30% that no split explains sets
+    `warning` (the first one found) instead of leaving it to silently
+    distort the CAGR annotation - a merger, new listing or capital
+    raise moves the count for a reason that isn't dilution or
+    buybacks."""
+    values = [v for _, v in dated]
+    adjusted = list(values)
+    warning = None
+    for i in range(len(dated) - 1):
+        older_date, older_val = dated[i]
+        newer_date, _ = dated[i + 1]
+        newer_val = values[i + 1]
+        ratio = None
+        for sd, sr in splits:
+            if sr and sr != 1.0 and older_date < sd <= newer_date:
+                ratio = sr
+                break
+        explained = False
+        if ratio and older_val:
+            expected = older_val * ratio
+            if expected and abs(newer_val - expected) / abs(expected) <= 0.15:
+                for j in range(i + 1):
+                    adjusted[j] *= ratio
+                explained = True
+        if not explained and older_val and warning is None:
+            pct_change = abs(newer_val - older_val) / abs(older_val)
+            if pct_change > 0.30:
+                warning = (
+                    "Large change in share count, check for a merger, "
+                    "listing or capital raise"
+                )
+    return adjusted, warning
+
+
+def _shares_outstanding_display_series(bundle, ticker):
+    """{"years": [...], "values": [...], "warning": str_or_None},
+    oldest-first, for the Shares Outstanding by Year chart ONLY (TASK
+    102 Part B items 2/3/5, 18 Dec 2026, Director-directed review
+    fixes) - {} when there are fewer than 2 fiscal years with a real
+    count on file (nothing to chart). Split-adjusts (see
+    _shares_outstanding_split_adjust()'s own docstring) then ADR-scales
+    (the existing _adr_share_factor() - a constant multiplier, applied
+    AFTER the split check, so it changes every value by the same ratio
+    and leaves the CAGR/growth annotation untouched - e.g. TSM's own
+    ~25.9B local "Ordinary Shares Number" count becomes its ~5.19B ADR-
+    equivalent share count) the balance sheet's own "Ordinary Shares
+    Number" row. Display-only: never touches _reverse_split_suspected(),
+    EPS or any valuation figure, which all read the same raw row
+    independently via _series()/_whole_company_shares()."""
+    dated = [
+        (d, v) for d, v in _series_with_dates(bundle.get("balance"), "ordinary_shares_number")
+        if v and d
+    ]
+    if len(dated) < 2:
+        return {}
+    dated.sort(key=lambda p: p[0])  # oldest first
+
+    splits = []
+    for sd, sr in zip(
+        (bundle.get("splits") or {}).get("dates") or [],
+        (bundle.get("splits") or {}).get("ratios") or [],
+    ):
+        try:
+            splits.append((datetime.date.fromisoformat(str(sd)[:10]), float(sr)))
+        except (ValueError, TypeError):
+            continue
+
+    adjusted, warning = _shares_outstanding_split_adjust(dated, splits)
+
+    info = bundle.get("info") or {}
+    adr_factor = _adr_share_factor(ticker, info, bundle.get("balance"))
+    if adr_factor != 1.0:
+        adjusted = [v * adr_factor for v in adjusted]
+
+    years = [str(d.year) for d, _ in dated]
+    return {"years": years, "values": adjusted, "warning": warning}
+
+
 def _build_earnings_trends(bundle, ticker, ref):
     info = bundle.get("info") or {}
     # TASK 94a (Director review, 4 Dec 2026, item 1): fy_estimated_by_
@@ -4783,20 +4888,22 @@ def _build_earnings_trends(bundle, ticker, ref):
         series["pe_ratio"] = {"years": [y for y, _ in pe_series], "values": [v for _, v in pe_series],
                                "estimated": pe_estimated}
 
-    # TASK 102 Part B (17 Dec 2026, Director/owner-directed): new
-    # "Shares Outstanding" line chart - the balance sheet's own
-    # "Ordinary Shares Number" row, by fiscal year, newest-first - the
-    # SAME row _reverse_split_suspected() above already reads, so this
-    # adds no new statement data, just surfaces what's already fetched.
-    # No "TTM"/current point (unlike EPS) - a fiscal-year-end count is
-    # the natural, unambiguous grain for a dilution/buyback trend; the
+    # TASK 102 Part B (17 Dec 2026, Director/owner-directed; review
+    # fixes 18 Dec 2026): new "Shares Outstanding" line chart - the
+    # balance sheet's own "Ordinary Shares Number" row, oldest-first -
+    # the SAME row _reverse_split_suspected() above already reads, so
+    # this adds no new statement data, just surfaces what's already
+    # fetched, split-adjusted and ADR-scaled FOR THIS CHART ONLY (see
+    # _shares_outstanding_display_series()'s own docstring - never
+    # touches _reverse_split_suspected(), EPS or any valuation figure,
+    # all of which read the same raw row independently). No "TTM"/
+    # current point (unlike EPS) - a fiscal-year-end count is the
+    # natural, unambiguous grain for a dilution/buyback trend; the
     # viewer's own "Shares Outstanding" metric elsewhere on the page
     # already shows today's live figure.
-    shares_series = [(y, v) for y, v in _series(bundle.get("balance"), "ordinary_shares_number") if v]
-    if shares_series:
-        series["shares_outstanding"] = {
-            "years": [y for y, _ in shares_series], "values": [v for _, v in shares_series],
-        }
+    shares_outstanding_entry = _shares_outstanding_display_series(bundle, ticker)
+    if shares_outstanding_entry:
+        series["shares_outstanding"] = shares_outstanding_entry
 
     fy_vals = [v for _, v in fy_eps]
     n_fy = len(fy_vals)
