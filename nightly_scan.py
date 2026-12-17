@@ -802,7 +802,7 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
                          perpetual_rate=None, growth_rate=None, manual_fcf=None, log=print,
                          rate_limited_out=None, growth_summary_out=None, oneoff_summary_out=None,
                          shadow_out=None, info_failed_out=None, universe=None,
-                         no_yahoo_price_out=None, use_bundle_fundamentals=False):
+                         no_yahoo_price_out=None, use_bundle_fundamentals=True):
     """Core value/quality/psychology scoring for one ticker - the same
     resolvers and Long Score the site uses. Returns a plain dict, or None
     if no usable price data.
@@ -934,20 +934,36 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
     Value figure even after TASK 97d's own fx_decision backstop (same
     DECISION, still a different cashflow SOURCE/conversion METHOD).
 
-    Left False (the default) for every caller except run_universe_
-    scan()/run_imported_scan() (the two "real" scan paths, per _attach_
-    moat()'s own docstring) - digest_engine's weekly watchlist email
-    and portfolio_health_engine are completely unaffected, same reason
-    _attach_moat() itself is deliberately never called from inside this
-    function: a full bundle fetch is a real cost for a caller that
-    doesn't already pay for one elsewhere in the same iteration. For
-    run_universe_scan()/run_imported_scan() specifically it IS zero
-    added cost: _attach_moat()'s own moat_engine.compute_moat() call,
-    a few lines later in each of those two loops, for the SAME ticker,
-    already triggers this exact fundamentals_data.get_bundle() fetch
-    when ITS OWN (separate) scoring cache is cold - whichever of the
-    two calls runs first pays the real Yahoo fetch, the other is a
-    cache hit against get_bundle()'s own 24h statement-level cache."""
+    TASK 103B (17 Dec 2026, Director/owner-directed, URGENT): defaults
+    to True for EVERY caller now - confirmed live 17 Dec 05:18 UTC that
+    leaving it False was never actually free for the callers that used
+    to do so (portfolio_health_engine.fetch_snapshot(), digest_engine,
+    weekly_brief_engine, alert_engine, results_engine, app.py's import-
+    screen "Scan next 25 now" button): every one of them ALREADY calls
+    fundamentals_data.get_bundle(ticker) via the TASK 97d fx_decision
+    backstop just below (whenever this ticker isn't financials-mode and
+    use_bundle_fundamentals is False) - it was paying for the exact same
+    bundle fetch and then only reading its fx_check decision back out,
+    discarding the bundle's own cashflow/income/dcf_info and using this
+    function's own separately-fetched, differently-converted cashflow
+    instead. CSL.AX's own Portfolio-page IV (207.32, spot-rate fx=1.5612)
+    disagreeing with its Deep Dive IV (192.78, corrected) is exactly
+    that gap. Flipping the default closes it with zero added Yahoo
+    calls for any of these callers - see this function's own TASK 103B
+    test coverage for the per-caller call-count proof.
+
+    The parameter itself is kept (not removed) so a future caller with
+    a genuine reason to skip the bundle can still pass False explicitly
+    - digest_engine()/run_universe_scan()/run_imported_scan() all still
+    pass nothing (now True by default) or True explicitly; no current
+    caller passes False. For run_universe_scan()/run_imported_scan()
+    specifically it was already zero added cost even before this task:
+    _attach_moat()'s own moat_engine.compute_moat() call, a few lines
+    later in each of those two loops, for the SAME ticker, already
+    triggers this exact fundamentals_data.get_bundle() fetch when ITS
+    OWN (separate) scoring cache is cold - whichever of the two calls
+    runs first pays the real Yahoo fetch, the other is a cache hit
+    against get_bundle()'s own 24h statement-level cache."""
     tk = yf.Ticker(ticker)
     df = _yf_call_with_retry(lambda: tk.history(period="6mo"), log, ticker, "history",
                               rate_limited_out=rate_limited_out)
@@ -1361,10 +1377,12 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
     # to the bundle's own).
     # TASK 102a (16 Dec 2026): a no-op when use_bundle_fundamentals=True
     # (the branch above already set _fx_decision from that SAME bundle,
-    # or correctly left it None for a same-currency ticker) - this
-    # backstop still matters for every OTHER caller (digest_engine,
-    # portfolio_health_engine), whose own income-fetch logic is
-    # unchanged by this task.
+    # or correctly left it None for a same-currency ticker). TASK 103B
+    # (17 Dec 2026): use_bundle_fundamentals now defaults True, so no
+    # current caller ever reaches this backstop any more - kept, dead
+    # code only in practice, as the correct fallback for a hypothetical
+    # future caller that explicitly passes use_bundle_fundamentals=False
+    # (the parameter is kept for exactly that).
     if _fx_decision is None and not _financials_mode_live and not use_bundle_fundamentals:
         _fx_bundle = fundamentals_data.get_bundle(ticker)
         if _fx_bundle:
