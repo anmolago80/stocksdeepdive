@@ -3686,6 +3686,82 @@ def rising_stars_recent_badge_map(tickers, lang):
     return out
 
 
+def _incremental_margin_live():
+    """INCREMENTAL_MARGIN_LIVE gate (TASK 104, 18 Dec 2026) - same
+    shape as _recent_badge_live() above: unset/"0" means owner-only,
+    "1" means live for everyone. Shared by BOTH the Deep Dive
+    Fundamentals metric (auto_compounder_engine._build_fundamentals()
+    reads this same env var itself) and this module's own Rising
+    Stars card stat below - one switch, two places."""
+    return os.environ.get("INCREMENTAL_MARGIN_LIVE", "0").strip() == "1"
+
+
+_IOM_COLOR_HEX = {"red": "#fb7185", "amber": "#fbbf24", "green": "#34d399"}
+
+
+def _rising_stars_iom_stat_html(result, lang):
+    """One Incremental Operating Margin stat chip for a Rising Stars
+    card, from auto_compounder_engine.incremental_operating_margin()'s
+    own result dict - same colours as Deep Dive's band_gauge() (red/
+    amber/green text, or grey + trailing '*' + a hover tooltip with
+    the note when `result["misleading"]` is True) - never a second,
+    independently-derived colour rule."""
+    value_text = f"{result['value'] * 100:.0f}%"
+    if result.get("misleading"):
+        color = "#8aa0b8"
+        value_text += "*"
+        tooltip = result.get("note") or ""
+    else:
+        color = _IOM_COLOR_HEX.get(result.get("color"), "#e6edf5")
+        tooltip = ""
+    label = _t("rising_stars_col_iom", lang)
+    tip_attr = f" title='{html.escape(tooltip)}'" if tooltip else ""
+    cursor = "help" if tooltip else "default"
+    return (
+        f"<span{tip_attr} style='cursor:{cursor};'>"
+        f"<span style='color:#8aa0b8;'>{html.escape(label)}:</span> "
+        f"<span style='color:{color};font-weight:600;'>{html.escape(value_text)}</span></span>"
+    )
+
+
+def rising_stars_incremental_margin_map(tickers, lang):
+    """{ticker: html_chip} for every ticker in `tickers` whose
+    Incremental Operating Margin can actually be computed - TASK 104
+    (Director-directed, 18 Dec 2026). {} (nobody gets a stat) when the
+    INCREMENTAL_MARGIN_LIVE gate is closed AND the current viewer
+    isn't the owner - same _recent_badge_live()-shaped gate as the
+    "Recently added" badge above, reusing _is_owner_for_refresh().
+
+    Reads each ticker's own already-cached fundamentals bundle via
+    fundamentals_data.peek_cached_bundle() - a read-only, NO-FETCH
+    peek (the same function the Admin Dashboard's own read-only
+    multi-ticker tools already use), so this never makes a new Yahoo
+    call. The SAME auto_compounder_engine.incremental_operating_
+    margin() calculation Deep Dive's Fundamentals metric uses - one
+    shared function, no second copy. A ticker with nothing cached yet,
+    or whose calculation has no value at all (financials-mode, fewer
+    than 3 annual columns, a missing figure, a zero revenue delta), is
+    simply absent from the returned map - the card then shows no stat
+    for it, same "never show a placeholder for missing data" rule
+    every other Rising Stars stat already follows."""
+    if not tickers:
+        return {}
+    if not (_incremental_margin_live() or _is_owner_for_refresh()):
+        return {}
+    import auto_compounder_engine
+    import fundamentals_data
+    out = {}
+    for ticker in tickers:
+        bundle = fundamentals_data.peek_cached_bundle(ticker)
+        if bundle is None:
+            continue
+        result = auto_compounder_engine.incremental_operating_margin(bundle, ticker=ticker)
+        if result["value"] is None:
+            continue
+        out[ticker] = _rising_stars_iom_stat_html(result, lang)
+    return out
+
+
 def _rising_stars_dataframe(saved_rows, enriched, lang):
     """TASK 90f (10 Dec 2026): `saved_rows` is rising_stars_store.
     get_saved_run()["rows"] - the nightly job's OWN already-evaluated
@@ -3792,6 +3868,12 @@ def _rising_stars_card_html(row, lang):
         ),
         _rising_stars_stat_html(_t("rising_stars_col_op_margin", lang), row.get("op_margin_text")),
         _rising_stars_stat_html(_t("rising_stars_col_runway", lang), row.get("runway_text")),
+        # TASK 104 (18 Dec 2026): Incremental Operating Margin - already
+        # a complete, pre-coloured/tooltipped HTML chip (built once per
+        # page by rising_stars_incremental_margin_map(), not a plain
+        # label/value pair), so it's inserted directly rather than
+        # through _rising_stars_stat_html().
+        row.get("iom_html"),
         _rising_stars_stat_html(
             _t("rising_stars_col_dilution", lang),
             f"{row['dilution_pct']:+.1f}%" if not _missing(row.get("dilution_pct")) else None,
@@ -3926,6 +4008,11 @@ def _render_rising_stars_cards(df, lang):
     # TASK 106 (18 Dec 2026): loaded ONCE per page, for every ticker in
     # `df` (rated AND waiting together) - never recomputed per card.
     badge_map = rising_stars_recent_badge_map(df["ticker"].tolist(), lang)
+    # TASK 104 (18 Dec 2026): same "load once per page" convention -
+    # Incremental Operating Margin is shown only on rated cards (the
+    # same stat row Op margin/Runway/Dilution already live on; waiting
+    # rows have no such stats at all today), so this is only looked up
+    # for rated entrants below, not the whole page's tickers.
     rated, waiting = [], []
     for row in df.to_dict("records"):
         score_row = _rising_stars_score_row(row["ticker"])
@@ -3933,6 +4020,10 @@ def _render_rising_stars_cards(df, lang):
             rated.append(dict(row, score_row=score_row, recent_badge_html=badge_map.get(row["ticker"])))
         else:
             waiting.append(row)
+    if rated:
+        iom_map = rising_stars_incremental_margin_map([r["ticker"] for r in rated], lang)
+        for row in rated:
+            row["iom_html"] = iom_map.get(row["ticker"])
     for row in rated:
         st.markdown(_rising_stars_card_html(row, lang), unsafe_allow_html=True)
         score_row = row["score_row"]

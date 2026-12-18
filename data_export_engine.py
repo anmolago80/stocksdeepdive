@@ -107,14 +107,24 @@ def _write_rows(ws, headers, rows, widths, wrap_cols=()):
     ws.freeze_panes = "A2"
 
 
-def _metric_rows(section, ticker):
+def _metric_rows(section, ticker, is_owner=False):
     """[(label, value, comment, flagged), ...] for one build_sections()
     section dict, in the section's own metrics-list order - the exact
     same list compounder_ui.render_section() iterates (colour-coded and
     plain metrics together, un-split here since a spreadsheet row has no
-    gauge-vs-metric visual distinction to preserve)."""
+    gauge-vs-metric visual distinction to preserve).
+
+    `is_owner` (TASK 104, 18 Dec 2026, Director review): resolved by
+    the CALLER (same pattern as `subscriber` below - this module has
+    no Streamlit/auth dependency of its own) and passed straight into
+    auto_compounder_engine.visible_metrics() so a feature_switch-gated
+    metric (e.g. Incremental Operating Margin) is filtered out of this
+    export for a non-owner exactly like it is on screen - this export
+    used to show EVERY metric unconditionally, which would have leaked
+    an owner-only metric into a downloaded workbook."""
+    import auto_compounder_engine as ace
     rows = []
-    for m in (section or {}).get("metrics", []):
+    for m in ace.visible_metrics((section or {}).get("metrics", []), is_owner):
         values = m.get("values") or {}
         value = values.get(ticker)
         if value is None and len(values) == 1:
@@ -230,7 +240,7 @@ def _write_scores_sheet(wb, dd):
     )
 
 
-def _write_section_sheet(wb, section_label, section, ticker, locked_note=None):
+def _write_section_sheet(wb, section_label, section, ticker, locked_note=None, is_owner=False):
     ws = wb.create_sheet(section_label[:31])
     if locked_note:
         ws.append([locked_note])
@@ -238,7 +248,7 @@ def _write_section_sheet(wb, section_label, section, ticker, locked_note=None):
         ws["A1"].alignment = _WRAP_TOP
         _autosize(ws, [80])
         return
-    rows = _metric_rows(section, ticker)
+    rows = _metric_rows(section, ticker, is_owner=is_owner)
     _write_rows(
         ws, ["Label", "Value", "Flagged (estimate)", "Comment"],
         [[label, _fmt_value(value), "Yes" if flagged else "", comment]
@@ -279,7 +289,8 @@ def deep_dive_filename(ticker, ext="xlsx"):
     return f"StocksDeepDive_{ticker}_{date}.{ext}"
 
 
-def build_deep_dive_workbook(ticker, dd, acv_sections=None, reverse_dcf=None, subscriber=True):
+def build_deep_dive_workbook(ticker, dd, acv_sections=None, reverse_dcf=None, subscriber=True,
+                              is_owner=False):
     """In-memory .xlsx bytes for one ticker's Deep Dive - see module
     docstring for the sheet list. `acv_sections` is
     auto_compounder_engine.build_sections()'s return value (or None/{}
@@ -289,7 +300,14 @@ def build_deep_dive_workbook(ticker, dd, acv_sections=None, reverse_dcf=None, su
     workbook's tab order is always the six tabs in the same order every
     time). `reverse_dcf` is reverse_dcf_engine.compute()'s result (or
     None if Part 1's card doesn't apply to this ticker, e.g. a P/E-blend
-    name with no positive FCF base)."""
+    name with no positive FCF base).
+
+    `is_owner` (TASK 104, 18 Dec 2026, Director review): resolved by
+    the CALLER from ai_gate/paywall_engine (same pattern as
+    `subscriber` - this module stays Streamlit/auth-free), threaded
+    into every _write_section_sheet() call so a feature_switch-gated
+    metric (e.g. Incremental Operating Margin) is hidden from a non-
+    owner's downloaded workbook exactly like it is on screen."""
     wb = Workbook()
     wb.remove(wb.active)
 
@@ -315,7 +333,7 @@ def build_deep_dive_workbook(ticker, dd, acv_sections=None, reverse_dcf=None, su
                 locked_note=f"No {label} data available for {ticker} on this view.",
             )
             continue
-        _write_section_sheet(wb, label, section, ticker)
+        _write_section_sheet(wb, label, section, ticker, is_owner=is_owner)
 
     _write_source_sheet(wb, ticker, subscriber)
 

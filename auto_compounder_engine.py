@@ -674,7 +674,7 @@ def _reference_lookup():
 
 
 def _metric(ref, section, label, ticker, value, fmt, key=None, flagged=False, fallback_comment="",
-            thresholds=None, extra_note=""):
+            thresholds=None, extra_note="", misleading=False, feature_switch=None):
     """thresholds: normally left None, in which case this pulls the
     workbook's own thresholds for `label` (if any) - pass an explicit list
     of (lo, hi, color, band_label) tuples here only for a metric that has
@@ -690,7 +690,30 @@ def _metric(ref, section, label, ticker, value, fmt, key=None, flagged=False, fa
     (e.g. "per-share basis differs from this listing") can be surfaced
     even on a metric whose workbook reference already has its own,
     unrelated static comment. Empty by default - every existing caller
-    is unaffected."""
+    is unaffected.
+
+    misleading (TASK 104, 18 Dec 2026): render_section()/band_gauge()'s
+    OWN grey, no-colour display for a metric whose VALUE is real but
+    whose interpretation can't be trusted right now (e.g. Incremental
+    Operating Margin against a barely-changed revenue base) - distinct
+    from `flagged`, which means "estimated/a fallback assumption" and
+    renders red. False by default; every existing caller is
+    unaffected.
+
+    feature_switch (TASK 104, 18 Dec 2026; replaces an earlier
+    owner_only=bool design per Director review): the NAME of an
+    env-var switch (e.g. "INCREMENTAL_MARGIN_LIVE") gating public
+    visibility of this metric, or None for an ungated metric (the
+    default - every existing caller is unaffected). Deliberately NOT
+    resolved to a bool here: build_sections() is cached per-ticker for
+    24h, so baking in "is the switch on" at BUILD time would mean
+    flipping the switch has no visible effect until the next cache
+    rebuild, and this is cached independently of who's viewing, so a
+    boolean decided once could leak to the public or hide from the
+    owner depending on who happened to trigger that build. The tag
+    travels with the metric; every actual reader calls this module's
+    own visible_metrics(metrics, is_owner) at DISPLAY time instead,
+    which reads the named env var live."""
     r = (ref.get(section) or {}).get(label)
     if thresholds is None:
         thresholds = r["thresholds"] if r else None
@@ -705,7 +728,39 @@ def _metric(ref, section, label, ticker, value, fmt, key=None, flagged=False, fa
         "thresholds": thresholds,
         "values": {ticker: value},
         "flagged": bool(flagged),
+        "misleading": bool(misleading),
+        "feature_switch": feature_switch,
     }
+
+
+def visible_metrics(metrics, is_owner):
+    """Filters `metrics` (any build_sections()/compounder_data.json
+    section's own "metrics" list) for DISPLAY - TASK 104 Director
+    review (18 Dec 2026). A metric tagged with feature_switch=<ENV
+    VAR name> (see _metric()'s own docstring for why that tag, not a
+    precomputed bool, is what gets cached) is shown only when that
+    env var reads "1" right now, OR `is_owner` is True - read HERE,
+    every time this is called, never cached. A metric with no
+    feature_switch at all (every pre-existing metric) always passes
+    through unchanged.
+
+    EVERY reader that shows a build_sections()-shaped section's
+    metrics to anyone - a page, a spreadsheet/CSV export, a public
+    snapshot, or text handed to an AI model - must call this before
+    using that list, or an owner-only metric can leak to the public
+    (and conversely, flipping the switch on would have no visible
+    effect anywhere that instead baked in a stale decision). See
+    TASK 104's own report for the full audit of every such reader in
+    this codebase."""
+    if not metrics:
+        return metrics
+    out = []
+    for m in metrics:
+        switch = m.get("feature_switch")
+        if switch and not (is_owner or os.environ.get(switch, "0").strip() == "1"):
+            continue
+        out.append(m)
+    return out
 
 
 def _safe(fn, *args, **kwargs):
@@ -2297,6 +2352,159 @@ def _ebit_near_zero(operating_income, revenue):
     return abs(operating_income) < _EBIT_NEAR_ZERO_ABS_FLOOR
 
 
+# TASK 104 (Director-directed, 18 Dec 2026) - Incremental Operating
+# Margin (IOM): how much of each extra dollar of sales became extra
+# operating profit, over a 3-fiscal-year window (2 if only 3 annual
+# columns exist; no value with fewer). ONE shared calculation,
+# consumed by Deep Dive's Fundamentals section, a Rising Stars card
+# stat, and the Admin Dashboard's own test section - never a second,
+# independently re-derived copy.
+#
+# "Revenue changed by less than 5% of the earlier revenue" is checked
+# first (the most unstable case - near-zero/near-zero), then "sales
+# fell" (any OTHER negative revenue change), then operating-income
+# estimated/one-off, then a >30% share-count change - first match wins,
+# matching the Director's own spec order.
+_IOM_REVENUE_BARELY_CHANGED_PCT = 0.05
+_IOM_SHARE_COUNT_CHANGE_PCT = 0.30
+# Director review (18 Dec 2026): a year's total_unusual_items is
+# "one-off" only when it's LARGE relative to that year's own
+# operating income - not merely nonzero (see _year_has_large_
+# unusual_items()'s own comment for the full root cause).
+_IOM_UNUSUAL_ITEMS_PCT = 0.10
+
+
+def incremental_operating_margin(bundle, ticker=None):
+    """{"value": float_or_None, "color": "red"/"amber"/"green"/None,
+    "current_margin": float_or_None, "misleading": bool,
+    "note": str_or_None, "years_used": (latest_year, compare_year)_or_
+    None, "financials_mode": bool, "inputs": {...}} - ALWAYS a dict
+    (never None), so every caller can uniformly check result["value"]
+    is None to mean "hide/no card" (financials-mode, fewer than 3
+    annual columns, a missing figure for either year, or a zero
+    revenue delta that would divide by zero).
+
+    value = (operating income latest FY - operating income N FY
+    earlier) / (revenue latest FY - revenue N FY earlier), N=3 when at
+    least 4 annual columns exist, N=2 when exactly 3 do. Operating
+    income/revenue are read from the bundle's OWN (already currency-
+    converted) income statement - the SAME _ROW_ALIASES "operating_
+    income"/"revenue" rows every other Fundamentals metric in this
+    file reads, via _series() - no new Yahoo call.
+
+    `color` (current_margin's own sign decides which rule applies,
+    per the Director's own spec):
+      current_margin > 0 (profitable): green if value >= current_margin
+        (new sales more profitable, margins widening), amber if
+        0 <= value < current_margin, red if value < 0.
+      current_margin <= 0 (loss-making, or revenue_latest is 0 so
+        current_margin can't be computed at all -> None): green if
+        value > 0 (losses shrink as it grows), red if value <= 0.
+    `color` is always the UNFLAGGED verdict a reader would get from
+    the value alone - `misleading`/`note` are reported separately so
+    a caller (the Admin Dashboard test in particular) can see both;
+    the public-facing Deep Dive/Rising Stars renderers are the ones
+    that choose to show grey+asterisk+note INSTEAD of `color` when
+    `misleading` is True, never this function itself.
+
+    `financials_mode` is True for a bank/insurer (financials_
+    classifier.is_financials(), the SAME existing financials-path
+    check every other financials-gated Fundamentals metric in this
+    file already uses) - `value` is always None in that case, so the
+    indicator is hidden exactly like those other metrics."""
+    info = bundle.get("info") or {}
+    is_financials = _ac_is_financials(info, ticker=ticker)
+    _none_result = {
+        "value": None, "color": None, "current_margin": None, "misleading": False,
+        "note": None, "years_used": None, "financials_mode": is_financials, "inputs": {},
+    }
+    if is_financials:
+        return _none_result
+
+    income = bundle.get("income")
+    if income is None or getattr(income, "empty", True):
+        return _none_result
+
+    years = _statement_years(income)
+    n_years = len(years)
+    if n_years < 3:
+        return _none_result
+    compare_idx = 3 if n_years >= 4 else 2
+
+    oi_by_year = dict(_series(income, "operating_income"))
+    rev_by_year = dict(_series(income, "revenue"))
+    latest_year, compare_year = years[0], years[compare_idx]
+
+    oi_latest = oi_by_year.get(latest_year)
+    oi_compare = oi_by_year.get(compare_year)
+    rev_latest = rev_by_year.get(latest_year)
+    rev_compare = rev_by_year.get(compare_year)
+    if None in (oi_latest, oi_compare, rev_latest, rev_compare):
+        return _none_result
+
+    delta_rev = rev_latest - rev_compare
+    delta_oi = oi_latest - oi_compare
+    if delta_rev == 0:
+        return _none_result
+
+    value = delta_oi / delta_rev
+    current_margin = (oi_latest / rev_latest) if rev_latest else None
+
+    if current_margin is None:
+        color = None
+    elif current_margin > 0:
+        color = "red" if value < 0 else ("amber" if value < current_margin else "green")
+    else:
+        color = "green" if value > 0 else "red"
+
+    misleading, note = False, None
+    if abs(delta_rev) < _IOM_REVENUE_BARELY_CHANGED_PCT * abs(rev_compare):
+        misleading, note = True, "Sales barely changed, so this ratio is unstable."
+    elif delta_rev < 0:
+        misleading, note = True, "Sales fell; read as profit lost per dollar of sales lost."
+    else:
+        year_rows = ebit_year_rows(bundle, is_financials)
+
+        def _year_has_large_unusual_items(year_label, oi_value):
+            # Director review (18 Dec 2026): "unverified"/"no_data"
+            # mean the pretax reconciliation couldn't run or didn't
+            # match - NOT that this year's operating income is a
+            # one-off/estimate (ebit_year_rows()'s own docstring says
+            # total_unusual_items is diagnostic only). Most real
+            # companies report SOME small unusual item, so the
+            # original "any nonzero total_unusual_items" check fired
+            # for almost everyone. Now flags only when the unusual
+            # item is itself LARGE relative to that year's own
+            # operating income (>10%) - year_status is never
+            # consulted at all any more.
+            row = year_rows.get(year_label) or {}
+            unusual = row.get("total_unusual_items")
+            if not unusual or not oi_value:
+                return False
+            return abs(unusual) > _IOM_UNUSUAL_ITEMS_PCT * abs(oi_value)
+
+        if _year_has_large_unusual_items(latest_year, oi_latest) or _year_has_large_unusual_items(compare_year, oi_compare):
+            misleading, note = True, "Operating profit includes one-off items."
+        else:
+            balance = bundle.get("balance")
+            shares_by_year = dict(_series(balance, "ordinary_shares_number")) if balance is not None else {}
+            shares_latest = shares_by_year.get(latest_year)
+            shares_compare = shares_by_year.get(compare_year)
+            if shares_latest and shares_compare:
+                if abs(shares_latest / shares_compare - 1.0) > _IOM_SHARE_COUNT_CHANGE_PCT:
+                    misleading, note = True, "Company size changed a lot, possibly through a merger."
+
+    return {
+        "value": value, "color": color, "current_margin": current_margin,
+        "misleading": misleading, "note": note, "years_used": (latest_year, compare_year),
+        "financials_mode": False,
+        "inputs": {
+            "operating_income_latest": oi_latest, "operating_income_compare": oi_compare,
+            "revenue_latest": rev_latest, "revenue_compare": rev_compare,
+        },
+    }
+
+
 def _statement_col_dates(df):
     """[(column_label, datetime.date), ...] for statement columns whose
     label carries a parseable YYYY-MM-DD end date, newest first. Column
@@ -3613,11 +3821,13 @@ def _build_fundamentals(bundle, ticker, ref):
 
     metrics = []
 
-    def add(label, value, fmt, key=None, flagged=False, fallback="", thresholds=None):
+    def add(label, value, fmt, key=None, flagged=False, fallback="", thresholds=None,
+             extra_note="", misleading=False, feature_switch=None):
         if value is None:
             return
         metrics.append(_metric(ref, "Fundamentals", label, ticker, value, fmt, key=key, flagged=flagged,
-                                fallback_comment=fallback, thresholds=thresholds))
+                                fallback_comment=fallback, thresholds=thresholds,
+                                extra_note=extra_note, misleading=misleading, feature_switch=feature_switch))
 
     # Earning Yield: trailing_eps/price rather than net_income/mcap.
     #
@@ -3708,6 +3918,53 @@ def _build_fundamentals(bundle, ticker, ref):
             [3.0, 6.0, "green", "Premium, high quality"],
             [6.0, None, "blue", "Very high (IP-driven / growth)"],
         ])
+    # TASK 104 (Director-directed, 18 Dec 2026): Incremental Operating
+    # Margin - see incremental_operating_margin()'s own docstring for
+    # the full formula/colour/misleading-note logic (ONE shared
+    # calculation, also consumed by the Rising Stars card stat and the
+    # Admin Dashboard test section). INCREMENTAL_MARGIN_LIVE (owner-
+    # only by default, same convention as TOP200_RECENT_BADGE_LIVE)
+    # gates PUBLIC visibility only - the value is always computed here
+    # so an owner viewing with the switch off still sees it.
+    #
+    # Director review (18 Dec 2026): the switch is NEVER read here any
+    # more - build_sections() is cached per-ticker for 24h, so deciding
+    # "is the switch on" at BUILD time meant flipping it had no visible
+    # effect until the next cache rebuild (and whoever happened to
+    # trigger that rebuild decided visibility for every OTHER viewer
+    # too). The metric is now tagged with feature_switch= (see
+    # _metric()'s own docstring) and every real reader calls this
+    # module's own visible_metrics(metrics, is_owner) at DISPLAY time
+    # instead, which reads the env var live.
+    _iom = incremental_operating_margin(bundle, ticker=ticker)
+    if _iom["value"] is not None:
+        _iom_cm = _iom["current_margin"]
+        if _iom_cm is not None and _iom_cm > 0:
+            _iom_thresholds = [
+                [None, 0, "red", "Margins falling as it grows"],
+                [0, _iom_cm, "amber", "Diluting current margins"],
+                [_iom_cm, None, "green", "Margins widening"],
+            ]
+        elif _iom_cm is not None:
+            # Loss-making (current_margin <= 0): half-open bands can't
+            # include the boundary value 0.0 on their upper edge, so
+            # the red band's own hi bound uses a tiny epsilon just
+            # above 0 - a real dollar-ratio essentially never lands on
+            # exactly 1e-9, so "0 or below is red" (the Director's own
+            # spec) holds in practice.
+            _iom_thresholds = [
+                [None, 1e-9, "red", "Losses persist or worsen"],
+                [1e-9, None, "green", "Losses shrinking"],
+            ]
+        else:
+            _iom_thresholds = None
+        add("Incremental Operating Margin", _iom["value"], "pct",
+            thresholds=_iom_thresholds,
+            misleading=_iom["misleading"],
+            extra_note=(_iom["note"] or ""),
+            feature_switch="INCREMENTAL_MARGIN_LIVE",
+            fallback="How much of each extra dollar of sales became extra operating profit, "
+                      f"from FY{_iom['years_used'][1]} to FY{_iom['years_used'][0]}.")
     add("Income Tax Expense", tax_provision, "cur")
     add("% Income Paid on Taxes", tax_rate, "pct")
 

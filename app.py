@@ -6333,8 +6333,13 @@ def _render_download_data_button(dd):
             except Exception:
                 _dl_acv_sections = None
             try:
+                _dl_is_owner = bool(ai_gate.is_owner(paywall_engine.current_user_email()))
+            except Exception:
+                _dl_is_owner = False
+            try:
                 _dl_xlsx = data_export_engine.build_deep_dive_workbook(
                     ticker, dd, _dl_acv_sections, _dl_reverse_dcf, subscriber=subscriber,
+                    is_owner=_dl_is_owner,
                 )
                 st.download_button(
                     i18n.t("dd.download.xlsx_button", _dl_lang), data=_dl_xlsx,
@@ -9377,14 +9382,22 @@ _CHECKLIST_DEFAULT_JUDGEMENT_ITEMS = [
 ]
 
 
-def _checklist_metric_value(sections, section_name, label, ticker):
+def _checklist_metric_value(sections, section_name, label, ticker, is_owner=False):
     """One metric's raw value (or None) out of auto_compounder_engine.
     build_sections()'s nested {section: {"metrics": [...]}} shape - the
     same (m.get("values") or {}).get(ticker) extraction already used
     elsewhere in this file (see _research_note_flatten_sections) rather
-    than a second, independent computation."""
+    than a second, independent computation.
+
+    Every current caller only asks for "ROIC (TTM)"/"WACC"/"Interest
+    Coverage" (none feature_switch-gated), so is_owner defaults to False
+    defensively - filtering through auto_compounder_engine.visible_metrics()
+    means a future caller requesting a gated label (e.g. "Incremental
+    Operating Margin") can never show it to a non-owner by accident."""
     sec = (sections or {}).get(section_name) or {}
-    for m in sec.get("metrics") or []:
+    metrics = auto_compounder_engine.visible_metrics(
+        sec.get("metrics") or [], is_owner)
+    for m in metrics:
         if m.get("label") == label:
             return (m.get("values") or {}).get(ticker)
     return None
@@ -12806,7 +12819,7 @@ def page_deep_dive():
         _render_deep_dive_ask_box(_dd, acv_sections=_acv_sections)
 
 
-def _dd_ask_context(dd, acv_sections=None):
+def _dd_ask_context(dd, acv_sections=None, is_owner=False):
     """Compact plain-text summary of dd (deep_dive_engine.analyze()'s
     result) for the Ask box's system prompt - deliberately only numbers
     already rendered publicly on this exact page, formatted the same
@@ -12829,7 +12842,12 @@ def _dd_ask_context(dd, acv_sections=None):
     themselves (see the Compounder View block's own "_acv_gates" comment
     above), and handing them to the model unconditionally would trivially
     bypass that paywall for any visitor who just asks about it here
-    instead of opening the tab."""
+    instead of opening the tab.
+
+    is_owner is threaded into _research_note_flatten_sections() so a
+    feature_switch-gated metric (e.g. Incremental Operating Margin while
+    INCREMENTAL_MARGIN_LIVE is off) is filtered out of this visitor's AI
+    context exactly as it would be filtered out of the tabs themselves."""
     def _f(v, suffix=""):
         if v is None:
             return "n/a"
@@ -12860,7 +12878,7 @@ def _dd_ask_context(dd, acv_sections=None):
 
     if acv_sections:
         _acv_public = {k: v for k, v in acv_sections.items() if k != "Fair Value"}
-        _acv_text = _research_note_flatten_sections(_acv_public, dd.get("ticker"))
+        _acv_text = _research_note_flatten_sections(_acv_public, dd.get("ticker"), is_owner=is_owner)
         if _acv_text and not _acv_text.startswith("(No computed"):
             lines.append(
                 "\nAdditional Compounder View (auto) indicators for this "
@@ -13006,6 +13024,10 @@ def _render_deep_dive_ask_box(dd, acv_sections=None):
         )
         return
     email = paywall_engine.current_user_email()
+    try:
+        _ask_is_owner = bool(ai_gate.is_owner(email))
+    except Exception:
+        _ask_is_owner = False
 
     _key = f"dd_ask_{dd['ticker']}"
     _q = st.text_input(
@@ -13029,7 +13051,9 @@ def _render_deep_dive_ask_box(dd, acv_sections=None):
                 with st.spinner("Thinking..."):
                     _system = _ask_system_prompt(
                         _DD_ASK_SYSTEM_PROMPT.format(
-                            context=_dd_ask_context(dd, acv_sections=acv_sections)),
+                            context=_dd_ask_context(
+                                dd, acv_sections=acv_sections,
+                                is_owner=_ask_is_owner)),
                         st.session_state.get("lang", "en"),
                     )
                     _result = ai_client.ask(_system, _q.strip())
@@ -32457,7 +32481,7 @@ _RESEARCH_NOTE_SYSTEM_PROMPT = (
 )
 
 
-def _research_note_flatten_sections(sections, ticker):
+def _research_note_flatten_sections(sections, ticker, is_owner=False):
     """Turns build_sections()'s nested dict into plain "- Label: value
     (comment)" lines, grouped under a "## Section" heading per section -
     the exact same label/format/comment/values fields compounder_ui.
@@ -32466,11 +32490,18 @@ def _research_note_flatten_sections(sections, ticker):
     that failed for this ticker, or genuinely has none) rather than
     showing an empty heading - and skips any metric with no value at all
     (N/A) rather than telling the model "N/A", so it never has to reason
-    about a value that plainly isn't there."""
+    about a value that plainly isn't there.
+
+    is_owner gates any metric tagged with a feature_switch (e.g. the
+    Incremental Operating Margin, owner-only until INCREMENTAL_MARGIN_LIVE
+    is on) through auto_compounder_engine.visible_metrics() - the same
+    live, display-time check every other reader of these metrics uses, so
+    a switched-off metric never leaks into AI context for a non-owner."""
     lines = []
     for sec_name in _RESEARCH_NOTE_SECTION_ORDER:
         sec = (sections or {}).get(sec_name) or {}
-        metrics = sec.get("metrics") or []
+        metrics = auto_compounder_engine.visible_metrics(
+            sec.get("metrics") or [], is_owner)
         sec_lines = []
         for m in metrics:
             val = (m.get("values") or {}).get(ticker)
@@ -32558,7 +32589,9 @@ def _draft_research_note(ticker, email):
     _system = _RESEARCH_NOTE_SYSTEM_PROMPT.format(
         style_sample=_research_note_style_sample(),
         ticker=ticker,
-        sections_text=_research_note_flatten_sections(sections, ticker),
+        # Always run as the owner (sole caller passes ai_gate.owner_email()),
+        # so is_owner=True here is a statement of fact, not a filter choice.
+        sections_text=_research_note_flatten_sections(sections, ticker, is_owner=True),
         news_text=_research_note_news_text(ticker),
         methodology_text=site_content.methodology_md(factual=True),
     )
@@ -34068,6 +34101,254 @@ def _render_data_audit_checks_panel():
          "Listing ccy", "Financial ccy"],
         _da_b1c_rows,
     ), unsafe_allow_html=True)
+
+
+def _is_owner_for_incremental_margin_test():
+    """Deferred, FAIL-CLOSED owner check for the Incremental Operating
+    Margin admin test panel (TASK 104, 18 Dec 2026) - same shape as
+    _is_owner_for_rescan() above."""
+    try:
+        return bool(ai_gate.is_owner(paywall_engine.current_user_email()))
+    except Exception:
+        return False
+
+
+def _incremental_margin_admin_refusal_reason():
+    """None if the Incremental Operating Margin admin test may run
+    right now; otherwise a short, owner-facing string naming why.
+    Same lock-held check as admin_data_audit.refusal_reason()'s own
+    item 1 (scheduler_engine's nightly-scan lock, fresh heartbeat) -
+    but NOT that function's own 20:00-03:00 UTC time-window check,
+    since this test makes NO live Yahoo call at all (read-only,
+    fundamentals_data.peek_cached_bundle() only) and so has none of
+    that check's own reason for existing (avoiding a live fetch
+    competing with the scan's own)."""
+    try:
+        import scheduler_engine
+        import time as _time
+        payload = scheduler_engine._read_lock_payload(
+            scheduler_engine._lock_path(admin_data_audit.NIGHTLY_LOCK_JOB_NAME)
+        )
+        if payload is not None:
+            age = _time.time() - payload.get("heartbeat", 0)
+            if age < scheduler_engine._JOB_LOCK_HEARTBEAT_STALE_SECONDS:
+                return "A nightly scan lock is currently held (fresh heartbeat) - refusing to run. Try again shortly."
+    except Exception:
+        pass
+    return None
+
+
+_INCREMENTAL_MARGIN_ADMIN_FIXED_TICKERS = (
+    "AAPL", "MSFT", "MU", "WMS", "CSL.AX", "BHP.AX", "XRO.AX", "TSM",
+    "JD", "ASML", "VALE", "SHEL.L", "KO",
+)
+
+
+def _incremental_margin_admin_tickers():
+    """The Director's own fixed list, PLUS every ticker currently in
+    the last saved Rising Stars run (rising_stars_store.get_saved_
+    run()) - de-duplicated, fixed list first then Rising Stars in
+    their own saved rank order. {} / None saved run -> fixed list
+    alone, never an error."""
+    tickers = list(_INCREMENTAL_MARGIN_ADMIN_FIXED_TICKERS)
+    seen = set(tickers)
+    try:
+        import rising_stars_store
+        _saved = rising_stars_store.get_saved_run()
+    except Exception:
+        _saved = None
+    for _row in (_saved or {}).get("rows", []) or []:
+        _tk = _row.get("ticker")
+        if _tk and _tk not in seen:
+            seen.add(_tk)
+            tickers.append(_tk)
+    return tickers
+
+
+def _run_incremental_margin_admin_test():
+    """TASK 104 (Director-directed, 18 Dec 2026) - computes Incremental
+    Operating Margin for every ticker _incremental_margin_admin_
+    tickers() names, using ONLY fundamentals_data.peek_cached_bundle()
+    (the SAME read-only, no-fetch, cache-only pattern the A6/operating-
+    income admin audits below already use for a bulk pass over many
+    tickers) - makes ZERO live Yahoo calls, ever, for this test. The
+    SAME auto_compounder_engine.incremental_operating_margin()
+    calculation Deep Dive/Rising Stars use - no second copy.
+
+    Returns {"rows": [...], "yahoo_calls": 0, "run_at_utc": "..."} -
+    each row: ticker, cached (bool - whether a bundle was found at
+    all), value/color/misleading/note/current_margin/years_used/
+    financials_mode/inputs (straight from incremental_operating_
+    margin()'s own result dict), and a plain-English "why no value"
+    reason when value is None (missing data entirely explains itself
+    here rather than needing a second lookup elsewhere)."""
+    rows = []
+    for ticker in _incremental_margin_admin_tickers():
+        bundle = fundamentals_data.peek_cached_bundle(ticker)
+        if bundle is None:
+            rows.append({
+                "ticker": ticker, "cached": False, "value": None, "color": None,
+                "misleading": False, "note": None, "current_margin": None,
+                "years_used": None, "financials_mode": False, "inputs": {},
+                "why_no_value": "No cached fundamentals bundle on file for this ticker yet.",
+            })
+            continue
+        result = auto_compounder_engine.incremental_operating_margin(bundle, ticker=ticker)
+        why = None
+        if result["value"] is None:
+            if result["financials_mode"]:
+                why = "Bank/insurer (financials path) - not shown, same as Deep Dive."
+            else:
+                why = "Fewer than 3 annual columns, or a missing operating income/revenue figure for the required years."
+        rows.append(dict(result, ticker=ticker, cached=True, why_no_value=why))
+    return {
+        "rows": rows, "yahoo_calls": 0,
+        "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _incremental_margin_admin_csv(rows):
+    """CSV text for the admin test's own download button - one row per
+    ticker, every field a reviewer would want to check by hand."""
+    import csv as _csv
+    import io as _io
+    buf = _io.StringIO()
+    writer = _csv.writer(buf)
+    writer.writerow([
+        "Ticker", "Cached", "Value", "Color", "Misleading", "Note",
+        "Current margin", "Latest FY", "Compare FY", "OI latest", "OI compare",
+        "Revenue latest", "Revenue compare", "Financials mode", "Why no value",
+    ])
+    for r in rows:
+        years = r.get("years_used") or (None, None)
+        inputs = r.get("inputs") or {}
+        writer.writerow([
+            r["ticker"], r.get("cached"), r.get("value"), r.get("color"), r.get("misleading"),
+            r.get("note") or "", r.get("current_margin"), years[0], years[1],
+            inputs.get("operating_income_latest"), inputs.get("operating_income_compare"),
+            inputs.get("revenue_latest"), inputs.get("revenue_compare"),
+            r.get("financials_mode"), r.get("why_no_value") or "",
+        ])
+    return buf.getvalue()
+
+
+def _incremental_margin_admin_summary_text(result):
+    """A short, copyable plain-text summary for the owner to paste to
+    the Director - counts + the full per-ticker line, same convention
+    as other admin tools' own copyable summaries (st.code block)."""
+    rows = result["rows"]
+    with_value = [r for r in rows if r.get("value") is not None]
+    misleading = [r for r in with_value if r.get("misleading")]
+    no_cache = [r for r in rows if not r.get("cached")]
+    lines = [
+        f"Incremental Operating Margin admin test - {result['run_at_utc']} UTC",
+        f"Tickers tested: {len(rows)} | With a value: {len(with_value)} | "
+        f"Misleading (grey/asterisk): {len(misleading)} | No cached bundle: {len(no_cache)} | "
+        f"Yahoo calls: {result['yahoo_calls']}",
+        "",
+    ]
+    for r in rows:
+        if r.get("value") is None:
+            lines.append(f"{r['ticker']}: no value - {r.get('why_no_value', '')}")
+            continue
+        years = r.get("years_used") or (None, None)
+        flag = f" * {r.get('note')}" if r.get("misleading") else ""
+        lines.append(
+            f"{r['ticker']}: {r['value'] * 100:.1f}% ({r.get('color')}) "
+            f"FY{years[1]}->FY{years[0]}, current margin {r.get('current_margin') * 100:.1f}%"
+            if r.get("current_margin") is not None else
+            f"{r['ticker']}: {r['value'] * 100:.1f}% ({r.get('color')}) FY{years[1]}->FY{years[0]}"
+        )
+        if flag:
+            lines[-1] += flag
+    return "\n".join(lines)
+
+
+def _render_incremental_margin_admin_test_panel():
+    """Owner-only "Incremental Operating Margin test" admin panel
+    (TASK 104, Director-directed, 18 Dec 2026, standing admin-test-
+    before-public rule) - computes IOM with REAL cached data for
+    every current Rising Star plus the Director's own fixed ticker
+    list, using the SAME auto_compounder_engine.incremental_operating_
+    margin() function Deep Dive/Rising Stars use. Owner-only behind
+    INCREMENTAL_MARGIN_LIVE regardless of this panel - this test is
+    ALWAYS visible to the owner here (admin tools are owner-only by
+    construction already), independent of that switch, which only
+    gates the PUBLIC-facing Deep Dive/Rising Stars displays.
+
+    Read-only (no writes, no score/ranking/selection change anywhere),
+    makes ZERO live Yahoo calls (cached bundles only - a ticker with
+    nothing cached is shown, not skipped, so the owner can see exactly
+    which ones need a fresh scan first), refuses while the nightly
+    scan lock is held, and caches its own result in session_state so
+    re-rendering this page (e.g. switching admin tabs) doesn't re-run
+    it."""
+    if not _is_owner_for_incremental_margin_test():
+        return
+    st.markdown("### Incremental Operating Margin test")
+    st.caption(
+        "Owner-only, on demand - never runs automatically. Computes Incremental "
+        "Operating Margin for every current Rising Star plus AAPL, MSFT, MU, WMS, "
+        "CSL.AX, BHP.AX, XRO.AX, TSM, JD, ASML, VALE, SHEL.L, KO, using cached "
+        "fundamentals bundles only (0 Yahoo calls - a ticker with nothing cached "
+        "yet is shown as such, not skipped). Changes nothing public: no score, "
+        "ranking, or selection anywhere is affected. Refuses while a nightly scan "
+        "lock is held."
+    )
+    _iom_reason = _incremental_margin_admin_refusal_reason()
+    if _iom_reason:
+        st.info(_iom_reason)
+    if st.button(
+        "Run Incremental Operating Margin test", key="admin_iom_test_btn",
+        disabled=bool(_iom_reason),
+    ):
+        if not _is_owner_for_incremental_margin_test():
+            st.error("This action isn't available.")
+        elif _incremental_margin_admin_refusal_reason():
+            st.warning(_incremental_margin_admin_refusal_reason())
+        else:
+            with st.spinner("Computing Incremental Operating Margin from cached data..."):
+                st.session_state["_iom_admin_result"] = _run_incremental_margin_admin_test()
+
+    _iom_result = st.session_state.get("_iom_admin_result")
+    if not _iom_result:
+        return
+
+    st.caption(f"Last run: {_iom_result.get('run_at_utc', '-')} UTC · Yahoo calls: {_iom_result.get('yahoo_calls', 0)}")
+
+    _iom_rows_html = []
+    for r in _iom_result["rows"]:
+        years = r.get("years_used") or (None, None)
+        if r.get("value") is None:
+            _iom_rows_html.append(
+                "<tr>"
+                f"<td>{r['ticker']}</td><td>-</td><td>-</td><td>-</td>"
+                f"<td>{r.get('why_no_value', '')}</td>"
+                "</tr>"
+            )
+            continue
+        _color_word = ("GREY (misleading)" if r.get("misleading") else (r.get("color") or "-")).upper()
+        _note = r.get("note") or ""
+        _iom_rows_html.append(
+            "<tr>"
+            f"<td>{r['ticker']}</td>"
+            f"<td>{r['value'] * 100:.1f}%</td>"
+            f"<td>FY{years[1]} -&gt; FY{years[0]}</td>"
+            f"<td>{_color_word}</td>"
+            f"<td>{_note}</td>"
+            "</tr>"
+        )
+    st.markdown(_sdd_table(
+        ["Ticker", "IOM", "Years", "Colour", "Note"], _iom_rows_html,
+    ), unsafe_allow_html=True)
+
+    st.download_button(
+        "Download CSV", data=_incremental_margin_admin_csv(_iom_result["rows"]),
+        file_name="incremental_operating_margin_admin_test.csv", mime="text/csv",
+        key="admin_iom_test_csv_btn",
+    )
+    st.caption("Copyable summary for the Director:")
+    st.code(_incremental_margin_admin_summary_text(_iom_result), language=None)
 
 
 def _render_resubmit_pause_panel():
@@ -37450,6 +37731,11 @@ def page_admin_dashboard():
     # on-demand, network-using tools guarded by the same scan-lock/
     # schedule refusal.
     _render_data_audit_checks_panel()
+
+    # --- INCREMENTAL OPERATING MARGIN admin test (TASK 104, Director-
+    # directed, 18 Dec 2026, standing admin-test-before-public rule) -
+    # see _render_incremental_margin_admin_test_panel()'s own docstring.
+    _render_incremental_margin_admin_test_panel()
 
     # --- A6: MARKET-CAP DISCOUNT-RATE TIERS, BULK ACROSS SAVED UNIVERSES
     # (27 Sep 2026, owner-directed, FINAL SPEC). DESIGN + DRY RUN ONLY -
