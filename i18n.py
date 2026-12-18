@@ -4373,6 +4373,9 @@ EN = {
     "top100.rising_stars_col_owner_earnings": "Owner earnings before growth",
     "top100.rising_stars_col_op_margin": "Op margin now vs 2y ago",
     "top100.rising_stars_col_runway": "Runway",
+    # TASK 104 (18 Dec 2026): Incremental Operating Margin - how much
+    # of each extra dollar of sales became extra operating profit.
+    "top100.rising_stars_col_iom": "Incremental op margin",
     "top100.rising_stars_col_dilution": "Dilution %/yr",
     "top100.rising_stars_runway_fcf_plus": "FCF+",
     "top100.rising_stars_funnel_expander": "Gate funnel",
@@ -8515,6 +8518,7 @@ ES = {
     "top100.rising_stars_col_owner_earnings": "Ganancias del propietario antes del crecimiento",
     "top100.rising_stars_col_op_margin": "Margen operativo actual vs hace 2 años",
     "top100.rising_stars_col_runway": "Autonomía de caja",
+    "top100.rising_stars_col_iom": "Margen operativo incremental",
     "top100.rising_stars_col_dilution": "Dilución %/año",
     "top100.rising_stars_runway_fcf_plus": "FCF+",
     "top100.rising_stars_funnel_expander": "Embudo de filtros",

@@ -1419,7 +1419,8 @@ def _cp_render_valuation_inputs(ticker, used, valuation_inputs, valuation_method
 # wherever it's called from.
 # -----------------------------------
 
-def band_gauge(label, value, fmt, thresholds, flagged=False, comment=None, ticker=None, section=None):
+def band_gauge(label, value, fmt, thresholds, flagged=False, comment=None, ticker=None, section=None,
+                misleading=False):
     """One metric: name (red * when flagged), a thin colour-banded strip
     with a white marker at the value's position (clamped 2-98% so it's
     always visible even at an extreme reading), the formatted value below
@@ -1438,13 +1439,25 @@ def band_gauge(label, value, fmt, thresholds, flagged=False, comment=None, ticke
     `value < axis_min` below, and is logged once so it's visible this
     happened at all. `section` is optional, purely for that log line -
     every pre-existing call site that omits it keeps working exactly
-    as before."""
+    as before.
+
+    `misleading` (TASK 104, 18 Dec 2026): a metric whose VALUE is real
+    but whose interpretation can't be trusted right now (e.g.
+    Incremental Operating Margin against a barely-changed revenue
+    base) - shown with an asterisk and a GREY value/star (#8aa0b8, the
+    site's own existing muted-secondary-text colour), no colour band
+    at all, via this same plain-line path a non-numeric value already
+    uses - never the red flagged styling below, which means something
+    different (an estimate/fallback, not an unreliable ratio). False
+    by default; every existing caller is unaffected."""
     _numeric_value = _cp_numeric_or_none(value)
-    if value is not None and _numeric_value is None:
-        print(f"[gauge_non_numeric] ticker={ticker} section={section} "
-              f"label={label!r} value={value!r} type={type(value).__name__}")
-        star = " <span style='color:#fb7185;'>*</span>" if flagged else ""
-        value_color = "#fb7185" if flagged else "#e6edf5"
+    if misleading or (value is not None and _numeric_value is None):
+        if value is not None and _numeric_value is None:
+            print(f"[gauge_non_numeric] ticker={ticker} section={section} "
+                  f"label={label!r} value={value!r} type={type(value).__name__}")
+        star_color = "#8aa0b8" if misleading else "#fb7185"
+        star = f" <span style='color:{star_color};'>*</span>" if (flagged or misleading) else ""
+        value_color = "#8aa0b8" if misleading else ("#fb7185" if flagged else "#e6edf5")
         st.markdown(
             "<div style='margin-bottom:2px;'>"
             f"<div style='font-size:13px;font-weight:600;color:#aebfd4;'>{html.escape(str(label))}{star}</div>"
@@ -1519,6 +1532,21 @@ def band_gauge(label, value, fmt, thresholds, flagged=False, comment=None, ticke
 # render_section - the shared per-section renderer both callers use.
 # -----------------------------------
 
+def _cp_is_owner():
+    """TASK 104 (18 Dec 2026): deferred, FAIL-CLOSED owner check - same
+    shape as app.py's own _is_owner_for_rescan()/top100_render.py's
+    _is_owner_for_refresh(), just located here so render_section() (a
+    shared component with several callers) doesn't need every caller
+    to thread an is_owner param through. ANY exception (import
+    failure, no signed-in email, anything) resolves to "not owner"."""
+    try:
+        import ai_gate
+        import paywall_engine
+        return bool(ai_gate.is_owner(paywall_engine.current_user_email()))
+    except Exception:
+        return False
+
+
 def render_section(sections, ticker, section_label, gate=None, lang="en", is_auto=True):
     """
     Renders one COMPUTED section's full content (section-specific charts,
@@ -1582,6 +1610,16 @@ def render_section(sections, ticker, section_label, gate=None, lang="en", is_aut
             return
 
     metrics = section.get("metrics", [])
+    # TASK 104 (18 Dec 2026): INCREMENTAL_MARGIN_LIVE-gated metrics
+    # (Incremental Operating Margin) carry "owner_only" on their own
+    # metric dict (set by auto_compounder_engine.py's own add() call,
+    # per-metric, based on that switch) - hidden from a non-owner
+    # viewer here, the ONE place every render_section() caller's
+    # metrics grid passes through. _cp_is_owner() is only even called
+    # when a metric actually needs it, so every other section/page
+    # pays zero extra cost.
+    if any(m.get("owner_only") for m in metrics) and not _cp_is_owner():
+        metrics = [m for m in metrics if not m.get("owner_only")]
     share_price_growth_fig = None
 
     if section_label == "Fundamentals":
@@ -1843,6 +1881,7 @@ def render_section(sections, ticker, section_label, gate=None, lang="en", is_aut
                     m["label"], value, m["format"], m["thresholds"],
                     flagged=bool(m.get("flagged")), comment=m.get("comment"),
                     ticker=ticker, section=section_label,
+                    misleading=bool(m.get("misleading")),
                 )
 
     if plain:
