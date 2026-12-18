@@ -3633,6 +3633,59 @@ def _rising_stars_score_row(ticker):
     return score_row
 
 
+def rising_stars_recent_badge_map(tickers, lang):
+    """TASK 106 (Director-directed, 18 Dec 2026): the same blue
+    "Recently added · <date>" badge Top 200/Quality on sale cards show
+    (recent_badge_map()/qos_recent_badge_map() above), but driven by
+    the Rising Stars list's OWN membership history (rising_stars_
+    store.rising_stars_membership_history, TASK 98c) - NEVER Top 200
+    pool/streak membership, which is a completely different list a
+    ticker can be on, or not on, independently of Rising Stars.
+
+    Same gate (TOP200_RECENT_BADGE_LIVE / owner, via _recent_badge_
+    live()/_is_owner_for_refresh() - no new switch) and same window
+    (_RECENT_BADGE_WINDOW_DAYS calendar days of today's own Brisbane
+    date) as the Top 200 badge - reuses _recent_added_badge_html()
+    directly, so the wording/colour/shape is identical, never a
+    second Rising-Stars-specific copy.
+
+    FALSE LABEL GUARD (item 4): rising_stars_membership_history only
+    started being written with TASK 98c (12 Dec 2026), so a ticker
+    whose rising_stars_store.days_in_list_map()-reported date_joined
+    equals the OLDEST run_date ever recorded (rising_stars_store.
+    membership_history_dates()'s own last, i.e. smallest, entry - its
+    own DESC order) has an UNKNOWN true join date: it may simply have
+    been on the list since before recording began, same caveat that
+    function's own docstring already documents. Such a ticker gets no
+    badge at all, even if that oldest date falls inside the recency
+    window - otherwise every ticker present on the very first recorded
+    night (or, before this table has much history at all, EVERY
+    ticker currently on the list) would wrongly show as "new"."""
+    if not tickers:
+        return {}
+    if not (_recent_badge_live() or _is_owner_for_refresh()):
+        return {}
+    days_map = rising_stars_store.days_in_list_map(list(tickers))
+    if not days_map:
+        return {}
+    all_dates = rising_stars_store.membership_history_dates()
+    if not all_dates:
+        return {}
+    oldest_date = all_dates[-1]
+    cutoff = _today_brisbane() - _dt.timedelta(days=_RECENT_BADGE_WINDOW_DAYS - 1)
+    out = {}
+    for ticker, (_days_in_list, date_joined) in days_map.items():
+        if not date_joined or date_joined == oldest_date:
+            continue
+        try:
+            as_of_date = _dt.datetime.strptime(date_joined, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if as_of_date >= cutoff:
+            out[ticker] = _recent_added_badge_html(date_joined, lang)
+    return out
+
+
 def _rising_stars_dataframe(saved_rows, enriched, lang):
     """TASK 90f (10 Dec 2026): `saved_rows` is rising_stars_store.
     get_saved_run()["rows"] - the nightly job's OWN already-evaluated
@@ -3760,12 +3813,20 @@ def _rising_stars_card_html(row, lang):
         + _competitive_landscape_html(score_row, lang)
         + _headwind_line_html(score_row, lang)
     ) if score_row is not None else ""
+    # TASK 106 (18 Dec 2026): the "Recently added" badge, beside the
+    # name - same display:flex;flex-wrap:wrap pattern _render_row()'s
+    # own header_bits container uses for the Top 200 card's badges,
+    # so it wraps under the name on a phone instead of overflowing.
+    recent_badge_html = row.get("recent_badge_html") or ""
     return (
         "<div style='border:1px solid #2a3f63;border-radius:10px;padding:10px 14px;"
         "margin-bottom:8px;background:#111b2e;'>"
         "<div style='display:flex;justify-content:space-between;align-items:center;'>"
-        f"<div><b style='color:#e6edf5;font-size:15px;'>{html.escape(ticker)}</b> "
-        f"<span style='color:#8aa0b8;font-size:12.5px;'>{html.escape(company_name)}</span></div>"
+        "<div style='display:flex;flex-wrap:wrap;align-items:center;gap:6px;'>"
+        f"<b style='color:#e6edf5;font-size:15px;'>{html.escape(ticker)}</b>"
+        f"<span style='color:#8aa0b8;font-size:12.5px;'>{html.escape(company_name)}</span>"
+        + recent_badge_html +
+        "</div>"
         "<div style='display:flex;gap:8px;align-items:center;'>"
         f"<span style='background:#17331f;color:#6fe0a0;border-radius:6px;padding:2px 8px;"
         f"font-weight:700;font-size:12px;'>{_t('rising_stars_score_col', lang)}: {row['score']:.1f}</span>"
@@ -3798,6 +3859,7 @@ def _rising_stars_waiting_row_html(detail, lang):
         "style='color:#2dd4bf;font-weight:800;font-size:13px;text-decoration:none;'>"
         f"{html.escape(detail['ticker'])}</a>"
         f"<span>{html.escape(detail['company_name'] or detail['ticker'])}</span>"
+        + (detail.get("recent_badge_html") or "") +
         f"<span style='color:#5b7290;'>{html.escape(detail['market'])}</span>"
         + (f"<span style='color:#5b7290;'>{html.escape(date_text)}</span>" if date_text else "")
         + (f"<span style='color:#5b7290;'>{html.escape(days_text)}</span>" if days_text else "")
@@ -3806,7 +3868,7 @@ def _rising_stars_waiting_row_html(detail, lang):
     )
 
 
-def _render_rising_stars_waiting_section(waiting_rows, lang):
+def _render_rising_stars_waiting_section(waiting_rows, lang, badge_map=None):
     """TASK 98c (12 Dec 2026): the collapsed "not yet scored" section
     underneath the rated cards - same st.expander/collapsed-by-default
     pattern as _render_not_rated_section() (Top 200's own equivalent),
@@ -3815,9 +3877,15 @@ def _render_rising_stars_waiting_section(waiting_rows, lang):
     response handling, a model/failed 2-way split) is Top 200-specific
     and doesn't apply here - Rising Stars has just the one reason,
     "Scoring pending" (the nightly AI batch hasn't returned for this
-    entrant yet). Shows nothing at all when every entrant is rated."""
+    entrant yet). Shows nothing at all when every entrant is rated.
+
+    `badge_map` (TASK 106, 18 Dec 2026): the caller's own already-
+    computed rising_stars_recent_badge_map() result ({} if None) -
+    loaded ONCE per page by _render_rising_stars_cards(), never
+    recomputed here per row/card."""
     if not waiting_rows:
         return
+    badge_map = badge_map or {}
     days_map = rising_stars_store.days_in_list_map([r["ticker"] for r in waiting_rows])
     details = []
     for row in waiting_rows:
@@ -3826,6 +3894,7 @@ def _render_rising_stars_waiting_section(waiting_rows, lang):
             "ticker": row["ticker"], "company_name": row.get("company_name"),
             "market": peer_context.market_for(row["ticker"]),
             "days_in_list": days_in_list, "date_joined": date_joined,
+            "recent_badge_html": badge_map.get(row["ticker"]),
         })
     with st.expander(_t("rising_stars_not_yet_scored_heading", lang), expanded=False):
         st.caption(_t("rising_stars_not_yet_scored_caption", lang))
@@ -3854,11 +3923,14 @@ def _render_rising_stars_cards(df, lang):
     (never scored, or the model explicitly declined) render underneath
     in a collapsed section instead - see _render_rising_stars_waiting_
     section()'s own docstring."""
+    # TASK 106 (18 Dec 2026): loaded ONCE per page, for every ticker in
+    # `df` (rated AND waiting together) - never recomputed per card.
+    badge_map = rising_stars_recent_badge_map(df["ticker"].tolist(), lang)
     rated, waiting = [], []
     for row in df.to_dict("records"):
         score_row = _rising_stars_score_row(row["ticker"])
         if score_row is not None:
-            rated.append(dict(row, score_row=score_row))
+            rated.append(dict(row, score_row=score_row, recent_badge_html=badge_map.get(row["ticker"])))
         else:
             waiting.append(row)
     for row in rated:
@@ -3875,7 +3947,7 @@ def _render_rising_stars_cards(df, lang):
                     f"**{html.escape(_t(f'dim_{key}', lang))} — {html.escape(score_text)}**"
                     f"{html.escape(period)}  \n{html.escape(dim.get('justification') or '')}"
                 )
-    _render_rising_stars_waiting_section(waiting, lang)
+    _render_rising_stars_waiting_section(waiting, lang, badge_map)
 
 
 def _rising_stars_export_row(rank, row):

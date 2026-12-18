@@ -98,8 +98,9 @@ check("all 6 pre-existing pairs (GOOG/GOOGL, FOX/FOXA, NWS/NWSA, "
       "BRK-A/BRK-B, HEI/HEI-A, VOW.DE/VOW3.DE) are still present",
       all(frozenset({a, b}) in sce.SHARE_CLASS_PAIRS for a, b in PRE_EXISTING_PAIRS))
 
-check("SHARE_CLASS_PAIRS now has exactly 13 pairs (6 pre-existing + 7 new)",
-      len(sce.SHARE_CLASS_PAIRS) == 13)
+check("SHARE_CLASS_PAIRS now has exactly 14 pairs (6 pre-existing + 7 from this task "
+      "+ 1 WWI/WWIB added by TASK 102C)",
+      len(sce.SHARE_CLASS_PAIRS) == 14)
 
 
 # ======================================================================

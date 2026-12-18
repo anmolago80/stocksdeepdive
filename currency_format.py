@@ -30,7 +30,15 @@ picks the symbol/decimals, it never touches markdown escaping.
 """
 import fcf_valuation_engine
 
-_EXTRA_SYMBOLS = {"GBP": "£", "CAD": "C$", "JPY": "¥"}
+# TASK 102 Part C (18 Dec 2026, Director/owner-directed, live .OL case):
+# NOK was missing entirely, so a Norwegian ticker fell through to
+# `default_symbol` ("$") at every call site - e.g. the Earnings Trends
+# "EPS by Year" chart (compounder_ui._cp_year_bar_chart(), fmt="cur")
+# showed "$12.34" instead of a NOK figure. "NOK " (an ISO code, not an
+# invented glyph) matches the convention compounder_ui.py's own,
+# separate _CURRENCY_SYMBOL_BY_CODE table (Trading Cost tab, TASK 93)
+# already uses for NOK/GBP/EUR/CHF/SEK/JPY.
+_EXTRA_SYMBOLS = {"GBP": "£", "CAD": "C$", "JPY": "¥", "NOK": "NOK "}
 
 
 def symbol_for_ticker(ticker, default_symbol="$"):

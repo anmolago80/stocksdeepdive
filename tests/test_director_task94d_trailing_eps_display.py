@@ -266,14 +266,18 @@ _brkb_q = pd.DataFrame(
 _brkb_annual = pd.DataFrame(
     {pd.Timestamp("2022-12-31"): [10.0], pd.Timestamp("2021-12-31"): [9.5]}, index=["Net Income"],
 )
-# shares=1.5 (BRK-A-shaped tiny share count) -> computed sum = (3.0+2.8+2.9+2.7)/1.5 = ~7.6,
-# wildly different from a BRK-B-shaped trailingEps of 4.0 (ratio ~1.9, outside [0.67, 1.5]).
-_brkb_bundle = _bundle(trailing_eps=4.0, shares=1.5, income=_brkb_annual, income_q=_brkb_q)
+# shares=0.9 (BRK-A-shaped tiny share count) -> computed sum = (3.0+2.8+2.9+2.7)/0.9 = ~12.67,
+# wildly different from a BRK-B-shaped trailingEps of 4.0 (ratio ~3.17). TASK 102C widened
+# this guard's own band to [0.33, 3.0] (separate from _period_end_shares_divisor()'s own
+# unrelated 0.67/1.5 share-count-jump band) - this fixture's ratio must stay outside the NEW,
+# wider band for this check to still exercise a genuine basis mismatch.
+_brkb_bundle = _bundle(trailing_eps=4.0, shares=0.9, income=_brkb_annual, income_q=_brkb_q)
 value3, flagged3, basis_mismatch3, used_reported_ttm3 = ace._eps_ttm_core(_brkb_bundle, ticker="BRKB")
 check("3a: TTM displayed value is trailingEps (4.0), not the mismatched computed sum",
       value3 == 4.0)
 check("3b: basis_mismatch=True (the guard compared the REAL computed sum, not trailingEps "
-      "against itself - a sum of ~7.5 vs trailingEps 4.0 is well outside [0.67, 1.5])",
+      "against itself - a sum of ~12.67 vs trailingEps 4.0, ratio ~3.17, is outside the "
+      "widened [0.33, 3.0] band)",
       basis_mismatch3 is True)
 check("3c: flagged=True (the basis-mismatch guard still flags red on top of rule 1)",
       flagged3 is True)

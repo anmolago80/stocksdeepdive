@@ -90,13 +90,34 @@ def get_quality_score(ticker, info=None):
         if info is None:
             info = yf.Ticker(ticker).info or {}
 
-        keys = (
+        # TASK 102 Part C (18 Dec 2026, Director/owner-directed, live
+        # OUTLT.OL case): "defaulted" used to be any(info.get(k) is not
+        # None for k in keys) - True the moment a SINGLE key is present,
+        # even if that value is 0. Confirmed live: Yahoo's own
+        # quoteSummary fills every one of these fields with a literal
+        # 0 (never a missing/None key) for some thinly-traded foreign
+        # small-caps (OUTLT.OL among them), so "is not None" was True
+        # for all ten keys at once, giving any_data=True and defaulted
+        # =False - a flat base-50 score with every single input at
+        # zero was shown as if it were a real, computed figure, with
+        # no red "data unavailable" flag.
+        #
+        # debtToEquity, marketCap, priceToBook and totalDebt are all
+        # excluded from the nonzero check below (Director review, same
+        # task): a fund or ETF usually HAS a real market value, so
+        # treating marketCap/priceToBook/totalDebt as "real data" hid
+        # exactly the all-zero-fundamentals shape this fix targets (an
+        # ETF/fund/trust with a genuine market cap but every other
+        # input at 0). debtToEquity=0 is also a real, plausible value
+        # for a genuinely debt-free operating company. Only the six
+        # fundamentals-proper fields below (never genuinely exactly 0.0
+        # for a company Yahoo actually has real data for) count.
+        _nonzero_keys = (
             "returnOnEquity", "profitMargins", "revenueGrowth",
-            "earningsGrowth", "debtToEquity", "freeCashflow", "netIncomeToCommon",
-            "marketCap", "priceToBook", "totalDebt",
+            "earningsGrowth", "freeCashflow", "netIncomeToCommon",
         )
-        # Defaulted when yfinance gave us nothing to work with.
-        any_data = any(info.get(k) is not None for k in keys)
+        # Defaulted when yfinance gave us nothing real to work with.
+        any_data = any(info.get(k) not in (None, 0) for k in _nonzero_keys)
 
         roe = info.get("returnOnEquity", 0) or 0
         profit_margin = info.get("profitMargins", 0) or 0

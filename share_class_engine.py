@@ -98,6 +98,14 @@ SHARE_CLASS_PAIRS = [
     frozenset({"UHAL", "UHAL-B"}),         # U-Haul Holding Company
     frozenset({"RUSHA", "RUSHB"}),         # Rush Enterprises, Inc.
     frozenset({"BATRA", "BATRK"}),         # Atlanta Braves Holdings, Inc.
+    # TASK 102 Part C (18 Dec 2026, Director/owner-directed, Oslo All
+    # Share live duplicate): Wallenius Wilhelmsen ASA - two Oslo Bors
+    # classes (WWI, ordinary; WWIB, B-shares), the exact same "each
+    # ticker's own info['sharesOutstanding'] reflects only its OWN
+    # class" shape as VOW.DE/VOW3.DE above. Same precedent, now also
+    # covering this module's own top100_engine._dedupe_share_classes()
+    # pre-scoring dedupe for the Oslo universe.
+    frozenset({"WWI.OL", "WWIB.OL"}),      # Wallenius Wilhelmsen ASA
 ]
 
 _KNOWN_MULTI_CLASS_TICKERS = frozenset(
