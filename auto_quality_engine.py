@@ -102,16 +102,19 @@ def get_quality_score(ticker, info=None):
         # zero was shown as if it were a real, computed figure, with
         # no red "data unavailable" flag.
         #
-        # debtToEquity is excluded from the nonzero check below: 0 is
-        # a real, plausible value for a genuinely debt-free company,
-        # not a sign of missing data - every other field here (ROE,
-        # margins, growth, FCF, net income, market cap, price/book,
-        # total debt) is never genuinely exactly 0.0 for an operating
-        # company that Yahoo actually has real data for.
+        # debtToEquity, marketCap, priceToBook and totalDebt are all
+        # excluded from the nonzero check below (Director review, same
+        # task): a fund or ETF usually HAS a real market value, so
+        # treating marketCap/priceToBook/totalDebt as "real data" hid
+        # exactly the all-zero-fundamentals shape this fix targets (an
+        # ETF/fund/trust with a genuine market cap but every other
+        # input at 0). debtToEquity=0 is also a real, plausible value
+        # for a genuinely debt-free operating company. Only the six
+        # fundamentals-proper fields below (never genuinely exactly 0.0
+        # for a company Yahoo actually has real data for) count.
         _nonzero_keys = (
             "returnOnEquity", "profitMargins", "revenueGrowth",
             "earningsGrowth", "freeCashflow", "netIncomeToCommon",
-            "marketCap", "priceToBook", "totalDebt",
         )
         # Defaulted when yfinance gave us nothing real to work with.
         any_data = any(info.get(k) not in (None, 0) for k in _nonzero_keys)

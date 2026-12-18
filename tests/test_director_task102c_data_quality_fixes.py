@@ -74,57 +74,81 @@ def check(label, condition):
 # ======================================================================
 print("PART 1: all-zero quality inputs now correctly set defaulted=True")
 
-_ALL_ZERO_KEYS = (
+# Director review (18 Dec 2026): the first version of this fixture set
+# marketCap (along with priceToBook/totalDebt) to 0 too, which hid the
+# real live bug - IVV.AX/GOLD.AX-shaped ETFs/funds genuinely DO have a
+# real, nonzero marketCap/priceToBook/totalDebt; only the fundamentals-
+# proper fields (ROE, margins, growth, FCF, net income) read 0 for
+# them. marketCap/priceToBook/totalDebt are now EXCLUDED from the
+# nonzero check entirely (not just debtToEquity) - only these six
+# fields decide "real data":
+_FUNDAMENTALS_PROPER_KEYS = (
     "returnOnEquity", "profitMargins", "revenueGrowth", "earningsGrowth",
-    "debtToEquity", "freeCashflow", "netIncomeToCommon", "marketCap",
-    "priceToBook", "totalDebt",
+    "freeCashflow", "netIncomeToCommon",
 )
 
-# [1a] FIXTURES: the exact live shape confirmed for IVV.AX/GOLD.AX/FISV/
-# etc. (Railway logs, 16-17 Dec 2026) - every field present and exactly
-# 0 (not missing/None).
-_all_zero_info = {k: 0 for k in _ALL_ZERO_KEYS}
+# [1a] FIXTURE (Director-specified): the real IVV.AX/GOLD.AX/FISV shape
+# - every fundamentals-proper field at 0, but a REAL, nonzero
+# marketCap/priceToBook/totalDebt/debtToEquity (a fund/ETF genuinely
+# has a market value even with no operating fundamentals at all).
+_all_zero_info = {k: 0 for k in _FUNDAMENTALS_PROPER_KEYS}
+_all_zero_info.update({
+    "debtToEquity": 0, "marketCap": 5_000_000_000.0, "priceToBook": 1.02,
+    "totalDebt": 1_200_000_000.0,
+})
 _score, _defaulted = auto_quality_engine.get_quality_score(None, info=_all_zero_info)
-check(f"[1a] all-zero inputs (the live IVV.AX/GOLD.AX/FISV shape): "
-      f"defaulted is now True - got score={_score}, defaulted={_defaulted}",
+check(f"[1a] all-zero fundamentals WITH a real marketCap/priceToBook/"
+      f"totalDebt (the live IVV.AX/GOLD.AX/FISV shape): defaulted is "
+      f"True - got score={_score}, defaulted={_defaulted}",
       _defaulted is True)
 
-# [1b] regression: a genuinely EMPTY info dict (every key missing, not
-# just zero) still correctly defaults - untouched by this fix.
-_empty_score, _empty_defaulted = auto_quality_engine.get_quality_score(None, info={})
-check(f"[1b] a genuinely empty info dict still defaults (regression) - "
-      f"got defaulted={_empty_defaulted}", _empty_defaulted is True)
+# [1b] (Director-specified): a real company with ONLY revenueGrowth
+# nonzero (everything else, including marketCap/priceToBook/totalDebt/
+# debtToEquity, at 0) -> NOT defaulted - one real fundamentals-proper
+# field is enough.
+_only_revenue_growth_info = {k: 0 for k in _FUNDAMENTALS_PROPER_KEYS}
+_only_revenue_growth_info["revenueGrowth"] = 0.12
+_only_revenue_growth_info.update({"debtToEquity": 0, "marketCap": 0, "priceToBook": 0, "totalDebt": 0})
+_, _only_rg_defaulted = auto_quality_engine.get_quality_score(None, info=_only_revenue_growth_info)
+check(f"[1b] a real company with only revenueGrowth nonzero is NOT "
+      f"defaulted - got defaulted={_only_rg_defaulted}", _only_rg_defaulted is False)
 
-# [1c] a genuinely debt-free company (debtToEquity=0 is plausible) but
-# WITH real data elsewhere must NOT be flagged as defaulted.
-_debt_free_info = dict(_all_zero_info)
-_debt_free_info["returnOnEquity"] = 0.22
-_debt_free_info["profitMargins"] = 0.18
-_debt_free_info["marketCap"] = 5_000_000_000.0
-_debt_free_info["priceToBook"] = 3.0
-_debt_free_info["netIncomeToCommon"] = 500_000_000.0
+# [1c] (Director-specified): a genuinely debt-free company (debtToEquity
+# =0 is plausible) but WITH real data elsewhere must NOT be flagged -
+# unchanged by this review round.
+_debt_free_info = {k: 0 for k in _FUNDAMENTALS_PROPER_KEYS}
+_debt_free_info.update({
+    "returnOnEquity": 0.22, "profitMargins": 0.18, "netIncomeToCommon": 500_000_000.0,
+    "debtToEquity": 0, "marketCap": 5_000_000_000.0, "priceToBook": 3.0, "totalDebt": 0,
+})
 _, _debt_free_defaulted = auto_quality_engine.get_quality_score(None, info=_debt_free_info)
 check(f"[1c] a genuinely debt-free, otherwise-real-data company is NOT "
-      f"defaulted - got defaulted={_debt_free_defaulted}", _debt_free_defaulted is False)
+      f"defaulted (unchanged) - got defaulted={_debt_free_defaulted}", _debt_free_defaulted is False)
 
-# [1d] debtToEquity alone being real/nonzero must NOT exempt an
-# otherwise-all-zero ticker from being flagged (debtToEquity is
-# excluded from the nonzero check specifically because 0 is
-# plausible there - a nonzero debtToEquity with every OTHER field at
-# zero is still "no real data").
+# [1d] (Director-specified): a genuinely EMPTY info dict still defaults
+# - unchanged by this review round.
+_empty_score, _empty_defaulted = auto_quality_engine.get_quality_score(None, info={})
+check(f"[1d] a genuinely empty info dict still defaults (unchanged) - "
+      f"got defaulted={_empty_defaulted}", _empty_defaulted is True)
+
+# [1e] regression: debtToEquity/marketCap/priceToBook/totalDebt ALL
+# being real/nonzero must NOT exempt an otherwise-all-zero-fundamentals
+# ticker from being flagged - none of those four fields counts toward
+# "real data" any more.
 _debt_only_info = dict(_all_zero_info)
 _debt_only_info["debtToEquity"] = 45.0
 _, _debt_only_defaulted = auto_quality_engine.get_quality_score(None, info=_debt_only_info)
-check(f"[1d] only debtToEquity is nonzero, everything else zero: still "
-      f"defaulted (debtToEquity alone doesn't prove real data) - got "
+check(f"[1e] debtToEquity/marketCap/priceToBook/totalDebt all nonzero, "
+      f"every fundamentals-proper field at zero: still defaulted - got "
       f"defaulted={_debt_only_defaulted}", _debt_only_defaulted is True)
 
-# [1e] OUTLT.OL's OWN live shape (Railway log, 11 Dec 2026, 08:03:03 UTC)
+# [1f] OUTLT.OL's OWN live shape (Railway log, 11 Dec 2026, 08:03:03 UTC)
 # - roic/roe/profitMargins/fcf are 0, but revenueGrowth/earningsGrowth/
 # debtToEquity are genuinely non-zero. Confirms this specific, Director-
 # named example does NOT exhibit the full all-zero symptom - its own
-# `defaulted` is correctly False under BOTH the old and the new check,
-# since real data genuinely exists for it.
+# `defaulted` is correctly False under every version of this check,
+# since real fundamentals-proper data genuinely exists for it
+# (revenueGrowth/earningsGrowth).
 _outlt_live_info = {
     "returnOnEquity": 0, "profitMargins": 0, "revenueGrowth": 0.164,
     "earningsGrowth": 0.126, "debtToEquity": 87.722, "freeCashflow": 0,
@@ -132,19 +156,51 @@ _outlt_live_info = {
     "totalDebt": 0,
 }
 _outlt_score, _outlt_defaulted = auto_quality_engine.get_quality_score(None, info=_outlt_live_info)
-check(f"[1e] OUTLT.OL's own live info shape (real revenueGrowth/"
-      f"earningsGrowth/debtToEquity/marketCap) is correctly NOT "
-      f"defaulted - got score={_outlt_score}, defaulted={_outlt_defaulted} "
-      f"(matches live score=50 defaulted=False)",
+check(f"[1f] OUTLT.OL's own live info shape (real revenueGrowth/"
+      f"earningsGrowth) is correctly NOT defaulted - got "
+      f"score={_outlt_score}, defaulted={_outlt_defaulted} (matches live "
+      f"score=50 defaulted=False)",
       _outlt_defaulted is False and _outlt_score == 50)
 
+# [1g]/[1h]: every place that reads get_quality_score()'s own
+# `defaulted` flag, and what this review round's fix changes there.
+# resolver_engine.resolve_quality_score() forwards get_quality_score()'s
+# real `defaulted` value unchanged (score, "auto", defaulted) - this is
+# the ONE real call site whose behaviour actually moves: nightly_scan.py
+# (1123/1541/1700, "Quality Default" column), deep_dive_engine.py
+# (287/537/951, dd["quality_default"]) and app.py (every dd.get(
+# "quality_default") read: 1997/6147/9174/9487/10048/12118/12848/17425,
+# including the ", estimated - no reported figure" caption and the
+# Scanner's own "_flag_quality") now correctly flip to True for an
+# IVV.AX/GOLD.AX/FISV-shaped all-zero-fundamentals ticker, where they
+# previously stayed False.
+import inspect
+_resolver_src = inspect.getsource(__import__("resolver_engine").resolve_quality_score)
+check("[1g] resolver_engine.resolve_quality_score() forwards get_quality_score()'s "
+      "own real `defaulted` value unchanged - the one call site this fix actually moves",
+      "_auto_quality(ticker, info=info)" in _resolver_src and "defaulted" in _resolver_src)
+
+# quality_v2_engine._fallback_only_score() calls get_quality_score() too,
+# but DISCARDS its real `defaulted` return value and hardcodes
+# "defaulted": True in the meta dict regardless - this review round's
+# fix changes NOTHING at that call site (confirmed by source read, not
+# behaviour - a real network call would be needed to exercise it).
+_qv2_fallback_src = inspect.getsource(__import__("quality_v2_engine")._fallback_only_score)
+check("[1h] quality_v2_engine._fallback_only_score() discards get_quality_score()'s "
+      "real `defaulted` value and hardcodes True regardless - unaffected by this fix",
+      '"defaulted": True' in _qv2_fallback_src and "score, defaulted = _v1" in _qv2_fallback_src)
+
 print("[task102c_part1_quality_all_zero] get_quality_score()'s own "
-      "'defaulted' check no longer treats a literal 0 the same as real "
-      "data present - confirmed against the live IVV.AX/GOLD.AX/FISV/etc. "
-      "all-zero shape (now correctly defaulted=True), a genuinely empty "
-      "info dict (still defaulted=True), a genuinely debt-free real "
-      "company (still NOT defaulted), and OUTLT.OL's own actual live "
-      "shape (correctly still NOT defaulted, since real data exists) OK")
+      "'defaulted' check now excludes marketCap/priceToBook/totalDebt "
+      "(not just debtToEquity) from the nonzero test - confirmed against "
+      "the live IVV.AX/GOLD.AX/FISV shape (a real market value but "
+      "all-zero fundamentals, now correctly defaulted=True), a real "
+      "company with only revenueGrowth (still NOT defaulted), a "
+      "genuinely debt-free real company and empty dict (both unchanged), "
+      "and OUTLT.OL's own actual live shape (correctly still NOT "
+      "defaulted) - plus every real downstream reader of this flag "
+      "(resolver_engine forwards it; quality_v2_engine's fallback path "
+      "discards it) OK")
 
 
 # ======================================================================
