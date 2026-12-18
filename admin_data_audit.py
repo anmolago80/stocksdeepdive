@@ -328,8 +328,20 @@ def check_a1_before_after(tickers=None):
             info = (bundle or {}).get("info") or {}
             cashflow_df = (bundle or {}).get("cashflow")
             currency = info.get("currency")
+            # TASK 102 Part C (18 Dec 2026, Director/owner-directed):
+            # reuse the bundle's own already-computed fx decision - the
+            # whole point of fx_decision_store/verify_statement_
+            # currency() is ONE decision per ticker, computed once on
+            # raw statements, reused by every path that needs it.
+            # Omitting this made the audit's own "now" column silently
+            # RE-DERIVE a fresh decision (always via the fallback
+            # verify_statement_currency() branch, income_df=None) that
+            # could disagree with what the real Deep Dive/nightly path
+            # actually used for this same bundle.
+            fx_decision = (((bundle or {}).get("meta") or {}).get("fx_check") or {}).get("decision")
             iv, _growth, meta = fcf_valuation_engine.dcf_intrinsic_value(
                 t, info=info, cashflow_df=cashflow_df, currency=currency,
+                fx_decision=fx_decision,
             )
             price = info.get("currentPrice")
             mos = ((iv - price) / iv * 100.0) if (iv and price) else None
@@ -497,16 +509,21 @@ def check_a6_discount_tiers(tickers=None):
             cashflow_df = (bundle or {}).get("cashflow")
             currency = info.get("currency")
             price = info.get("currentPrice")
+            # TASK 102 Part C (18 Dec 2026, Director/owner-directed):
+            # reuse the bundle's own fx decision - see check_a1_
+            # before_after()'s own identical comment for why.
+            fx_decision = (((bundle or {}).get("meta") or {}).get("fx_check") or {}).get("decision")
 
             iv_old, _g_old, meta_old = fcf_valuation_engine.dcf_intrinsic_value(
                 t, info=info, cashflow_df=cashflow_df, currency=currency,
+                fx_decision=fx_decision,
             )
             mos_old = ((iv_old - price) / iv_old * 100.0) if (iv_old and price) else None
 
             tier_rate, tier_meta = capm_engine.resolve_discount_rate_by_market_cap(info, currency)
             iv_new, _g_new, meta_new = fcf_valuation_engine.dcf_intrinsic_value(
                 t, info=info, cashflow_df=cashflow_df, currency=currency,
-                discount_rate=tier_rate,
+                discount_rate=tier_rate, fx_decision=fx_decision,
             )
             mos_new = ((iv_new - price) / iv_new * 100.0) if (iv_new and price) else None
 

@@ -37531,16 +37531,25 @@ def page_admin_dashboard():
                         # fallback this bare info.get() never had.
                         _currency = fcf_valuation_engine.trading_currency_for(_tk, _info)
                         _price = _info.get("currentPrice")
+                        # TASK 102 Part C (18 Dec 2026, Director/owner-
+                        # directed): reuse the bundle's own already-
+                        # computed fx decision instead of letting
+                        # dcf_intrinsic_value() re-derive a fresh one
+                        # (income_df=None here) that could disagree
+                        # with what the real Deep Dive/nightly path
+                        # used for this same bundle.
+                        _fx_decision = (((_bundle or {}).get("meta") or {}).get("fx_check") or {}).get("decision")
 
                         _iv_old, _, _meta_old = fcf_valuation_engine.dcf_intrinsic_value(
                             _tk, info=_info, cashflow_df=_cashflow_df, currency=_currency,
+                            fx_decision=_fx_decision,
                         )
                         _mos_old = ((_iv_old - _price) / _iv_old * 100.0) if (_iv_old and _price) else None
 
                         _tier_rate, _tier_meta = capm_engine.resolve_discount_rate_by_market_cap(_info, _currency)
                         _iv_new, _, _meta_new = fcf_valuation_engine.dcf_intrinsic_value(
                             _tk, info=_info, cashflow_df=_cashflow_df, currency=_currency,
-                            discount_rate=_tier_rate,
+                            discount_rate=_tier_rate, fx_decision=_fx_decision,
                         )
                         _mos_new = ((_iv_new - _price) / _iv_new * 100.0) if (_iv_new and _price) else None
 

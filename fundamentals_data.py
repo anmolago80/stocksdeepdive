@@ -1620,7 +1620,7 @@ def price_unit_guard_live():
     return os.environ.get("TOP200_PRICE_GUARD_LIVE", "0").strip() == "1"
 
 
-def _check_price_unit_guard(ticker, info, raw_price_before_divide, log=print):
+def _check_price_unit_guard(ticker, info, raw_price_before_divide, price_quote_unit=None, log=print):
     """Stage 1a (3 Oct 2026, Director-directed) runtime guard -
     VALIDATION, not detection (detection is the exact "GBp"/"GBX"
     currency-code check in _is_pence_quoted() above; this never decides
@@ -1647,11 +1647,19 @@ def _check_price_unit_guard(ticker, info, raw_price_before_divide, log=print):
     extra fields are kept so the next live SUSPECT reading (if any)
     is self-diagnosing without a follow-up investigation.
 
-    Logs exactly one line per normalised ticker, success or failure:
-    "[units] <TICKER> GBp->GBP raw=<raw> price=<normalised>
-    shares=<shares> mcap=<marketCap> ratio=<ratio> ok"/"SUSPECT" -
+    Logs exactly one line per checked ticker, success or failure. TASK
+    102 Part C (18 Dec 2026, Director/owner-directed, live .OL case):
+    this guard runs for EVERY ticker regardless of currency (TASK 42
+    item 1, above), but the log line's own wording used to say
+    "GBp->GBP" unconditionally, nonsensical for a non-GBp ticker (e.g.
+    a Norwegian .OL/NOK name). `price_quote_unit` (optional - None
+    behaves exactly like before for any caller that omits it, i.e.
+    every call site this guard already had before this fix) decides
+    the wording: "[units] <TICKER> GBp->GBP raw=<raw> price=<normalised>
+    ..." only when `price_quote_unit == "GBp"` (a genuine pence-
+    quoted ticker); otherwise "[units] <TICKER> price=<normalised> ...".
     `raw` is the PRE-divide price (what Yahoo actually returned),
-    `price` the post-divide pounds figure, `ratio` = (price * shares) /
+    `price` the post-divide figure, `ratio` = (price * shares) /
     marketCap (1.00 == perfect agreement).
 
     Returns (price_unit_suspect: bool, reason: str or None). A no-op
@@ -1668,8 +1676,9 @@ def _check_price_unit_guard(ticker, info, raw_price_before_divide, log=print):
         return False, None
     ratio = (price * shares) / market_cap
     suspect = abs(ratio - 1.0) > 0.05
+    _unit_label = "GBp->GBP " if price_quote_unit == "GBp" else ""
     log(
-        f"[units] {ticker} GBp->GBP raw={raw_price_before_divide} price={price:.2f} "
+        f"[units] {ticker} {_unit_label}raw={raw_price_before_divide} price={price:.2f} "
         f"shares={shares:.0f} mcap={market_cap:.0f} ratio={ratio:.2f} "
         f"{'SUSPECT' if suspect else 'ok'}"
     )
@@ -1779,7 +1788,8 @@ def normalize_pence_quote(ticker, info, history_df=None, dividends=None, log=pri
                 )
         return info, history_df, dividends, meta
 
-    suspect, reason = _check_price_unit_guard(ticker, info, raw_price_for_guard, log=log)
+    suspect, reason = _check_price_unit_guard(ticker, info, raw_price_for_guard,
+                                               price_quote_unit=price_quote_unit, log=log)
     meta["price_unit_suspect"] = suspect
     meta["price_unit_suspect_reason"] = reason
 
@@ -2206,11 +2216,15 @@ def get_bundle(ticker, force_refresh=False):
     # it now runs for every ticker - flag-only, same as before: it can
     # only ever ADD "price_unit_suspect" (withholding IV/MOS, per
     # build_sections()'s own existing contract), never silently clear
-    # one. The log line's own "GBp->GBP" wording is unchanged (its
-    # content, not its gating, is GBp-specific) - see that function's
-    # own docstring.
+    # one. The log line's own "GBp->GBP" wording is now conditional on
+    # price_quote_unit=="GBp" (TASK 102 Part C, 18 Dec 2026, Director/
+    # owner-directed review fix - live .OL case: this guard's own
+    # ungated run for every ticker used to carry that wording
+    # unconditionally too, nonsensical for a non-GBp ticker) - see that
+    # function's own docstring. The guard's own SUSPECT gating is
+    # unchanged - still ungated, exactly as TASK 42 item 1 intended.
     price_unit_suspect, price_unit_suspect_reason = _check_price_unit_guard(
-        ticker, info, raw_price_for_guard
+        ticker, info, raw_price_for_guard, price_quote_unit=price_quote_unit
     )
     if price_unit_suspect:
         flags.append("price_unit_suspect")

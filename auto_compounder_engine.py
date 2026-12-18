@@ -1017,7 +1017,7 @@ _ADR_SHARE_FACTOR_MIN = 0.9
 _ADR_SHARE_FACTOR_MAX = 1.1
 
 
-def _adr_share_factor(ticker, info, balance_df):
+def _adr_share_factor(ticker, info, balance_df, fx_decision=None):
     """1.0 (no correction) unless `ticker` is a US-listed ADR whose
     balance-sheet "Ordinary Shares Number" is in the LOCAL market's own
     share count, not the ADR-equivalent one info["sharesOutstanding"]
@@ -1032,6 +1032,25 @@ def _adr_share_factor(ticker, info, balance_df):
     never each fiscal year's own value - see item 2c in
     _eps_series_estimated()'s own docstring for the companion fix).
 
+    TASK 102 Part C (18 Dec 2026, Director/owner-directed, live VALE
+    case - basis_mismatch ratio 3.44, TTM EPS $0.16, PE ~60x): VALE's
+    own info also shows currency=USD/financialCurrency=BRL, satisfying
+    every condition below exactly like a genuine ADR (TSM) would - but
+    TASK 97 already established that VALE's statements are a Yahoo
+    CURRENCY-LABEL mistake, not a real BRL-to-USD translation: they are
+    ALREADY in USD despite financialCurrency saying BRL (see
+    fx_decision_store.py/verify_statement_currency()'s own "skip"
+    decision for VALE). Since there's no genuine cross-currency
+    statement conversion here, there's also no real ADR share-ratio
+    structure to correct for - applying one anyway treated VALE's own
+    "Ordinary Shares Number" (actually usable as-is) as if it needed
+    the TSM-style local-count translation, shrinking the EPS divisor
+    by a bogus ~3.44x. `fx_decision` (optional - every existing caller
+    that omits it keeps today's behaviour unchanged) is the bundle's
+    own already-computed ((bundle.get("meta") or {}).get("fx_check") or
+    {}).get("decision") - when it's "skip", this returns 1.0
+    immediately, the same way a plain USD/USD company already does.
+
     Applies ONLY when ALL of:
       * `ticker` has no exchange suffix - this codebase's own "US-
         listed" convention (see alpaca_quotes.py's own comment: every
@@ -1041,6 +1060,9 @@ def _adr_share_factor(ticker, info, balance_df):
       * info["financialCurrency"] (the statements' own currency) is NOT
         USD - a USD/USD US company (HEI, GOOGL, BRK-B, ...) is never an
         ADR, whatever its own share count looks like.
+      * `fx_decision` isn't "skip" - a statement already confirmed to
+        be in the listing's own currency despite its label, same
+        reasoning as the USD/USD guard just above.
       * `ticker` isn't one half of a known dual-class pair (share_
         class_engine.SHARE_CLASS_PAIRS) - that's a SEPARATE, already-
         handled same-currency mechanism, never an ADR ratio.
@@ -1054,6 +1076,8 @@ def _adr_share_factor(ticker, info, balance_df):
     if (info.get("currency") or "").upper() != "USD":
         return 1.0
     if (info.get("financialCurrency") or "").upper() == "USD":
+        return 1.0
+    if fx_decision == "skip":
         return 1.0
     if any(ticker in pair for pair in share_class_engine.SHARE_CLASS_PAIRS):
         return 1.0
@@ -1082,6 +1106,18 @@ def _adr_share_factor(ticker, info, balance_df):
     return ratio
 
 
+# TASK 96 item 2's own closing/opening share-count jump safeguard
+# band, used ONLY by _period_end_shares_divisor() below to detect a
+# split/merger/issuance during a fiscal year. Kept separate from
+# _EPS_TRAILING_MISMATCH_HIGH/_LOW (TASK 102C's wider band for the
+# unrelated EPS-vs-trailingEps share-class/ADR guard) - these two
+# mechanisms used to share one constant pair by coincidence, which
+# meant widening one for TASK 102C would have silently widened the
+# other too, so they are now two distinct pairs.
+_EPS_BASIS_MISMATCH_HIGH = 1.5
+_EPS_BASIS_MISMATCH_LOW = 0.67
+
+
 def _period_end_shares_divisor(balance_df, col, share_factor=1.0):
     """(divisor_or_None, eps_divisor_tag) for the computed_period_end_
     shares tier - tag is "open_close_avg"|"close"|"close_jump"|None
@@ -1106,10 +1142,10 @@ def _period_end_shares_divisor(balance_df, col, share_factor=1.0):
     target date.
 
     Item 2 safeguard: a closing/opening ratio outside [_EPS_BASIS_
-    MISMATCH_LOW, _EPS_BASIS_MISMATCH_HIGH] (the SAME 0.67/1.5 band the
-    share-class/ADR guard already uses, reused here for the same
-    "something structural happened, don't just average it away"
-    reasoning) means a split, merger or a big one-off share issuance
+    MISMATCH_LOW, _EPS_BASIS_MISMATCH_HIGH] (its own 0.67/1.5 band,
+    kept separate since TASK 102C from the share-class/ADR guard's own
+    wider _EPS_TRAILING_MISMATCH_LOW/_HIGH band - see that pair's own
+    comment) means a split, merger or a big one-off share issuance
     happened during the year - averaging would badly misstate BOTH
     halves of that year, so this falls back to closing alone instead
     ("close_jump").
@@ -1235,23 +1271,49 @@ def _resolve_eps_sum(income_q, cols, current_shares=None, balance_df=None, share
 # This codebase has no ADR-ratio handling anywhere (a pre-existing
 # gap - deliberately NOT built here, per the task's own instruction) -
 # so a mismatch is flagged, never silently rescaled.
-_EPS_BASIS_MISMATCH_HIGH = 1.5
-_EPS_BASIS_MISMATCH_LOW = 0.67
+#
+# TASK 102 Part C (18 Dec 2026, Director/owner-directed): this is now
+# its OWN pair of constants, separate from _EPS_BASIS_MISMATCH_LOW/
+# HIGH (0.67/1.5, defined earlier in this file) - those are _period_end_shares_divisor()'s
+# CLOSING-vs-OPENING SHARE COUNT jump safeguard, a different mechanism
+# that happens to reuse the same 0.67/1.5 numbers for its own "a
+# split/merger/issuance happened" reasoning. Widening THIS guard's own
+# band (to catch only a genuine basis error, not ordinary earnings
+# growth) must never also widen that unrelated share-count safeguard.
+_EPS_TRAILING_MISMATCH_HIGH = 3.0
+_EPS_TRAILING_MISMATCH_LOW = 0.33
+# How far the ratio may sit from (1 + earningsGrowth) and still count
+# as "explained by legitimate growth, not a basis error" - generous
+# because earningsGrowth is a rough YoY figure that doesn't necessarily
+# align exactly with the two periods computed_eps/trailing_eps cover.
+_EPS_TRAILING_MISMATCH_GROWTH_TOLERANCE = 0.20
 
 
-def _eps_basis_mismatch(computed_eps, trailing_eps, ticker=None):
+def _eps_basis_mismatch(computed_eps, trailing_eps, ticker=None, earnings_growth=None):
     """True iff `computed_eps` / `trailing_eps` falls outside
-    [_EPS_BASIS_MISMATCH_LOW, _EPS_BASIS_MISMATCH_HIGH] - logs
+    [_EPS_TRAILING_MISMATCH_LOW, _EPS_TRAILING_MISMATCH_HIGH] (18 Dec
+    2026, Director-directed review fix: widened from a too-tight
+    [0.67, 1.5] - a Norwegian OUTLT.OL-class ticker's own genuine
+    fiscal-year-over-fiscal-year earnings swing could cross that old,
+    narrow band without any real share-basis problem) AND isn't
+    explained by `earnings_growth` (info["earningsGrowth"] - when the
+    ratio sits within _EPS_TRAILING_MISMATCH_GROWTH_TOLERANCE of
+    (1 + earnings_growth), the divergence is ordinary YoY earnings
+    growth, not a share-class/ADR basis error, so no flag). Logs
     "[eps_diag] <ticker> basis_mismatch ratio=<x>" when it fires. No
     guard (always False) when either value is missing or trailing_eps
     is falsy (never divide by zero, never guess)."""
     if computed_eps is None or not trailing_eps:
         return False
     ratio = computed_eps / trailing_eps
-    if ratio > _EPS_BASIS_MISMATCH_HIGH or ratio < _EPS_BASIS_MISMATCH_LOW:
-        print(f"[eps_diag] {ticker or '?'} basis_mismatch ratio={ratio:.4f}")
-        return True
-    return False
+    if _EPS_TRAILING_MISMATCH_LOW <= ratio <= _EPS_TRAILING_MISMATCH_HIGH:
+        return False
+    if earnings_growth is not None:
+        expected_ratio = 1.0 + earnings_growth
+        if abs(ratio - expected_ratio) < _EPS_TRAILING_MISMATCH_GROWTH_TOLERANCE:
+            return False
+    print(f"[eps_diag] {ticker or '?'} basis_mismatch ratio={ratio:.4f}")
+    return True
 
 
 def _eps_series_detailed(bundle, ticker=None):
@@ -1270,7 +1332,8 @@ def _eps_series_detailed(bundle, ticker=None):
     info = bundle.get("info") or {}
     shares = info.get("sharesOutstanding")
     balance = bundle.get("balance")
-    share_factor = _adr_share_factor(ticker, info, balance)
+    fx_decision = ((bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
+    share_factor = _adr_share_factor(ticker, info, balance, fx_decision=fx_decision)
     out = []
     for c, y in zip(income.columns, years):
         v, method = _resolve_eps_at_col(income, c, current_shares=shares, balance_df=balance,
@@ -1337,9 +1400,11 @@ def _eps_series_estimated(bundle, ticker=None):
     guard already does."""
     _, _, basis_mismatch, _ = _eps_ttm_core(bundle, ticker=ticker)
     detailed = _eps_series_detailed(bundle, ticker=ticker)
-    fallback = (bundle.get("info") or {}).get("trailingEps")
+    info = bundle.get("info") or {}
+    fallback = info.get("trailingEps")
     latest_fy_value = detailed[0][1] if detailed else None
-    if _eps_basis_mismatch(latest_fy_value, fallback, ticker=ticker):
+    if _eps_basis_mismatch(latest_fy_value, fallback, ticker=ticker,
+                           earnings_growth=info.get("earningsGrowth")):
         basis_mismatch = True
     rows = [
         (y, v, basis_mismatch or method == "computed_current_shares")
@@ -2505,13 +2570,16 @@ def _eps_ttm_core(bundle, ticker=None):
     Also runs the share-class/ADR guard (item 6): compares the latest
     COMPUTED EPS (this TTM figure when one was genuinely computed here,
     else the latest fiscal year from _eps_series()) against info[
-    "trailingEps"] - a ratio outside [0.67, 1.5] means the per-share
-    basis likely differs from this listing (a different share class or
-    an ADR whose ratio isn't 1:1 - this codebase has no ADR-ratio
-    handling, a pre-existing gap, not built here) and flags the result
-    rather than silently rescaling it. Never runs when trailingEps is
-    missing - this NEVER changes which value is returned, only whether
-    it's flagged."""
+    "trailingEps"] - a ratio outside [_EPS_TRAILING_MISMATCH_LOW,
+    _EPS_TRAILING_MISMATCH_HIGH] (TASK 102 Part C review, 18 Dec 2026:
+    widened to [0.33, 3.0], and no longer flagged when the ratio is
+    explained by info["earningsGrowth"] - see _eps_basis_mismatch()'s
+    own docstring) means the per-share basis likely differs from this
+    listing (a different share class or an ADR whose ratio isn't 1:1 -
+    this codebase has no ADR-ratio handling, a pre-existing gap, not
+    built here) and flags the result rather than silently rescaling
+    it. Never runs when trailingEps is missing - this NEVER changes
+    which value is returned, only whether it's flagged."""
     info = bundle.get("info") or {}
     fallback = info.get("trailingEps")
     income_q = bundle.get("income_q")
@@ -2519,12 +2587,13 @@ def _eps_ttm_core(bundle, ticker=None):
     a_cols = _statement_col_dates(bundle.get("income"))
     shares = info.get("sharesOutstanding")
     balance = bundle.get("balance")
+    fx_decision = ((bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
     # TASK 94d (item 2): the ADR share-count correction - 1.0 (no-op)
     # for every ticker except a US-listed ADR (see _adr_share_factor()'s
     # own docstring). Threaded into the quarterly/half-year resolvers
     # below so a genuinely-computed TTM for an ADR isn't itself wrong
     # by the same factor its fiscal-year figures were.
-    share_factor = _adr_share_factor(ticker, info, balance)
+    share_factor = _adr_share_factor(ticker, info, balance, fx_decision=fx_decision)
     # trailingEps is only as fresh as the statements behind it - when the
     # newest ANNUAL column is over a year old (a full new fiscal year has
     # ended and Yahoo hasn't ingested it yet - OCL.AX right after its Aug
@@ -2619,7 +2688,8 @@ def _eps_ttm_core(bundle, ticker=None):
         # statement would always trip a false mismatch here.
         fy = _eps_series_detailed(bundle, ticker=ticker)
         comparison_basis = fy[0][1] if fy and fy[0][1] is not None else None
-    basis_mismatch = _eps_basis_mismatch(comparison_basis, fallback, ticker=ticker)
+    basis_mismatch = _eps_basis_mismatch(comparison_basis, fallback, ticker=ticker,
+                                          earnings_growth=info.get("earningsGrowth"))
     if basis_mismatch:
         flagged = True
 
@@ -4827,7 +4897,8 @@ def _shares_outstanding_display_series(bundle, ticker):
     adjusted, warning = _shares_outstanding_split_adjust(dated, splits)
 
     info = bundle.get("info") or {}
-    adr_factor = _adr_share_factor(ticker, info, bundle.get("balance"))
+    fx_decision = ((bundle.get("meta") or {}).get("fx_check") or {}).get("decision")
+    adr_factor = _adr_share_factor(ticker, info, bundle.get("balance"), fx_decision=fx_decision)
     if adr_factor != 1.0:
         adjusted = [v * adr_factor for v in adjusted]
 

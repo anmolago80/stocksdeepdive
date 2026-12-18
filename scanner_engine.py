@@ -3640,6 +3640,23 @@ def _normalize_euronext_oslo_ticker(ticker):
     return symbol_mapping.to_yahoo_symbol(str(ticker).strip(), "EURONEXT_OSLO")
 
 
+# TASK 102 Part C (18 Dec 2026, Director/owner-directed, live Oslo
+# All Share duplicate): Cadeler A/S changed its own Euronext ticker
+# symbol from CADLR to CDLR - if the live download still carries BOTH
+# spellings as separate rows (one stale), _fetch_oseax_raw()'s own
+# drop_duplicates(subset=["Symbol"]) can't catch that on its own: it
+# only collapses a symbol STRING repeated byte-for-byte (the existing
+# "same symbol listed twice, keep the higher-Turnover row" shape), not
+# two different strings for the same company. Explicit, hand-
+# maintained - the same SYMBOL_OVERRIDES-style precedent symbol_
+# mapping.py already established for "the derived symbol is wrong,
+# substitute by hand" - applied to the raw Symbol column BEFORE that
+# dedup, so a renamed ticker's old and new rows collapse into one via
+# that SAME existing "higher Turnover wins" mechanism, rather than a
+# second, separate dedup path.
+_OSEAX_TICKER_RENAMES = {"CADLR": "CDLR"}
+
+
 def _parse_oseax_date_line(lines):
     """The first date matched by _OSEAX_DATE_LINE_RE across `lines`
     (searched in order - the title block, so the first match IS the
@@ -3799,6 +3816,12 @@ def _fetch_oseax_raw():
     if "Turnover" in df.columns:
         df["Turnover"] = pd.to_numeric(df["Turnover"], errors="coerce").fillna(0.0)
         df = df.sort_values("Turnover", ascending=False)
+    # TASK 102 Part C: remap a renamed ticker's old symbol to its
+    # current one BEFORE the dedup below, so an old+new row pair
+    # collapses via the same "keep the higher-Turnover row" mechanism
+    # a literally-repeated symbol already uses - see _OSEAX_TICKER_
+    # RENAMES's own comment above.
+    df["Symbol"] = df["Symbol"].astype(str).str.strip().replace(_OSEAX_TICKER_RENAMES)
     df = df.drop_duplicates(subset=["Symbol"], keep="first")
 
     df["Ticker"] = df["Symbol"].apply(_normalize_euronext_oslo_ticker)
