@@ -1610,16 +1610,17 @@ def render_section(sections, ticker, section_label, gate=None, lang="en", is_aut
             return
 
     metrics = section.get("metrics", [])
-    # TASK 104 (18 Dec 2026): INCREMENTAL_MARGIN_LIVE-gated metrics
-    # (Incremental Operating Margin) carry "owner_only" on their own
-    # metric dict (set by auto_compounder_engine.py's own add() call,
-    # per-metric, based on that switch) - hidden from a non-owner
-    # viewer here, the ONE place every render_section() caller's
-    # metrics grid passes through. _cp_is_owner() is only even called
-    # when a metric actually needs it, so every other section/page
-    # pays zero extra cost.
-    if any(m.get("owner_only") for m in metrics) and not _cp_is_owner():
-        metrics = [m for m in metrics if not m.get("owner_only")]
+    # TASK 104 (18 Dec 2026, Director review): a feature_switch-tagged
+    # metric (e.g. Incremental Operating Margin, gated behind
+    # INCREMENTAL_MARGIN_LIVE) is filtered HERE, at DISPLAY time, via
+    # auto_compounder_engine.visible_metrics() - never a bool baked in
+    # at build_sections()'s own cache-build time (see that function's
+    # own docstring for why). _cp_is_owner() is only even resolved
+    # when a metric actually carries a feature_switch, so every other
+    # section/page pays zero extra cost.
+    if any(m.get("feature_switch") for m in metrics):
+        import auto_compounder_engine as _ace
+        metrics = _ace.visible_metrics(metrics, _cp_is_owner())
     share_price_growth_fig = None
 
     if section_label == "Fundamentals":

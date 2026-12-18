@@ -6333,8 +6333,13 @@ def _render_download_data_button(dd):
             except Exception:
                 _dl_acv_sections = None
             try:
+                _dl_is_owner = bool(ai_gate.is_owner(paywall_engine.current_user_email()))
+            except Exception:
+                _dl_is_owner = False
+            try:
                 _dl_xlsx = data_export_engine.build_deep_dive_workbook(
                     ticker, dd, _dl_acv_sections, _dl_reverse_dcf, subscriber=subscriber,
+                    is_owner=_dl_is_owner,
                 )
                 st.download_button(
                     i18n.t("dd.download.xlsx_button", _dl_lang), data=_dl_xlsx,
@@ -9377,14 +9382,22 @@ _CHECKLIST_DEFAULT_JUDGEMENT_ITEMS = [
 ]
 
 
-def _checklist_metric_value(sections, section_name, label, ticker):
+def _checklist_metric_value(sections, section_name, label, ticker, is_owner=False):
     """One metric's raw value (or None) out of auto_compounder_engine.
     build_sections()'s nested {section: {"metrics": [...]}} shape - the
     same (m.get("values") or {}).get(ticker) extraction already used
     elsewhere in this file (see _research_note_flatten_sections) rather
-    than a second, independent computation."""
+    than a second, independent computation.
+
+    Every current caller only asks for "ROIC (TTM)"/"WACC"/"Interest
+    Coverage" (none feature_switch-gated), so is_owner defaults to False
+    defensively - filtering through auto_compounder_engine.visible_metrics()
+    means a future caller requesting a gated label (e.g. "Incremental
+    Operating Margin") can never show it to a non-owner by accident."""
     sec = (sections or {}).get(section_name) or {}
-    for m in sec.get("metrics") or []:
+    metrics = auto_compounder_engine.visible_metrics(
+        sec.get("metrics") or [], is_owner)
+    for m in metrics:
         if m.get("label") == label:
             return (m.get("values") or {}).get(ticker)
     return None
@@ -12806,7 +12819,7 @@ def page_deep_dive():
         _render_deep_dive_ask_box(_dd, acv_sections=_acv_sections)
 
 
-def _dd_ask_context(dd, acv_sections=None):
+def _dd_ask_context(dd, acv_sections=None, is_owner=False):
     """Compact plain-text summary of dd (deep_dive_engine.analyze()'s
     result) for the Ask box's system prompt - deliberately only numbers
     already rendered publicly on this exact page, formatted the same
@@ -12829,7 +12842,12 @@ def _dd_ask_context(dd, acv_sections=None):
     themselves (see the Compounder View block's own "_acv_gates" comment
     above), and handing them to the model unconditionally would trivially
     bypass that paywall for any visitor who just asks about it here
-    instead of opening the tab."""
+    instead of opening the tab.
+
+    is_owner is threaded into _research_note_flatten_sections() so a
+    feature_switch-gated metric (e.g. Incremental Operating Margin while
+    INCREMENTAL_MARGIN_LIVE is off) is filtered out of this visitor's AI
+    context exactly as it would be filtered out of the tabs themselves."""
     def _f(v, suffix=""):
         if v is None:
             return "n/a"
@@ -12860,7 +12878,7 @@ def _dd_ask_context(dd, acv_sections=None):
 
     if acv_sections:
         _acv_public = {k: v for k, v in acv_sections.items() if k != "Fair Value"}
-        _acv_text = _research_note_flatten_sections(_acv_public, dd.get("ticker"))
+        _acv_text = _research_note_flatten_sections(_acv_public, dd.get("ticker"), is_owner=is_owner)
         if _acv_text and not _acv_text.startswith("(No computed"):
             lines.append(
                 "\nAdditional Compounder View (auto) indicators for this "
@@ -13006,6 +13024,10 @@ def _render_deep_dive_ask_box(dd, acv_sections=None):
         )
         return
     email = paywall_engine.current_user_email()
+    try:
+        _ask_is_owner = bool(ai_gate.is_owner(email))
+    except Exception:
+        _ask_is_owner = False
 
     _key = f"dd_ask_{dd['ticker']}"
     _q = st.text_input(
@@ -13029,7 +13051,9 @@ def _render_deep_dive_ask_box(dd, acv_sections=None):
                 with st.spinner("Thinking..."):
                     _system = _ask_system_prompt(
                         _DD_ASK_SYSTEM_PROMPT.format(
-                            context=_dd_ask_context(dd, acv_sections=acv_sections)),
+                            context=_dd_ask_context(
+                                dd, acv_sections=acv_sections,
+                                is_owner=_ask_is_owner)),
                         st.session_state.get("lang", "en"),
                     )
                     _result = ai_client.ask(_system, _q.strip())
@@ -32457,7 +32481,7 @@ _RESEARCH_NOTE_SYSTEM_PROMPT = (
 )
 
 
-def _research_note_flatten_sections(sections, ticker):
+def _research_note_flatten_sections(sections, ticker, is_owner=False):
     """Turns build_sections()'s nested dict into plain "- Label: value
     (comment)" lines, grouped under a "## Section" heading per section -
     the exact same label/format/comment/values fields compounder_ui.
@@ -32466,11 +32490,18 @@ def _research_note_flatten_sections(sections, ticker):
     that failed for this ticker, or genuinely has none) rather than
     showing an empty heading - and skips any metric with no value at all
     (N/A) rather than telling the model "N/A", so it never has to reason
-    about a value that plainly isn't there."""
+    about a value that plainly isn't there.
+
+    is_owner gates any metric tagged with a feature_switch (e.g. the
+    Incremental Operating Margin, owner-only until INCREMENTAL_MARGIN_LIVE
+    is on) through auto_compounder_engine.visible_metrics() - the same
+    live, display-time check every other reader of these metrics uses, so
+    a switched-off metric never leaks into AI context for a non-owner."""
     lines = []
     for sec_name in _RESEARCH_NOTE_SECTION_ORDER:
         sec = (sections or {}).get(sec_name) or {}
-        metrics = sec.get("metrics") or []
+        metrics = auto_compounder_engine.visible_metrics(
+            sec.get("metrics") or [], is_owner)
         sec_lines = []
         for m in metrics:
             val = (m.get("values") or {}).get(ticker)
@@ -32558,7 +32589,9 @@ def _draft_research_note(ticker, email):
     _system = _RESEARCH_NOTE_SYSTEM_PROMPT.format(
         style_sample=_research_note_style_sample(),
         ticker=ticker,
-        sections_text=_research_note_flatten_sections(sections, ticker),
+        # Always run as the owner (sole caller passes ai_gate.owner_email()),
+        # so is_owner=True here is a statement of fact, not a filter choice.
+        sections_text=_research_note_flatten_sections(sections, ticker, is_owner=True),
         news_text=_research_note_news_text(ticker),
         methodology_text=site_content.methodology_md(factual=True),
     )

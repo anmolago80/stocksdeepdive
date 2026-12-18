@@ -674,7 +674,7 @@ def _reference_lookup():
 
 
 def _metric(ref, section, label, ticker, value, fmt, key=None, flagged=False, fallback_comment="",
-            thresholds=None, extra_note="", misleading=False, owner_only=False):
+            thresholds=None, extra_note="", misleading=False, feature_switch=None):
     """thresholds: normally left None, in which case this pulls the
     workbook's own thresholds for `label` (if any) - pass an explicit list
     of (lo, hi, color, band_label) tuples here only for a metric that has
@@ -700,12 +700,20 @@ def _metric(ref, section, label, ticker, value, fmt, key=None, flagged=False, fa
     renders red. False by default; every existing caller is
     unaffected.
 
-    owner_only (TASK 104, 18 Dec 2026): render_section() hides this
-    metric entirely from a non-owner viewer (its own INCREMENTAL_
-    MARGIN_LIVE-off default) - the caller decides True/False per
-    metric by reading its own feature switch, this function just
-    carries the result through. False by default; every existing
-    caller is unaffected."""
+    feature_switch (TASK 104, 18 Dec 2026; replaces an earlier
+    owner_only=bool design per Director review): the NAME of an
+    env-var switch (e.g. "INCREMENTAL_MARGIN_LIVE") gating public
+    visibility of this metric, or None for an ungated metric (the
+    default - every existing caller is unaffected). Deliberately NOT
+    resolved to a bool here: build_sections() is cached per-ticker for
+    24h, so baking in "is the switch on" at BUILD time would mean
+    flipping the switch has no visible effect until the next cache
+    rebuild, and this is cached independently of who's viewing, so a
+    boolean decided once could leak to the public or hide from the
+    owner depending on who happened to trigger that build. The tag
+    travels with the metric; every actual reader calls this module's
+    own visible_metrics(metrics, is_owner) at DISPLAY time instead,
+    which reads the named env var live."""
     r = (ref.get(section) or {}).get(label)
     if thresholds is None:
         thresholds = r["thresholds"] if r else None
@@ -721,8 +729,38 @@ def _metric(ref, section, label, ticker, value, fmt, key=None, flagged=False, fa
         "values": {ticker: value},
         "flagged": bool(flagged),
         "misleading": bool(misleading),
-        "owner_only": bool(owner_only),
+        "feature_switch": feature_switch,
     }
+
+
+def visible_metrics(metrics, is_owner):
+    """Filters `metrics` (any build_sections()/compounder_data.json
+    section's own "metrics" list) for DISPLAY - TASK 104 Director
+    review (18 Dec 2026). A metric tagged with feature_switch=<ENV
+    VAR name> (see _metric()'s own docstring for why that tag, not a
+    precomputed bool, is what gets cached) is shown only when that
+    env var reads "1" right now, OR `is_owner` is True - read HERE,
+    every time this is called, never cached. A metric with no
+    feature_switch at all (every pre-existing metric) always passes
+    through unchanged.
+
+    EVERY reader that shows a build_sections()-shaped section's
+    metrics to anyone - a page, a spreadsheet/CSV export, a public
+    snapshot, or text handed to an AI model - must call this before
+    using that list, or an owner-only metric can leak to the public
+    (and conversely, flipping the switch on would have no visible
+    effect anywhere that instead baked in a stale decision). See
+    TASK 104's own report for the full audit of every such reader in
+    this codebase."""
+    if not metrics:
+        return metrics
+    out = []
+    for m in metrics:
+        switch = m.get("feature_switch")
+        if switch and not (is_owner or os.environ.get(switch, "0").strip() == "1"):
+            continue
+        out.append(m)
+    return out
 
 
 def _safe(fn, *args, **kwargs):
@@ -2329,6 +2367,11 @@ def _ebit_near_zero(operating_income, revenue):
 # matching the Director's own spec order.
 _IOM_REVENUE_BARELY_CHANGED_PCT = 0.05
 _IOM_SHARE_COUNT_CHANGE_PCT = 0.30
+# Director review (18 Dec 2026): a year's total_unusual_items is
+# "one-off" only when it's LARGE relative to that year's own
+# operating income - not merely nonzero (see _year_has_large_
+# unusual_items()'s own comment for the full root cause).
+_IOM_UNUSUAL_ITEMS_PCT = 0.10
 
 
 def incremental_operating_margin(bundle, ticker=None):
@@ -2422,11 +2465,25 @@ def incremental_operating_margin(bundle, ticker=None):
     else:
         year_rows = ebit_year_rows(bundle, is_financials)
 
-        def _year_is_estimated(year_label):
+        def _year_has_large_unusual_items(year_label, oi_value):
+            # Director review (18 Dec 2026): "unverified"/"no_data"
+            # mean the pretax reconciliation couldn't run or didn't
+            # match - NOT that this year's operating income is a
+            # one-off/estimate (ebit_year_rows()'s own docstring says
+            # total_unusual_items is diagnostic only). Most real
+            # companies report SOME small unusual item, so the
+            # original "any nonzero total_unusual_items" check fired
+            # for almost everyone. Now flags only when the unusual
+            # item is itself LARGE relative to that year's own
+            # operating income (>10%) - year_status is never
+            # consulted at all any more.
             row = year_rows.get(year_label) or {}
-            return row.get("year_status") in ("unverified", "no_data") or bool(row.get("total_unusual_items"))
+            unusual = row.get("total_unusual_items")
+            if not unusual or not oi_value:
+                return False
+            return abs(unusual) > _IOM_UNUSUAL_ITEMS_PCT * abs(oi_value)
 
-        if _year_is_estimated(latest_year) or _year_is_estimated(compare_year):
+        if _year_has_large_unusual_items(latest_year, oi_latest) or _year_has_large_unusual_items(compare_year, oi_compare):
             misleading, note = True, "Operating profit includes one-off items."
         else:
             balance = bundle.get("balance")
@@ -3765,12 +3822,12 @@ def _build_fundamentals(bundle, ticker, ref):
     metrics = []
 
     def add(label, value, fmt, key=None, flagged=False, fallback="", thresholds=None,
-             extra_note="", misleading=False, owner_only=False):
+             extra_note="", misleading=False, feature_switch=None):
         if value is None:
             return
         metrics.append(_metric(ref, "Fundamentals", label, ticker, value, fmt, key=key, flagged=flagged,
                                 fallback_comment=fallback, thresholds=thresholds,
-                                extra_note=extra_note, misleading=misleading, owner_only=owner_only))
+                                extra_note=extra_note, misleading=misleading, feature_switch=feature_switch))
 
     # Earning Yield: trailing_eps/price rather than net_income/mcap.
     #
@@ -3869,7 +3926,16 @@ def _build_fundamentals(bundle, ticker, ref):
     # only by default, same convention as TOP200_RECENT_BADGE_LIVE)
     # gates PUBLIC visibility only - the value is always computed here
     # so an owner viewing with the switch off still sees it.
-    _incremental_margin_live = os.environ.get("INCREMENTAL_MARGIN_LIVE", "0").strip() == "1"
+    #
+    # Director review (18 Dec 2026): the switch is NEVER read here any
+    # more - build_sections() is cached per-ticker for 24h, so deciding
+    # "is the switch on" at BUILD time meant flipping it had no visible
+    # effect until the next cache rebuild (and whoever happened to
+    # trigger that rebuild decided visibility for every OTHER viewer
+    # too). The metric is now tagged with feature_switch= (see
+    # _metric()'s own docstring) and every real reader calls this
+    # module's own visible_metrics(metrics, is_owner) at DISPLAY time
+    # instead, which reads the env var live.
     _iom = incremental_operating_margin(bundle, ticker=ticker)
     if _iom["value"] is not None:
         _iom_cm = _iom["current_margin"]
@@ -3896,7 +3962,7 @@ def _build_fundamentals(bundle, ticker, ref):
             thresholds=_iom_thresholds,
             misleading=_iom["misleading"],
             extra_note=(_iom["note"] or ""),
-            owner_only=not _incremental_margin_live,
+            feature_switch="INCREMENTAL_MARGIN_LIVE",
             fallback="How much of each extra dollar of sales became extra operating profit, "
                       f"from FY{_iom['years_used'][1]} to FY{_iom['years_used'][0]}.")
     add("Income Tax Expense", tax_provision, "cur")

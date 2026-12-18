@@ -51,6 +51,7 @@ import pandas as pd
 
 import auto_compounder_engine as ace
 import compounder_ui
+import data_export_engine
 import top100_render as tr
 
 passed = 0
@@ -67,13 +68,16 @@ def check(label, condition):
         print(f"  FAIL: {label}")
 
 
-def _bundle(oi, rev, shares=None, info=None, verified=True, n_years=4):
+def _bundle(oi, rev, shares=None, info=None, verified=True, n_years=4, unusual=None):
     """4 (or fewer, via n_years) annual columns, newest-first:
     2026, 2025, 2024, 2023. `verified=True` adds a matching Pretax
     Income row (net_interest=other_income=0) so year_status comes
     back "matches_oi" for every year - a clean, non-misleading
     baseline every test starts from unless it specifically wants the
-    "operating income is estimated" misleading case."""
+    "operating income is estimated" misleading case. `unusual`
+    (optional): per-year Total Unusual Items values, same order/length
+    as oi/rev - only added when the pretax rows are also present
+    (verified=True), matching a real filing's own shape."""
     cols = [f"{y}-12-31" for y in ("2026", "2025", "2024", "2023")][:n_years]
     data = {}
     for i in range(min(len(oi), n_years)):
@@ -82,6 +86,8 @@ def _bundle(oi, rev, shares=None, info=None, verified=True, n_years=4):
             row["Pretax Income"] = oi[i]
             row["Net Non Operating Interest Income Expense"] = 0.0
             row["Other Income Expense"] = 0.0
+        if unusual is not None and i < len(unusual):
+            row["Total Unusual Items"] = unusual[i]
         data[cols[i]] = row
     income = pd.DataFrame(data)
     balance = None
@@ -173,15 +179,44 @@ r = ace.incremental_operating_margin(_bundle([80, 140, 120, 100], [700, 950, 900
 check(f"[4b] revenue fell -> misleading, correct note - got {r['note']!r}",
       r["misleading"] is True and r["note"] == "Sales fell; read as profit lost per dollar of sales lost.")
 
-# [4c] operating income flagged as estimated/one-off (no Pretax Income
-# row at all for the comparison year -> year_status="no_data").
-_b4c = _bundle([150, 140, 120, 100], [1000, 950, 900, 800], verified=True)
-# Knock out the comparison year's own Pretax Income so ebit_year_rows()
-# can't verify it (still leaves revenue/OI themselves intact).
-_b4c["income"].loc["Pretax Income", "2023-12-31"] = None
-r = ace.incremental_operating_margin(_b4c, ticker="T4C")
-check(f"[4c] comparison year's operating income unverified (no_data) -> misleading, correct note - got {r['note']!r}",
+# [4c] Director review (18 Dec 2026): the one-off-items check is no
+# longer year_status-based (year_status is never consulted at all) -
+# it only fires when a year's own Total Unusual Items is LARGE (>10%)
+# relative to that year's own Operating Income. Four required cases:
+# a small (2%) unusual item gives no note; a large (25%) one gives the
+# note; missing Pretax Income rows entirely give no note (confirms
+# year_status plays no part); the merger note still fires when there's
+# no one-off present at all.
+
+# [4c-i] small unusual item (2% of that year's own OI) -> NOT misleading.
+_b4c_small = _bundle([150, 140, 120, 100], [1000, 950, 900, 800], unusual=[3.0, 0.0, 0.0, 0.0])
+r = ace.incremental_operating_margin(_b4c_small, ticker="T4Ci")
+check(f"[4c-i] unusual item = 2% of OI -> no one-off note - got misleading={r['misleading']}, note={r['note']!r}",
+      r["misleading"] is False and r["note"] is None)
+
+# [4c-ii] large unusual item (25% of that year's own OI) -> misleading,
+# one-off note fires.
+_b4c_large = _bundle([150, 140, 120, 100], [1000, 950, 900, 800], unusual=[37.5, 0.0, 0.0, 0.0])
+r = ace.incremental_operating_margin(_b4c_large, ticker="T4Cii")
+check(f"[4c-ii] unusual item = 25% of OI -> one-off note fires - got {r['note']!r}",
       r["misleading"] is True and r["note"] == "Operating profit includes one-off items.")
+
+# [4c-iii] Pretax Income rows missing entirely (verified=False, so
+# ebit_year_rows() returns year_status="no_data" for every year) ->
+# still NOT misleading, confirming year_status is never consulted.
+_b4c_nodata = _bundle([150, 140, 120, 100], [1000, 950, 900, 800], verified=False)
+r = ace.incremental_operating_margin(_b4c_nodata, ticker="T4Ciii")
+check(f"[4c-iii] no Pretax Income rows at all (year_status='no_data') -> no one-off note - "
+      f"got misleading={r['misleading']}, note={r['note']!r}",
+      r["misleading"] is False and r["note"] is None)
+
+# [4c-iv] the merger/share-count note still fires correctly when there
+# is no one-off present at all (same fixture as [4d] below, exercised
+# here explicitly against the one-off check too).
+_b4c_merger = _bundle([150, 140, 120, 100], [1000, 950, 900, 800], shares=[150, 140, 130, 100])
+r = ace.incremental_operating_margin(_b4c_merger, ticker="T4Civ")
+check(f"[4c-iv] no one-off present, but share count changed >30% -> merger note still fires - got {r['note']!r}",
+      r["misleading"] is True and r["note"] == "Company size changed a lot, possibly through a merger.")
 
 # [4d] share count changed by more than 30% over the period (no other
 # misleading condition fires first).
@@ -239,11 +274,13 @@ check("[6b] the function never reads info['currency']/info['financialCurrency'] 
 
 
 # ======================================================================
-# PART 7: Deep Dive wiring - owner_only/misleading/thresholds land
-# correctly on the metric dict add()/_metric() build, and render_
-# section()/band_gauge() honour them.
+# PART 7: Deep Dive wiring - feature_switch/misleading/thresholds land
+# correctly on the metric dict add()/_metric() build (Director review,
+# 18 Dec 2026: replaces the earlier owner_only=bool design - the TAG
+# travels with the metric, resolved only at display time by
+# visible_metrics()), and render_section()/band_gauge() honour them.
 # ======================================================================
-print("PART 7: Deep Dive wiring (owner_only, misleading rendering, thresholds)")
+print("PART 7: Deep Dive wiring (feature_switch/visible_metrics, misleading rendering, thresholds)")
 
 
 def _fundamentals_bundle():
@@ -280,23 +317,42 @@ def _build_sections_with_switch(switch_on):
 
 _sections_off = _build_sections_with_switch(False)
 _iom_metric_off = next(m for m in _sections_off["Fundamentals"]["metrics"] if m["label"] == "Incremental Operating Margin")
-check(f"[7a] switch OFF -> metric's own owner_only=True - got {_iom_metric_off['owner_only']}",
-      _iom_metric_off["owner_only"] is True)
+check(f"[7a] the metric's own feature_switch tag is always 'INCREMENTAL_MARGIN_LIVE', regardless of the "
+      f"switch's state AT BUILD TIME (it's a static tag, never resolved to a bool at build time) - "
+      f"got {_iom_metric_off['feature_switch']!r}",
+      _iom_metric_off["feature_switch"] == "INCREMENTAL_MARGIN_LIVE")
 check("[7b] the value/colour are still computed (an owner viewing with the switch off still sees real data)",
       _iom_metric_off["values"]["DDTEST"] == 0.25 and _iom_metric_off["thresholds"][2][2] == "green")
 
 _sections_on = _build_sections_with_switch(True)
 _iom_metric_on = next(m for m in _sections_on["Fundamentals"]["metrics"] if m["label"] == "Incremental Operating Margin")
-check(f"[7c] switch ON -> metric's own owner_only=False - got {_iom_metric_on['owner_only']}",
-      _iom_metric_on["owner_only"] is False)
+check(f"[7c] switch ON at build time -> the tag is STILL the same string (build time never decides "
+      f"visibility) - got {_iom_metric_on['feature_switch']!r}",
+      _iom_metric_on["feature_switch"] == "INCREMENTAL_MARGIN_LIVE")
 os.environ.pop("INCREMENTAL_MARGIN_LIVE", None)
 
-# [7d]/[7e]: render_section() filters an owner_only metric for a non-
-# owner, keeps it for the owner.
+# [7c2]: auto_compounder_engine.visible_metrics() itself - the single
+# shared helper every reader (render_section(), the CSV/Excel export,
+# the AI Ask box context, _checklist_metric_value()) must call at
+# DISPLAY time, live, never cached.
+_vm_metrics = [_iom_metric_off, {"key": "x", "label": "Other metric", "feature_switch": None, "values": {"DDTEST": 5.0}}]
+os.environ.pop("INCREMENTAL_MARGIN_LIVE", None)
+check("[7c2-off] switch off, is_owner=False -> the gated metric is dropped, the ungated one stays",
+      ace.visible_metrics(_vm_metrics, False) == [_vm_metrics[1]])
+check("[7c2-owner] switch off, is_owner=True -> the owner sees BOTH metrics",
+      ace.visible_metrics(_vm_metrics, True) == _vm_metrics)
+os.environ["INCREMENTAL_MARGIN_LIVE"] = "1"
+check("[7c2-on] switch ON, is_owner=False -> the public now sees BOTH metrics too, with NO cache "
+      "rebuild - this is the exact SAME already-built metrics list, re-filtered live",
+      ace.visible_metrics(_vm_metrics, False) == _vm_metrics)
+os.environ.pop("INCREMENTAL_MARGIN_LIVE", None)
+
+# [7d]/[7e]: render_section() filters a feature_switch-gated metric for
+# a non-owner (switch off), keeps it for the owner.
 _fake_section = {"Fundamentals": {"metrics": [
     dict(_iom_metric_off, values={"DDTEST": 0.25}),
     {"key": "x", "label": "Other metric", "comment": "", "format": "cur",
-     "thresholds": None, "values": {"DDTEST": 5.0}, "flagged": False, "misleading": False, "owner_only": False},
+     "thresholds": None, "values": {"DDTEST": 5.0}, "flagged": False, "misleading": False, "feature_switch": None},
 ]}}
 with mock.patch.object(compounder_ui, "st") as _fake_st, \
      mock.patch.object(compounder_ui, "_cp_is_owner", return_value=False):
@@ -305,7 +361,7 @@ with mock.patch.object(compounder_ui, "st") as _fake_st, \
     _fake_st.expander = mock.MagicMock()
     compounder_ui.render_section(_fake_section, "DDTEST", "Fundamentals", lang="en")
 _markdown_calls = "".join(str(c) for c in _fake_st.markdown.call_args_list)
-check("[7d] non-owner viewer: the owner_only IOM metric's own label never reaches st.markdown at all",
+check("[7d] non-owner viewer, switch off: the gated IOM metric's own label never reaches st.markdown at all",
       "Incremental Operating Margin" not in _markdown_calls)
 
 with mock.patch.object(compounder_ui, "st") as _fake_st2, \
@@ -316,8 +372,26 @@ with mock.patch.object(compounder_ui, "st") as _fake_st2, \
     _fake_st2.expander = mock.MagicMock()
     compounder_ui.render_section(_fake_section, "DDTEST", "Fundamentals", lang="en")
 _band_gauge_labels = [c.args[0] for c in _fake_band_gauge.call_args_list]
-check("[7e] owner viewer: band_gauge() IS called for the IOM metric",
+check("[7e] owner viewer: band_gauge() IS called for the IOM metric regardless of switch state",
       "Incremental Operating Margin" in _band_gauge_labels)
+
+# [7h]/[7i]: switch ON -> render_section() now shows the metric to a
+# NON-owner too, using the SAME already-built _fake_section dict (no
+# rebuild needed) - proves the "appears with no cache rebuild" half of
+# the Director's requirement end-to-end through the real render path.
+os.environ["INCREMENTAL_MARGIN_LIVE"] = "1"
+with mock.patch.object(compounder_ui, "st") as _fake_st_swon, \
+     mock.patch.object(compounder_ui, "band_gauge") as _fake_band_gauge_swon, \
+     mock.patch.object(compounder_ui, "_cp_is_owner", return_value=False):
+    _fake_st_swon.markdown = mock.Mock()
+    _fake_st_swon.columns = mock.Mock(return_value=[mock.MagicMock(), mock.MagicMock(), mock.MagicMock(), mock.MagicMock()])
+    _fake_st_swon.expander = mock.MagicMock()
+    compounder_ui.render_section(_fake_section, "DDTEST", "Fundamentals", lang="en")
+_band_gauge_labels_swon = [c.args[0] for c in _fake_band_gauge_swon.call_args_list]
+check("[7h] switch ON, same pre-built section dict, non-owner viewer -> band_gauge() IS now called "
+      "for the IOM metric (no cache rebuild needed)",
+      "Incremental Operating Margin" in _band_gauge_labels_swon)
+os.environ.pop("INCREMENTAL_MARGIN_LIVE", None)
 
 # [7f]/[7g]: band_gauge()'s own misleading-rendering path (grey, no
 # colour, asterisk) - a real st.markdown call, checked for the grey
@@ -330,8 +404,88 @@ _markdown_html = _fake_st3.markdown.call_args_list[0].args[0]
 check("[7f] misleading=True renders the GREY colour (#8aa0b8), never the red flagged colour (#fb7185)",
       "#8aa0b8" in _markdown_html and "color:#fb7185;" not in _markdown_html)
 check("[7g] misleading=True still shows the asterisk", "*</span>" in _markdown_html)
-print("[task104_part7_deepdive_wiring] owner_only correctly gates visibility, the value is always computed, "
-      "and misleading renders grey+asterisk (never the red 'estimated' styling) OK")
+print("[task104_part7_deepdive_wiring] feature_switch tag correctly gates visibility via visible_metrics(), "
+      "the value is always computed, and misleading renders grey+asterisk (never the red 'estimated' "
+      "styling) OK")
+
+
+# ======================================================================
+# PART 7.5: Director review FIX 2's own required test list - "switch
+# off: the public sees it in no page, export, snapshot or AI context;
+# switch on: it appears with no cache rebuild; owner sees it either
+# way" - exercised against the CSV/Excel export, the AI Ask-box
+# context, and the defensive _checklist_metric_value() filter, using
+# the SAME already-built _sections_off dict throughout (no rebuild).
+# ======================================================================
+print("PART 7.5: export + AI-context + checklist readers (switch off/on, owner either way)")
+
+import app as _app7
+
+_section_for_export = _sections_off["Fundamentals"]
+
+# [7.5a]/[7.5b]: CSV/Excel export (_metric_rows()) - switch off.
+_rows_public_off = data_export_engine._metric_rows(_section_for_export, "DDTEST", is_owner=False)
+check("[7.5a] switch off, non-owner export: the gated IOM metric is ABSENT from the exported rows",
+      not any(r[0] == "Incremental Operating Margin" for r in _rows_public_off))
+_rows_owner_off = data_export_engine._metric_rows(_section_for_export, "DDTEST", is_owner=True)
+check("[7.5b] switch off, OWNER export: the metric IS present",
+      any(r[0] == "Incremental Operating Margin" for r in _rows_owner_off))
+
+# [7.5c]: switch ON, same pre-built section dict, non-owner export ->
+# the metric now appears too, with no cache rebuild.
+os.environ["INCREMENTAL_MARGIN_LIVE"] = "1"
+_rows_public_on = data_export_engine._metric_rows(_section_for_export, "DDTEST", is_owner=False)
+check("[7.5c] switch ON, non-owner export, same pre-built section dict -> the metric now appears "
+      "(no cache rebuild needed)",
+      any(r[0] == "Incremental Operating Margin" for r in _rows_public_on))
+os.environ.pop("INCREMENTAL_MARGIN_LIVE", None)
+
+# [7.5d]/[7.5e]/[7.5f]: the AI Ask-box context (_research_note_
+# flatten_sections() / _dd_ask_context()) - switch off for a non-owner,
+# present for the owner, appears for the public once the switch is on.
+_acv_for_ai = {"Fundamentals": _section_for_export}
+_ai_text_public_off = _app7._research_note_flatten_sections(_acv_for_ai, "DDTEST", is_owner=False)
+check("[7.5d] switch off, non-owner AI context: the gated IOM metric's label never appears",
+      "Incremental Operating Margin" not in _ai_text_public_off)
+_ai_text_owner_off = _app7._research_note_flatten_sections(_acv_for_ai, "DDTEST", is_owner=True)
+check("[7.5e] switch off, OWNER AI context: the metric's label IS present",
+      "Incremental Operating Margin" in _ai_text_owner_off)
+os.environ["INCREMENTAL_MARGIN_LIVE"] = "1"
+_ai_text_public_on = _app7._research_note_flatten_sections(_acv_for_ai, "DDTEST", is_owner=False)
+check("[7.5f] switch ON, non-owner AI context, same pre-built section dict -> the metric's label "
+      "now appears (no cache rebuild needed)",
+      "Incremental Operating Margin" in _ai_text_public_on)
+os.environ.pop("INCREMENTAL_MARGIN_LIVE", None)
+
+# [7.5g]: the full _dd_ask_context() wrapper (Fair Value stripped,
+# is_owner threaded through) never leaks the gated metric to a
+# non-owner while the switch is off.
+_dd_fake = {"ticker": "DDTEST", "name": "Director Test Co", "price": 100.0, "currency": "USD"}
+_ask_ctx_public_off = _app7._dd_ask_context(_dd_fake, acv_sections=_acv_for_ai, is_owner=False)
+check("[7.5g] _dd_ask_context(), switch off, non-owner -> the gated metric is absent from the "
+      "full Ask-box context text",
+      "Incremental Operating Margin" not in _ask_ctx_public_off)
+_ask_ctx_owner_off = _app7._dd_ask_context(_dd_fake, acv_sections=_acv_for_ai, is_owner=True)
+check("[7.5h] _dd_ask_context(), switch off, OWNER -> the metric IS present",
+      "Incremental Operating Margin" in _ask_ctx_owner_off)
+
+# [7.5i]/[7.5j]: _checklist_metric_value()'s defensive filtering - even
+# though no real caller currently requests this label, a future one
+# that did would still be correctly gated by is_owner.
+_checklist_sections = {"Fundamentals": _section_for_export}
+_checklist_public = _app7._checklist_metric_value(
+    _checklist_sections, "Fundamentals", "Incremental Operating Margin", "DDTEST", is_owner=False)
+check("[7.5i] _checklist_metric_value(), switch off, non-owner -> returns None (defensively gated), "
+      f"even though no real caller requests this label today - got {_checklist_public!r}",
+      _checklist_public is None)
+_checklist_owner = _app7._checklist_metric_value(
+    _checklist_sections, "Fundamentals", "Incremental Operating Margin", "DDTEST", is_owner=True)
+check(f"[7.5j] _checklist_metric_value(), switch off, OWNER -> the real value IS returned - got {_checklist_owner!r}",
+      _checklist_owner == 0.25)
+print("[task104_part7.5_reader_audit] every FIX-2-named reader (render_section, CSV/Excel export, the AI "
+      "Ask-box context, and the defensive _checklist_metric_value filter) correctly hides the gated metric "
+      "from a non-owner while the switch is off, shows it to the owner regardless, and reveals it to the "
+      "public the instant the switch flips on - with NO cache rebuild anywhere - OK")
 
 
 # ======================================================================
