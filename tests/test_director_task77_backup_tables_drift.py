@@ -80,7 +80,8 @@ _SCHEMA_MODULES = [
     ("alert_store", "_conn"), ("bill_check_engine", "_conn"),
     ("blog_comments_store", "_conn"), ("blog_store", "_conn"),
     ("card_blurb_store", "_conn"), ("checklist_store", "_conn"),
-    ("comment_triage_store", "_conn"), ("compare_lists_store", "_conn"),
+    ("comment_triage_store", "_conn"), ("commodities_store", "_conn"),
+    ("compare_lists_store", "_conn"),
     ("compare_notes_store", "_conn"), ("email_auth", "_conn"),
     ("etf_insights", "_conn"), ("explain_cache_store", "_conn"),
     ("follow_store", "_conn"), ("fx_decision_store", "_conn"),
@@ -200,8 +201,12 @@ _HISTORY_EXPECTED = {
 }
 check("BACKUP_TABLES['HISTORY'] is exactly the Director's named set",
       set(dbe.BACKUP_TABLES["HISTORY"]) == _HISTORY_EXPECTED)
-check("BACKUP_TABLES['AI'] is exactly ['top100_scores']",
-      dbe.BACKUP_TABLES["AI"] == ["top100_scores"])
+check("BACKUP_TABLES['AI'] contains top100_scores plus TASK 105's own commodities "
+      "driver/label/commentary/log tables",
+      set(dbe.BACKUP_TABLES["AI"]) == {
+          "top100_scores", "commodities_drivers", "commodities_label_state",
+          "commodities_commentary", "commodities_change_log", "commodities_refresh_runs",
+      })
 
 _ANALYTICS_EXPECTED = {
     "page_views", "daily_visitor_hashes", "daily_human_hashes",

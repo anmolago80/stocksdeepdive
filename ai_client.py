@@ -51,6 +51,17 @@ HAIKU_OUTPUT_USD_PER_MTOK = 5.00
 SONNET_INPUT_USD_PER_MTOK = 2.00
 SONNET_OUTPUT_USD_PER_MTOK = 10.00
 
+# TASK 105 (Commodities, 18 Dec 2026): the first-ever Batch API caller
+# in this codebase (see commodities_engine.py). The Batch API prices
+# every model at half its normal per-token rate - a genuinely
+# different pricing tier from MODEL_SONNET above, not an alias for
+# it, so it gets its own model string and its own pricing constants
+# rather than reusing SONNET_*_USD_PER_MTOK. Half of Sonnet's own
+# $2.00 input / $10.00 output per million tokens.
+COMMODITIES_MODEL = "claude-sonnet-5-5"
+COMMODITIES_INPUT_USD_PER_MTOK = SONNET_INPUT_USD_PER_MTOK / 2
+COMMODITIES_OUTPUT_USD_PER_MTOK = SONNET_OUTPUT_USD_PER_MTOK / 2
+
 # The one required label (master AI-readiness instruction: "every
 # AI-written block visibly labelled") every AI-written block on the
 # site shows itself under - defined once here so its wording can never
@@ -76,13 +87,28 @@ def available():
     return True
 
 
-def estimate_cost_usd(model, input_tokens, output_tokens):
+def estimate_cost_usd(model, input_tokens, output_tokens, batch=False):
+    """`batch=True` applies the Batches API's own 50% discount - ONLY
+    correct to pass when the call actually went through client.
+    messages.batches.create()/results(), never a synchronous ask()
+    call (see commodities_engine.py's own two call paths: the real
+    weekly job batches every commodity in one Batches API submission,
+    batch=True; the admin test's on-demand button uses the plain
+    synchronous endpoint for an immediate result, batch=False, at
+    COMMODITIES_MODEL's own FULL price - which TASK 105's own spec
+    defines as identical to MODEL_SONNET's $2.00/$10.00, the batch
+    price being exactly half of that same number)."""
     if model == MODEL_HAIKU:
         return ((input_tokens or 0) / 1_000_000) * HAIKU_INPUT_USD_PER_MTOK + \
                ((output_tokens or 0) / 1_000_000) * HAIKU_OUTPUT_USD_PER_MTOK
     if model == MODEL_SONNET:
         return ((input_tokens or 0) / 1_000_000) * SONNET_INPUT_USD_PER_MTOK + \
                ((output_tokens or 0) / 1_000_000) * SONNET_OUTPUT_USD_PER_MTOK
+    if model == COMMODITIES_MODEL:
+        in_rate = COMMODITIES_INPUT_USD_PER_MTOK if batch else SONNET_INPUT_USD_PER_MTOK
+        out_rate = COMMODITIES_OUTPUT_USD_PER_MTOK if batch else SONNET_OUTPUT_USD_PER_MTOK
+        return ((input_tokens or 0) / 1_000_000) * in_rate + \
+               ((output_tokens or 0) / 1_000_000) * out_rate
     return 0.0
 
 

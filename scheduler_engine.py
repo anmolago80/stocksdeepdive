@@ -2252,6 +2252,58 @@ def _rising_stars_trigger_due(state, now, hour=0, minute=30):
     return now >= gate
 
 
+_COMMODITIES_HOUR = 2
+_COMMODITIES_MINUTE = 0
+
+
+def _commodities_trigger_due(state, now, hour=_COMMODITIES_HOUR, minute=_COMMODITIES_MINUTE):
+    """TASK 105 (Commodities, 18 Dec 2026) - True on the first tick
+    each UTC calendar day at/after hour:minute, if today's run hasn't
+    already happened. Unlike _top100_trigger_due()/_rising_stars_
+    trigger_due() above, this is a genuinely standalone daily job -
+    its own data source (Yahoo futures/proxy tickers via commodities_
+    engine.py), with NO dependency on the main nightly scan completing
+    first - so it's gated purely by wall-clock time, never another
+    job's own pending_for flag. 02:00 UTC is clear of the main scan's
+    usual window and well before the Top 100/Rising Stars jobs."""
+    today = now.strftime("%Y-%m-%d")
+    if state.get("last_commodities_date") == today:
+        return False
+    gate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return now >= gate
+
+
+def _run_commodities_job_if_due(state, now, log, log_error=None):
+    """Fetches every commodity's price and checks every commodity's
+    weekly AI-refresh cadence (commodities_engine.run_nightly_job() -
+    see that function's own docstring; it isolates every per-commodity
+    failure internally, same as every other once-a-night job in this
+    module). Own lock ("commodities"), never colliding with top100/
+    rising_stars/backup/volume_check above - a failure here can never
+    affect any other job, and a page visit never reaches any of this
+    (commodities_render.py only ever reads commodities_store.py)."""
+    log_error = log_error or log
+    if not _commodities_trigger_due(state, now):
+        return
+    today = now.strftime("%Y-%m-%d")
+    if not _acquire_job_lock("commodities", log):
+        log("[scheduler] Commodities job skipped - another process already holds the lock")
+        return
+    try:
+        import commodities_engine
+        log(f"[scheduler] Commodities job due for {today}")
+        _record_job("commodities", log,
+                    lambda lg: commodities_engine.run_nightly_job(now=now, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_commodities_date"] = today
+        _save_state(state)
+    except Exception as e:
+        log_error(f"[scheduler] Commodities job failed: {e}")
+    finally:
+        _release_job_lock("commodities")
+
+
 def _run_rising_stars_job_if_due(state, now, cfg, log, log_error=None):
     """Extracted so it's directly testable, same "extract so it's
     testable" pattern _run_top100_job_if_due() above already
@@ -4978,6 +5030,13 @@ def _loop(log):
                 # above - see _run_rising_stars_job_if_due()'s own
                 # docstring.
                 _run_rising_stars_job_if_due(state, now, cfg, log, log_error=_log_error)
+
+                # TASK 105 (Director-directed, 18 Dec 2026) - the
+                # Commodities tab's own nightly price fetch + weekly AI
+                # refresh check: a standalone daily job, own lock, no
+                # dependency on the main scan - see _run_commodities_
+                # job_if_due()'s own docstring.
+                _run_commodities_job_if_due(state, now, log, log_error=_log_error)
 
                 # Top 100 Commit 2 (25 Sep 2026, owner-reported): hourly
                 # poll for a pending AI-scoring batch, independent of

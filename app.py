@@ -84,6 +84,9 @@ import blog_render
 import compounder_ui
 from compounder_ui import sdd_plotly_chart
 import top100_render
+import commodities_config
+import commodities_render
+import commodities_store
 import currency_risk_render
 import currency_risk_engine
 import currency_view_engine
@@ -4092,6 +4095,12 @@ def _render_app_nav_items(lang, current=None, key_prefix="nav", layout="row"):
     # a tab that errors for them.
     if top100_render.TOP100_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
         _primary_items.append(("top100", i18n.t("nav.top100", lang), PG_TOP100))
+    # TASK 105 (Director-directed, 18 Dec 2026) - Commodities, main
+    # tab right after Top 200, same COMMODITIES_PUBLIC/owner visibility
+    # gate shape as TOP100_PUBLIC just above (see page_commodities()'s
+    # own docstring for why).
+    if commodities_render.COMMODITIES_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
+        _primary_items.append(("commodities", i18n.t("nav.commodities", lang), PG_COMMODITIES))
     _primary_items += [
         ("comparison", i18n.t("nav.comparison", lang), PG_COMPARISON),
         ("portfolio", i18n.t("nav.portfolio", lang), PG_PORTFOLIO),
@@ -4391,6 +4400,14 @@ def _render_mobile_bottom_nav(lang, current=None):
         _sheet_items.append(
             ("top100", "\U0001F3C6", i18n.t("nav.top100", lang).replace("\U0001F3C6 ", "", 1),
              i18n.t("nav.more_top100_desc", lang), "/top-100")
+        )
+    # TASK 105 (18 Dec 2026) - same COMMODITIES_PUBLIC/owner gate as
+    # the desktop tab, placed right after Top 100's own sheet entry
+    # (mirrors its position in _primary_items).
+    if commodities_render.COMMODITIES_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
+        _sheet_items.append(
+            ("commodities", "\U0001FAA8", i18n.t("nav.commodities", lang),
+             i18n.t("nav.more_commodities_desc", lang), "/commodities")
         )
     # Sheet contents after Top 100 (if shown): Research/Compare/Blog
     # (desktop's own primary tabs, in the same order _primary_items
@@ -26940,6 +26957,43 @@ def page_top100():
     top100_render.render_top100_page(lang=_top100_lang)
 
 
+def page_commodities():
+    """TASK 105 (Director-directed, 18 Dec 2026) - the Commodities
+    tab. Same "*_render.py owns markup, app.py owns the page function/
+    owner gate/sign-in wall" split page_top100() above uses, and the
+    SAME COMMODITIES_PUBLIC gate shape as that function's own TOP100_
+    PUBLIC check - unset/false (the default) means owner-only until
+    the owner has reviewed the feature and flips the switch, exactly
+    matching TOP100_PUBLIC's own rollout convention. A direct URL/
+    state-manipulation attempt still hits this exact page-function-
+    level check, never only whether the nav tab itself is shown.
+
+    ?c=<key> routes to the full view for one commodity (commodities_
+    render.render_full_view()); no/unknown key falls back to the
+    overview grid (commodities_render.render_overview()) - never an
+    error, per the spec's own "Unknown values go back to the overview
+    without an error" instruction."""
+    _content_page_shell("\U0001FAA8 Commodities", current="commodities")
+    _bump_page_view("commodities")
+
+    if not commodities_render.COMMODITIES_PUBLIC:
+        _owner_ok = ai_gate.is_owner(paywall_engine.current_user_email())
+        if not _owner_ok:
+            st.error("This page isn't available.")
+            return
+
+    _commodities_lang = st.session_state.get("lang", "en")
+    if _signin_wall_blocked("commodities"):
+        _render_signin_wall_prompt(_commodities_lang, "commodities")
+        return
+
+    _c_key = st.query_params.get("c")
+    if _c_key and _c_key in commodities_config.COMMODITIES_BY_KEY:
+        commodities_render.render_full_view(_c_key, lang=_commodities_lang)
+    else:
+        commodities_render.render_overview(lang=_commodities_lang)
+
+
 def _resolve_ticker_mos_currency_live(ticker):
     """Fix (Director, 6 Oct 2026, PART A of instruction_portfolio_
     scoring_and_currency_table.md - STEP A1, then amended by the
@@ -34351,6 +34405,202 @@ def _render_incremental_margin_admin_test_panel():
     st.code(_incremental_margin_admin_summary_text(_iom_result), language=None)
 
 
+def _is_owner_for_commodities_admin():
+    """Deferred, FAIL-CLOSED owner check - same shape as
+    _is_owner_for_incremental_margin_test() above."""
+    try:
+        return bool(ai_gate.is_owner(paywall_engine.current_user_email()))
+    except Exception:
+        return False
+
+
+_COMMODITIES_ADMIN_COMMENTARY_TEST_KEYS = ("gold", "copper", "brent_oil")
+
+
+def _commodities_admin_refusal_reason():
+    """None if a Commodities admin action may run right now; otherwise
+    a short, owner-facing string naming why. Same lock-held check as
+    _incremental_margin_admin_refusal_reason() above."""
+    try:
+        import scheduler_engine
+        import time as _time
+        payload = scheduler_engine._read_lock_payload(
+            scheduler_engine._lock_path(admin_data_audit.NIGHTLY_LOCK_JOB_NAME)
+        )
+        if payload is not None:
+            age = _time.time() - payload.get("heartbeat", 0)
+            if age < scheduler_engine._JOB_LOCK_HEARTBEAT_STALE_SECONDS:
+                return "A nightly scan lock is currently held (fresh heartbeat) - refusing to run. Try again shortly."
+    except Exception:
+        pass
+    return None
+
+
+def _run_commodities_admin_price_check():
+    """TASK 105 (Director-directed, 18 Dec 2026; TASK 105 item 3 fix,
+    19 Dec 2026) - "Check prices": reads commodities_store's own
+    CURRENT cached price row for every commodity (never a live Yahoo
+    call of its own - the nightly job already does that fetch; this
+    just reports what's on file) and flags any gap (no row at all, a
+    saved error, or no real price value). A gap always leads with the
+    exact same "Price not available" wording the public page itself
+    shows (commodities_engine.price_stats()'s own reason string) -
+    the Director's own instruction that a dead futures ticker (no
+    company-share fallback - see commodities_config.py's own
+    docstring) must say so plainly here too, not just on the public
+    page - with the underlying raw detail kept alongside for
+    diagnosis. Returns {"rows": [...], "run_at_utc": "..."}."""
+    rows = []
+    for commodity in commodities_config.COMMODITIES:
+        key = commodity["key"]
+        row = commodities_store.get_prices(key)
+        if row is None:
+            rows.append({
+                "key": key, "name": commodity["name"], "ticker_used": None,
+                "is_proxy": False, "latest_date": None, "latest_price": None,
+                "gap": "Never fetched yet.",
+            })
+            continue
+        detail = row.get("error") or (None if row.get("latest_daily_price") is not None else "no price value on file")
+        gap = f"Price not available ({detail})" if detail else None
+        rows.append({
+            "key": key, "name": commodity["name"], "ticker_used": row.get("ticker_used"),
+            "is_proxy": row.get("is_proxy"), "latest_date": row.get("latest_daily_date"),
+            "latest_price": row.get("latest_daily_price"), "gap": gap,
+        })
+    return {"rows": rows, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+
+
+def _run_commodities_admin_commentary_test():
+    """"Run commentary test" (Gold, Copper, Brent oil) - a REAL AI
+    refresh for exactly these 3 commodities (commodities_engine.
+    run_commodity_refresh(), the SAME function the real weekly job
+    calls - never a separate copy), so the owner sees real cost,
+    real headlines, and exactly what driver_engine accepted, rejected
+    or changed, before ever turning INCREMENTAL-style switches on for
+    the public. Returns {"results": {key: run_commodity_refresh()'s
+    own return dict}, "run_at_utc": "..."}."""
+    import commodities_engine
+    results = {}
+    for key in _COMMODITIES_ADMIN_COMMENTARY_TEST_KEYS:
+        try:
+            results[key] = commodities_engine.run_commodity_refresh(key)
+        except Exception as e:
+            results[key] = {"ok": False, "error": str(e)}
+    return {"results": results, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+
+
+def _commodities_admin_price_csv(rows):
+    import csv as _csv
+    import io as _io
+    buf = _io.StringIO()
+    writer = _csv.writer(buf)
+    writer.writerow(["Key", "Name", "Ticker used", "Is proxy", "Latest date", "Latest price", "Gap"])
+    for r in rows:
+        writer.writerow([r["key"], r["name"], r.get("ticker_used") or "", r.get("is_proxy"),
+                          r.get("latest_date") or "", r.get("latest_price"), r.get("gap") or ""])
+    return buf.getvalue()
+
+
+def _commodities_admin_summary_text(price_result, commentary_result):
+    lines = [f"Commodities admin test - prices checked {price_result['run_at_utc']} UTC"]
+    for r in price_result["rows"]:
+        if r.get("gap"):
+            lines.append(f"{r['name']}: GAP - {r['gap']}")
+        else:
+            lines.append(f"{r['name']}: {r['ticker_used']} ({'proxy' if r.get('is_proxy') else 'direct'}) "
+                         f"= {r['latest_price']} on {r['latest_date']}")
+    if commentary_result:
+        lines.append("")
+        lines.append(f"Commentary test - {commentary_result['run_at_utc']} UTC")
+        for key, res in commentary_result["results"].items():
+            if res.get("ok"):
+                log_lines = res.get("driver_log", []) + res.get("label_log", [])
+                lines.append(f"{key}: OK - " + ("; ".join(log_lines) if log_lines else "no changes"))
+            else:
+                lines.append(f"{key}: FAILED - {res.get('error')}")
+    return "\n".join(lines)
+
+
+def _render_commodities_admin_test_panel():
+    """Owner-only "Commodities" admin section (TASK 105, Director-
+    directed, 18 Dec 2026, standing admin-test-before-public rule):
+    "Check prices" (every ticker, latest date, data gaps - read-only,
+    0 Yahoo calls of its own) and "Run commentary test" (Gold, Copper,
+    Brent oil - a REAL AI refresh via commodities_engine.run_
+    commodity_refresh(), showing cost/headlines/label/every driver
+    added/changed/dropped/rejected). Changes nothing public on its
+    own: COMMODITIES_PUBLIC/COMMODITIES_AI_LIVE still gate what a
+    non-owner ever sees - this panel only lets the owner see the real
+    result first. Refuses while a nightly scan lock is held."""
+    if not _is_owner_for_commodities_admin():
+        return
+    st.markdown("### Commodities")
+    st.caption(
+        "Owner-only, on demand - never runs automatically beyond the nightly/weekly "
+        "jobs. 'Check prices' reads what's currently on file for every commodity (no "
+        "new Yahoo call). 'Run commentary test' makes a REAL AI call for Gold, Copper "
+        "and Brent oil, with real cost. Refuses while a nightly scan lock is held."
+    )
+    _comm_reason = _commodities_admin_refusal_reason()
+    if _comm_reason:
+        st.info(_comm_reason)
+
+    if st.button("Check prices", key="admin_commodities_price_check_btn", disabled=bool(_comm_reason)):
+        if not _is_owner_for_commodities_admin():
+            st.error("This action isn't available.")
+        elif _commodities_admin_refusal_reason():
+            st.warning(_commodities_admin_refusal_reason())
+        else:
+            st.session_state["_commodities_admin_price_result"] = _run_commodities_admin_price_check()
+
+    _price_result = st.session_state.get("_commodities_admin_price_result")
+    if _price_result:
+        st.caption(f"Last checked: {_price_result['run_at_utc']} UTC")
+        _rows_html = [
+            "<tr>"
+            f"<td>{r['name']}</td><td>{r.get('ticker_used') or '-'}</td>"
+            f"<td>{'Proxy' if r.get('is_proxy') else 'Direct'}</td>"
+            f"<td>{r.get('latest_date') or '-'}</td><td>{r.get('latest_price') if r.get('latest_price') is not None else '-'}</td>"
+            f"<td>{r.get('gap') or 'OK'}</td>"
+            "</tr>"
+            for r in _price_result["rows"]
+        ]
+        st.markdown(_sdd_table(
+            ["Commodity", "Ticker used", "Direct/proxy", "Latest date", "Latest price", "Gap"], _rows_html,
+        ), unsafe_allow_html=True)
+
+    if st.button("Run commentary test (Gold, Copper, Brent oil)",
+                 key="admin_commodities_commentary_test_btn", disabled=bool(_comm_reason)):
+        if not _is_owner_for_commodities_admin():
+            st.error("This action isn't available.")
+        elif _commodities_admin_refusal_reason():
+            st.warning(_commodities_admin_refusal_reason())
+        else:
+            with st.spinner("Running a real AI commentary refresh for Gold, Copper, Brent oil..."):
+                st.session_state["_commodities_admin_commentary_result"] = _run_commodities_admin_commentary_test()
+
+    _commentary_result = st.session_state.get("_commodities_admin_commentary_result")
+    if _commentary_result:
+        st.caption(f"Last run: {_commentary_result['run_at_utc']} UTC")
+        for key, res in _commentary_result["results"].items():
+            if res.get("ok"):
+                st.success(f"{key}: OK")
+                for line in res.get("driver_log", []) + res.get("label_log", []):
+                    st.caption(f"- {line}")
+            else:
+                st.error(f"{key}: {res.get('error')}")
+
+    if _price_result:
+        st.download_button(
+            "Download CSV", data=_commodities_admin_price_csv(_price_result["rows"]),
+            file_name="commodities_admin_price_check.csv", mime="text/csv",
+            key="admin_commodities_price_csv_btn",
+        )
+        st.caption("Copyable summary for the Director:")
+        st.code(_commodities_admin_summary_text(_price_result, _commentary_result), language=None)
+
+
 def _render_resubmit_pause_panel():
     """Resubmission pause toggle (3 Oct 2026, owner-directed) - owner-
     only. Flips top100_engine.set_resubmit_paused(), which holds back
@@ -37737,6 +37987,11 @@ def page_admin_dashboard():
     # see _render_incremental_margin_admin_test_panel()'s own docstring.
     _render_incremental_margin_admin_test_panel()
 
+    # --- COMMODITIES admin test (TASK 105, Director-directed, 18 Dec
+    # 2026, standing admin-test-before-public rule) - see _render_
+    # commodities_admin_test_panel()'s own docstring.
+    _render_commodities_admin_test_panel()
+
     # --- A6: MARKET-CAP DISCOUNT-RATE TIERS, BULK ACROSS SAVED UNIVERSES
     # (27 Sep 2026, owner-directed, FINAL SPEC). DESIGN + DRY RUN ONLY -
     # answers the spec's "how many tickers across the saved universes
@@ -39367,6 +39622,10 @@ PG_TOOLS = st.Page(page_tools, title="Money Tools", url_path="tools")
 # only in whether a nav button to it is shown. page_top100() carries
 # that check (Commit 3): owner-only unless TOP100_PUBLIC is set.
 PG_TOP100 = st.Page(page_top100, title="Top 200", url_path="top-100")
+# Commodities tab (TASK 105, 18 Dec 2026): registered like Top 100
+# above - page_commodities() carries its own owner-only check,
+# unless COMMODITIES_PUBLIC is set.
+PG_COMMODITIES = st.Page(page_commodities, title="Commodities", url_path="commodities")
 # Currency Risk (25 Sep 2026, owner-approved mock): registered like Top
 # 100 above - a real, directly-linkable page, public (no sign-in, no
 # owner gate - page_currency_risk() itself carries no such check).
@@ -39392,7 +39651,8 @@ PG_ADMIN_DASHBOARD = st.Page(page_admin_dashboard, title="Admin dashboard",
 
 _nav = st.navigation(
     [PG_HOME, PG_DEEP_DIVE, PG_COMPARISON, PG_RESEARCH, PG_SCANNER,
-     PG_RESULTS_CALENDAR, PG_PORTFOLIO, PG_TOOLS, PG_TOP100, PG_CURRENCY_RISK, PG_METHODOLOGY,
+     PG_RESULTS_CALENDAR, PG_PORTFOLIO, PG_TOOLS, PG_TOP100, PG_COMMODITIES, PG_CURRENCY_RISK,
+     PG_METHODOLOGY,
      PG_ABOUT, PG_MODEL_HISTORY, PG_PRIVACY, PG_HOW_AI_IS_USED, PG_BLOG_ADMIN,
      PG_ADMIN_DASHBOARD],
     position="hidden",
