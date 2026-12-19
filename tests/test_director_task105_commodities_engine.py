@@ -252,74 +252,104 @@ check("[6e] every returned headline has a stable h1..hN id, no gaps/dupes",
 
 
 # ======================================================================
-# PART 7: refresh cadence - weekly, the Saturday checkpoint, and the
-# 10% early-refresh rule, always "at most once a week" either way.
+# PART 7: refresh cadence - refresh_kind_due()/should_refresh_now(),
+# TASK 105 Director fix (19 Dec 2026, item 2, ROUND 2).
+#
+# ROOT CAUSE of the round-1 fix's own bug: the real nightly job ticks
+# once daily at a fixed hour (02:00 UTC), so the normal SCHEDULED
+# refresh always lands a few hours AFTER the Saturday 23:00 checkpoint
+# that triggered it (e.g. the checkpoint fires Sat 23:00, the job's
+# next tick is Sun 02:00) - never before it. Round 1's "no early
+# refresh since checkpoint" check compared against "last refresh of
+# EITHER kind", so right after that real scheduled refresh, last_at
+# (Sun 02:00) was ALWAYS > checkpoint (Sat 23:00) - permanently
+# blocking the early path, exactly as the Director's real-running
+# report found. It also meant an early refresh mid-week would reset
+# the clock a 7-day floor measured the FOLLOWING week's scheduled
+# refresh from, wrongly blocking that one too.
+#
+# Fix: track "scheduled" and "early" refreshes as two fully
+# independent kinds (commodities_store.record_refresh_run(..., kind=
+# ...)/last_refresh_run_by_kind()), each compared only to its OWN
+# most recent occurrence - never to "whichever kind refreshed last".
+# These tests seed real rows via direct SQL (same `_conn()` precedent
+# tests/test_top100_request_blank.py's own date-aging check uses)
+# so each scenario's "at" timestamp is exactly under test control,
+# simulating the REAL schedule: scheduled refreshes land at 02:00 UTC
+# Sunday, a few hours after the Saturday 23:00 checkpoint.
 # ======================================================================
-print("PART 7: should_refresh_now()")
+print("PART 7: refresh_kind_due() / should_refresh_now()")
 
-check("[7a] a commodity that has never been refreshed is always due",
-      ce.should_refresh_now("aluminium", now=datetime.datetime(2026, 12, 18, tzinfo=datetime.timezone.utc)))
 
-store.record_refresh_run("brent_oil", True, model="x")
-with mock.patch.object(ce, "weekly_move_pct", return_value=0.50):
-    due_moments_later = ce.should_refresh_now("brent_oil", now=datetime.datetime.now(datetime.timezone.utc))
-check("[7b] refreshed moments ago -> the 'at most once a week' floor is NEVER bypassed, even by a huge "
-      "(50%) move - the parenthetical 'still at most once a week' in the Director's own spec",
-      due_moments_later is False)
+def _seed_refresh_run(key, at, kind, ok=True):
+    with store._conn() as conn:
+        conn.execute(
+            "INSERT INTO commodities_refresh_runs (key, at, ok, kind) VALUES (?, ?, ?, ?)",
+            (key, at.isoformat(), int(ok), kind),
+        )
 
-_last_sat = datetime.datetime(2026, 12, 5, 23, 5, tzinfo=datetime.timezone.utc)  # just after a Saturday's own checkpoint
 
-with mock.patch.object(store, "last_refresh_run", return_value={"at": _last_sat.isoformat()}), \
-     mock.patch.object(ce, "weekly_move_pct", return_value=0.0):
-    just_over_7d = _last_sat + datetime.timedelta(days=7, hours=1)
-    due_over_floor = ce.should_refresh_now("natural_gas", now=just_over_7d)
-check("[7d] the NORMAL weekly checkpoint still runs: 7+ days since the last refresh -> due again "
-      "(the next Saturday checkpoint has necessarily been crossed by then), even with no move at all",
-      due_over_floor is True)
+check("[7a] a commodity that has never been refreshed is always due (as 'scheduled')",
+      ce.refresh_kind_due("aluminium", now=datetime.datetime(2026, 12, 18, tzinfo=datetime.timezone.utc))
+      == "scheduled")
 
-# ======================================================================
-# PART 7b: TASK 105 Director fix (19 Dec 2026, item 2) - the early-
-# refresh-after-a-10%-move path. The ORIGINAL code nested this check
-# inside the same 7-day gate the normal weekly checkpoint already
-# used, which made it mathematically unreachable (by the time 7 days
-# pass, the normal path has already fired on its own). The fix makes
-# it an INDEPENDENT path: due when the move is >=10% AND at least 3
-# days have passed since the last refresh AND no refresh has happened
-# yet since the current Saturday checkpoint.
-# ======================================================================
-print("PART 7b: early refresh after a 10%+ move (independent of the normal 7-day floor)")
+# Saturday 5 Dec 2026 23:00 UTC checkpoint -> the real job's next tick,
+# Sunday 6 Dec 02:00 UTC, runs the normal SCHEDULED refresh.
+_sched_sun = datetime.datetime(2026, 12, 6, 2, 0, tzinfo=datetime.timezone.utc)
+_seed_refresh_run("natural_gas", _sched_sun, "scheduled")
 
-# Wednesday 2 Dec 2026 00:00 UTC - after the PREVIOUS Saturday
-# checkpoint (28 Nov 23:00), before the NEXT one (5 Dec 23:00).
-_last_at_early = datetime.datetime(2026, 12, 2, 0, 0, tzinfo=datetime.timezone.utc)
+with mock.patch.object(ce, "weekly_move_pct", return_value=0.12):
+    due_wed = ce.refresh_kind_due("natural_gas", now=_sched_sun + datetime.timedelta(days=3))
+check(f"[7b] a 12% move by Wednesday (3 days after the Sunday 02:00 scheduled refresh) fires the "
+      f"EARLY path - the round-1 bug made this permanently unreachable under the real schedule "
+      f"(scheduled_at > checkpoint, always) - got {due_wed!r}",
+      due_wed == "early")
+_seed_refresh_run("natural_gas", _sched_sun + datetime.timedelta(days=3), "early")
 
-with mock.patch.object(store, "last_refresh_run", return_value={"at": _last_at_early.isoformat()}), \
-     mock.patch.object(ce, "weekly_move_pct", return_value=0.50):
-    due_2d = ce.should_refresh_now("natural_gas", now=_last_at_early + datetime.timedelta(days=2))
-check("[7e] a big (50%) move only 2 days after the last refresh is NOT due yet - the >=3-day floor "
-      "on the early-refresh path itself is never bypassed",
-      due_2d is False)
+with mock.patch.object(ce, "weekly_move_pct", return_value=0.12):
+    due_fri_same_week = ce.refresh_kind_due("natural_gas", now=_sched_sun + datetime.timedelta(days=5))
+check("[7c] another 12% move on Friday the SAME week (an early refresh already fired for this "
+      "checkpoint) is NOT due again",
+      due_fri_same_week is None)
 
-with mock.patch.object(store, "last_refresh_run", return_value={"at": _last_at_early.isoformat()}), \
-     mock.patch.object(ce, "weekly_move_pct", return_value=0.50):
-    _now_4d = _last_at_early + datetime.timedelta(days=4)  # Sun 6 Dec 00:00 - the 5 Dec checkpoint has passed
-    due_4d = ce.should_refresh_now("natural_gas", now=_now_4d)
-check(f"[7f] a big (50%) move 4 days after the last refresh - past the 3-day floor, and the 5 Dec "
-      f"Saturday checkpoint has already passed since the last refresh - IS due, well before the "
-      f"normal 7-day floor would otherwise allow (got due={due_4d}, now={_now_4d.isoformat()})",
-      due_4d is True)
+# A fresh commodity for the "1 day after" case, so it isn't polluted
+# by natural_gas's own early refresh above.
+_seed_refresh_run("thermal_coal", _sched_sun, "scheduled")
+with mock.patch.object(ce, "weekly_move_pct", return_value=0.12):
+    due_mon_1d = ce.refresh_kind_due("thermal_coal", now=_sched_sun + datetime.timedelta(days=1))
+check("[7d] a 12% move on Monday (only 1 day after the Sunday scheduled refresh) is NOT due yet - "
+      "the >=3-day floor on the early path is never bypassed",
+      due_mon_1d is None)
 
-# A second big move the SAME week (i.e. since the SAME checkpoint the
-# early refresh above already fired for) must NOT fire a second early
-# refresh - simulate the early refresh above having just happened by
-# moving last_refresh_run's own "at" forward to that same timestamp.
-with mock.patch.object(store, "last_refresh_run", return_value={"at": _now_4d.isoformat()}), \
-     mock.patch.object(ce, "weekly_move_pct", return_value=0.50):
-    due_second_same_week = ce.should_refresh_now(
-        "natural_gas", now=_now_4d + datetime.timedelta(days=4))  # still before the NEXT (12 Dec) checkpoint
-check("[7g] a SECOND big move the same week (since the same Saturday checkpoint an early refresh "
-      "already fired for) is NOT due again - that week's refresh already happened",
-      due_second_same_week is False)
+# The NEXT Sunday 02:00 scheduled refresh must still run after
+# natural_gas's own early refresh on Wednesday - it must NOT be
+# blocked by any floor measured from that early refresh.
+_next_sched_sun = _sched_sun + datetime.timedelta(days=7)
+due_next_sunday = ce.refresh_kind_due("natural_gas", now=_next_sched_sun)
+check(f"[7e] the NEXT Sunday 02:00 scheduled refresh still runs on schedule, even though an early "
+      f"refresh happened mid-week - a scheduled refresh is due whenever no SCHEDULED refresh has "
+      f"run since the current checkpoint, regardless of any early refresh - got {due_next_sunday!r}",
+      due_next_sunday == "scheduled")
+
+# Two weeks in a row with big moves: one early refresh each week.
+_seed_refresh_run("natural_gas", _next_sched_sun, "scheduled")
+with mock.patch.object(ce, "weekly_move_pct", return_value=0.15):
+    due_week2_early = ce.refresh_kind_due("natural_gas", now=_next_sched_sun + datetime.timedelta(days=3))
+check(f"[7f] a second week's own big move still fires its OWN early refresh (the previous week's "
+      f"early refresh is before the new checkpoint, so it doesn't block this one) - got "
+      f"{due_week2_early!r}",
+      due_week2_early == "early")
+
+check("[7g] should_refresh_now() is a thin bool wrapper over refresh_kind_due()",
+      ce.should_refresh_now("thermal_coal", now=_sched_sun + datetime.timedelta(days=1)) is False
+      and ce.should_refresh_now("aluminium", now=datetime.datetime(2026, 12, 18, tzinfo=datetime.timezone.utc)) is True)
+
+# An Admin Dashboard "manual" test refresh must never count toward,
+# reset, or block either real cadence track.
+_seed_refresh_run("copper", _sched_sun, "manual")
+check("[7h] a 'manual' (admin-test) refresh row is invisible to refresh_kind_due() - copper is "
+      "still due as 'scheduled', exactly as if it had never been refreshed at all",
+      ce.refresh_kind_due("copper", now=_sched_sun + datetime.timedelta(hours=1)) == "scheduled")
 
 
 # ======================================================================
@@ -626,6 +656,32 @@ check(f"[12f] the user prompt plainly states no price is available, never a cras
       f"figure - got the relevant line: "
       f"{next((l for l in _prompt_no_price.splitlines() if 'Latest price' in l), None)!r}",
       "not available" in _prompt_no_price)
+
+# End-to-end through _ingest_ai_text() - this is where a bare
+# ctx["stats"]["latest_price"] would have raised KeyError once Fix 3
+# let build_refresh_context() through with stats["available"]=False
+# (that dict carries no "latest_price" key at all); caught and fixed
+# during this round's own review via ctx["stats"].get("latest_price").
+_good_no_price_json = (
+    '{"label": "headwind", "label_source_ids": ["h1"], '
+    '"summary": "Port stocks are being drawn down in China.", '
+    '"what_changed": "Iron ore drivers shifted on restocking.", '
+    '"drivers": [{"title": "Port stock drawdown", "sentence": "Mills are restocking.", '
+    '"direction": "headwind", "strength": "medium", "type": "recent", "source_ids": ["h1"]}], '
+    '"removed_drivers": [], "card_tailwind": "Low port stocks could force restocking.", '
+    '"card_headwind": "New supply could still arrive.", '
+    '"what_would_change": ["A large new mine ramps up.", "Steel demand drops sharply."]}'
+)
+_ingest_no_price = ce._ingest_ai_text("iron_ore", _ctx_no_price, _good_no_price_json, 0.0035, kind="scheduled")
+check(f"[12g] _ingest_ai_text() for a commodity with NO price never raises (the latent "
+      f"ctx['stats']['latest_price'] KeyError this round's own review caught and fixed) - got "
+      f"{_ingest_no_price}",
+      _ingest_no_price["ok"] is True)
+check("[12h] the first label it sets is recorded in Past calls with price=None (no price was ever "
+      "available to record)",
+      store.get_label_state("iron_ore")["history"] == [{"label": "headwind",
+                                                          "date": ce._now().date().isoformat(),
+                                                          "price": None}])
 
 
 print(f"\nTASK 105 commodities_engine RESULTS: {passed} passed, {failed} failed")

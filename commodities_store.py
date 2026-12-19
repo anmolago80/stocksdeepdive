@@ -158,7 +158,8 @@ def _conn():
             headlines_used INTEGER,
             cost_usd REAL,
             model TEXT,
-            batch_id TEXT
+            batch_id TEXT,
+            kind TEXT
         )"""
     )
     return conn
@@ -513,14 +514,22 @@ def change_log(key, limit=200):
     return [{"at": r[0], "message": r[1]} for r in rows]
 
 
-def record_refresh_run(key, ok, error=None, headlines_used=0, cost_usd=0.0, model=None, batch_id=None):
+def record_refresh_run(key, ok, error=None, headlines_used=0, cost_usd=0.0, model=None, batch_id=None, kind=None):
+    """`kind`: "scheduled" (the normal weekly cadence), "early" (a
+    >=10% weekly move), or "manual" (the Admin Dashboard's own "Run
+    commentary test" button) - or None for any caller that predates
+    this field. commodities_engine.refresh_kind_due()'s own two
+    INDEPENDENT cadence tracks each read back only their OWN kind via
+    last_refresh_run_by_kind() - a "manual" admin-test run must never
+    count toward, reset, or block either real track (TASK 105 Director
+    fix, 19 Dec 2026, item 2 round 2)."""
     conn = _conn()
     try:
         conn.execute(
             """INSERT INTO commodities_refresh_runs
-               (key, at, ok, error, headlines_used, cost_usd, model, batch_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (key, _now_iso(), int(ok), error, headlines_used, cost_usd, model, batch_id),
+               (key, at, ok, error, headlines_used, cost_usd, model, batch_id, kind)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (key, _now_iso(), int(ok), error, headlines_used, cost_usd, model, batch_id, kind),
         )
         conn.commit()
     finally:
@@ -531,7 +540,7 @@ def last_refresh_run(key):
     conn = _conn()
     try:
         row = conn.execute(
-            """SELECT at, ok, error, headlines_used, cost_usd, model, batch_id
+            """SELECT at, ok, error, headlines_used, cost_usd, model, batch_id, kind
                FROM commodities_refresh_runs WHERE key = ? ORDER BY id DESC LIMIT 1""",
             (key,),
         ).fetchone()
@@ -541,7 +550,30 @@ def last_refresh_run(key):
         return None
     return {
         "at": row[0], "ok": bool(row[1]), "error": row[2], "headlines_used": row[3],
-        "cost_usd": row[4], "model": row[5], "batch_id": row[6],
+        "cost_usd": row[4], "model": row[5], "batch_id": row[6], "kind": row[7],
+    }
+
+
+def last_refresh_run_by_kind(key, kind):
+    """The most recent refresh run of this EXACT `kind` ("scheduled"
+    or "early") for `key`, or None if none yet - the one query
+    commodities_engine.refresh_kind_due() needs to keep its two
+    cadence tracks independent (see record_refresh_run()'s own
+    docstring)."""
+    conn = _conn()
+    try:
+        row = conn.execute(
+            """SELECT at, ok, error, headlines_used, cost_usd, model, batch_id, kind
+               FROM commodities_refresh_runs WHERE key = ? AND kind = ? ORDER BY id DESC LIMIT 1""",
+            (key, kind),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    return {
+        "at": row[0], "ok": bool(row[1]), "error": row[2], "headlines_used": row[3],
+        "cost_usd": row[4], "model": row[5], "batch_id": row[6], "kind": row[7],
     }
 
 
@@ -554,7 +586,7 @@ def refresh_runs_since(since_iso):
     conn = _conn()
     try:
         rows = conn.execute(
-            """SELECT key, at, ok, error, headlines_used, cost_usd, model, batch_id
+            """SELECT key, at, ok, error, headlines_used, cost_usd, model, batch_id, kind
                FROM commodities_refresh_runs WHERE at >= ? ORDER BY id DESC""",
             (since_iso,),
         ).fetchall()
@@ -562,6 +594,6 @@ def refresh_runs_since(since_iso):
         conn.close()
     return [
         {"key": r[0], "at": r[1], "ok": bool(r[2]), "error": r[3], "headlines_used": r[4],
-         "cost_usd": r[5], "model": r[6], "batch_id": r[7]}
+         "cost_usd": r[5], "model": r[6], "batch_id": r[7], "kind": r[8]}
         for r in rows
     ]

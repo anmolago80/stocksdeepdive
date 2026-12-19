@@ -306,47 +306,75 @@ def _most_recent_saturday_2300_utc(now):
 EARLY_REFRESH_MIN_DAYS = 3
 
 
-def should_refresh_now(key, now=None):
-    """Weekly, at most once per commodity per week, via two
-    INDEPENDENT paths - either one alone is enough to make a refresh
-    due:
+def refresh_kind_due(key, now=None):
+    """Which refresh track (if any) is due for `key` right now -
+    "scheduled", "early", or None. Two INDEPENDENT cadence tracks,
+    each checked against its OWN most recent refresh of that EXACT
+    kind via store.last_refresh_run_by_kind() - never against
+    "whatever refreshed last, of either kind" (TASK 105 Director fix,
+    19 Dec 2026, item 2 ROUND 2: the real nightly job ticks once daily
+    at a fixed hour, 02:00 UTC - so the normal weekly refresh always
+    lands a few hours AFTER the Saturday 23:00 checkpoint it was
+    triggered by, never before it. Conflating "last refresh of either
+    kind" with "last SCHEDULED refresh" made the early-refresh path
+    permanently unreachable under that real schedule - last_at from a
+    scheduled refresh is always > checkpoint, never <. It also meant
+    an early refresh mid-week would wrongly reset the clock the NEXT
+    week's own scheduled refresh measured a 7-day floor from. Tracking
+    each kind's own last-occurrence separately, and comparing each
+    only to the checkpoint boundary - never a rolling N-day floor for
+    the scheduled track - fixes both at once: checkpoints are
+    themselves weekly, so "no SCHEDULED refresh since the current
+    checkpoint" IS that track's own "at most once a week" invariant,
+    with no separate day-count needed.)
 
-    1. Normal cadence: once at least 7 days have passed since the
-       last refresh, a Saturday 23:00 UTC checkpoint has necessarily
-       been crossed since then (any 7+ day span covers every weekday
-       at least once) - due regardless of price action.
-    2. Early refresh after a big move (TASK 105 Director fix, 19 Dec
-       2026 - the ORIGINAL version of this function nested the early-
-       refresh check inside path 1's own 7-day gate, which made it
-       mathematically unreachable: by the time 7 days pass, path 1
-       has already fired on its own, so the move-based branch was
-       dead code): due when the weekly move is >=10% AND at least
-       EARLY_REFRESH_MIN_DAYS days have passed since the last refresh
-       (never on the very next tick) AND no refresh has happened yet
-       since the most recent Saturday checkpoint (so a second big
-       move the same week doesn't fire a second early refresh - that
-       week's normal refresh, via path 1 once it's due, still covers
-       it).
+    1. Scheduled (normal weekly): due when no SCHEDULED refresh has
+       happened since the current Saturday 23:00 UTC checkpoint.
+       Checked first and takes priority over the early path.
+    2. Early (after a big move): due when the weekly move is >=10%
+       AND at least EARLY_REFRESH_MIN_DAYS days have passed since this
+       commodity's own most recent refresh of EITHER governed kind
+       (never right on the heels of one) AND no EARLY refresh has
+       happened yet since the current Saturday checkpoint (so a
+       second big move the same week doesn't fire a second one - the
+       next week's scheduled refresh, or a fresh checkpoint's own
+       early allowance, still covers it).
 
-    Either path only decides WHETHER to attempt a refresh - the
+    An Admin Dashboard "Run commentary test" refresh (kind="manual")
+    is recorded under neither track, by construction, so it can never
+    count toward, reset, or block either real cadence.
+
+    Either result only decides WHETHER to attempt a refresh - the
     monthly cost cap is checked separately by the caller before any
-    AI call actually happens, same as before this fix."""
+    AI call actually happens."""
     now = now or _now()
-    last_run = store.last_refresh_run(key)
-    if not last_run:
-        return True
-    last_at = datetime.datetime.fromisoformat(last_run["at"])
     checkpoint = _most_recent_saturday_2300_utc(now)
 
-    if (now - last_at) >= datetime.timedelta(days=7) and checkpoint > last_at:
-        return True
+    scheduled_last = store.last_refresh_run_by_kind(key, "scheduled")
+    if scheduled_last is None or datetime.datetime.fromisoformat(scheduled_last["at"]) < checkpoint:
+        return "scheduled"
 
-    if ((now - last_at) >= datetime.timedelta(days=EARLY_REFRESH_MIN_DAYS)
-            and last_at < checkpoint
-            and weekly_move_pct(key) >= WEEKLY_MOVE_EARLY_REFRESH_PCT):
-        return True
+    early_last = store.last_refresh_run_by_kind(key, "early")
+    if early_last is not None and datetime.datetime.fromisoformat(early_last["at"]) >= checkpoint:
+        return None
 
-    return False
+    last_ats = [datetime.datetime.fromisoformat(r["at"]) for r in (scheduled_last, early_last) if r is not None]
+    last_at = max(last_ats)
+    if (now - last_at) < datetime.timedelta(days=EARLY_REFRESH_MIN_DAYS):
+        return None
+
+    if weekly_move_pct(key) >= WEEKLY_MOVE_EARLY_REFRESH_PCT:
+        return "early"
+    return None
+
+
+def should_refresh_now(key, now=None):
+    """True iff refresh_kind_due() says either cadence track is due.
+    Kept for any caller that only needs a bool; the real submission
+    path (submit_commodities_batch()) calls refresh_kind_due()
+    directly so it knows which kind to record once the refresh is
+    actually ingested."""
+    return refresh_kind_due(key, now=now) is not None
 
 
 # ----------------------------------------------------------------------
@@ -513,13 +541,13 @@ def run_commodity_refresh(key, now=None, log=print):
     returns {"ok", "error"}."""
     if not under_monthly_cap():
         error = f"monthly cap (${COMMODITIES_MONTHLY_CAP_USD:.2f}) reached - keeping last good text"
-        store.record_refresh_run(key, False, error=error, model=ai_client.COMMODITIES_MODEL)
+        store.record_refresh_run(key, False, error=error, model=ai_client.COMMODITIES_MODEL, kind="manual")
         return {"ok": False, "error": error}
 
     ctx = build_refresh_context(key, now=now)
     if ctx is None:
         error = "no usable price - refresh skipped"
-        store.record_refresh_run(key, False, error=error, model=ai_client.COMMODITIES_MODEL)
+        store.record_refresh_run(key, False, error=error, model=ai_client.COMMODITIES_MODEL, kind="manual")
         return {"ok": False, "error": error}
 
     result = ai_client.ask(
@@ -539,16 +567,21 @@ def run_commodity_refresh(key, now=None, log=print):
         store.save_commentary_attempt(key, False, error=result.get("error"))
         store.record_refresh_run(key, False, error=result.get("error"),
                                   headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,
-                                  model=ai_client.COMMODITIES_MODEL)
+                                  model=ai_client.COMMODITIES_MODEL, kind="manual")
         return {"ok": False, "error": result.get("error")}
 
-    return _ingest_ai_text(key, ctx, result["text"], cost_usd, now=now)
+    return _ingest_ai_text(key, ctx, result["text"], cost_usd, now=now, kind="manual")
 
 
-def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None):
-    """Shared by run_commodity_refresh() (synchronous) and the Batch
-    ingest path - parses, validates and persists one commodity's AI
-    text. Never raises."""
+def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None, kind=None):
+    """Shared by run_commodity_refresh() (synchronous, always kind=
+    "manual") and the Batch ingest path (kind="scheduled"/"early",
+    read back from the snapshotted ctx - see poll_and_ingest_
+    commodities_batch()) - parses, validates and persists one
+    commodity's AI text. Never raises. `kind` is recorded on every
+    commodities_refresh_runs row this call writes, so refresh_kind_
+    due()'s two cadence tracks stay accurate regardless of how this
+    refresh succeeded or failed."""
     now = now or _now()
     try:
         ai_output = json.loads(raw_text)
@@ -556,7 +589,7 @@ def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None):
         error = f"invalid JSON: {e}"
         store.save_commentary_attempt(key, False, error=error)
         store.record_refresh_run(key, False, error=error, headlines_used=len(ctx["headlines"]),
-                                  cost_usd=cost_usd, model=ai_client.COMMODITIES_MODEL)
+                                  cost_usd=cost_usd, model=ai_client.COMMODITIES_MODEL, kind=kind)
         return {"ok": False, "error": error}
 
     ok, reason = driver_engine.validate_commentary(
@@ -564,7 +597,7 @@ def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None):
     if not ok:
         store.save_commentary_attempt(key, False, error=reason)
         store.record_refresh_run(key, False, error=reason, headlines_used=len(ctx["headlines"]),
-                                  cost_usd=cost_usd, model=ai_client.COMMODITIES_MODEL)
+                                  cost_usd=cost_usd, model=ai_client.COMMODITIES_MODEL, kind=kind)
         return {"ok": False, "error": reason}
 
     today = now.date()
@@ -576,7 +609,7 @@ def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None):
     has_dated_source = any(sid in ctx["allowed_source_ids"] for sid in label_source_ids)
     new_label_state, label_changed, label_log = driver_engine.decide_label(
         ctx["label_state"], ai_output["label"], has_dated_source, today,
-        price=ctx["stats"]["latest_price"],
+        price=ctx["stats"].get("latest_price"),
     )
 
     store.save_drivers(key, new_drivers)
@@ -589,7 +622,7 @@ def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None):
         "what_would_change": ai_output["what_would_change"],
     })
     store.record_refresh_run(key, True, headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,
-                              model=ai_client.COMMODITIES_MODEL)
+                              model=ai_client.COMMODITIES_MODEL, kind=kind)
     return {"ok": True, "label_changed": label_changed, "driver_log": driver_log, "label_log": label_log}
 
 
@@ -637,10 +670,12 @@ def submit_commodities_batch(now=None, log=print):
     contexts_by_key = {}
     for commodity in cc.COMMODITIES:
         key = commodity["key"]
-        if not should_refresh_now(key, now=now):
+        kind = refresh_kind_due(key, now=now)
+        if kind is None:
             continue
         ctx = build_refresh_context(key, now=now)
         if ctx is not None:
+            ctx["refresh_kind"] = kind
             contexts_by_key[key] = ctx
     if not contexts_by_key:
         log("[commodities] nothing due for a refresh this tick")
@@ -738,7 +773,8 @@ def poll_and_ingest_commodities_batch(log=print, now=None):
                 error = f"batch result: {result.result.type}"
                 store.save_commentary_attempt(key, False, error=error)
                 store.record_refresh_run(key, False, error=error, headlines_used=len(ctx.get("headlines") or []),
-                                          model=ai_client.COMMODITIES_MODEL, batch_id=state["batch_id"])
+                                          model=ai_client.COMMODITIES_MODEL, batch_id=state["batch_id"],
+                                          kind=ctx.get("refresh_kind"))
                 failed.append(key)
                 continue
             msg = result.result.message
@@ -752,7 +788,7 @@ def poll_and_ingest_commodities_batch(log=print, now=None):
                     getattr(msg.usage, "input_tokens", 0) or 0, getattr(msg.usage, "output_tokens", 0) or 0, cost_usd)
             except Exception:
                 pass
-            outcome = _ingest_ai_text(key, ctx, text, cost_usd, now=now)
+            outcome = _ingest_ai_text(key, ctx, text, cost_usd, now=now, kind=ctx.get("refresh_kind"))
             # record_refresh_run()'s own batch_id column - _ingest_ai_text()
             # already called it without one; a second call here would
             # double-log, so patch the just-written row's batch_id in
@@ -796,9 +832,15 @@ def resolve_driver_sources(key, driver):
 
 
 def run_weekly_refresh(now=None, log=print):
-    """The scheduled job's own entry point - every commodity due for a
-    refresh (should_refresh_now()) gets one, isolated so a single bad
-    response never blocks its siblings."""
+    """A synchronous, manual/fallback per-commodity refresh loop - NOT
+    the real scheduled path (run_nightly_job() uses the Batches API
+    pipeline, submit_commodities_batch()/poll_and_ingest_commodities_
+    batch(), for that). Every commodity should_refresh_now() says is
+    due gets a refresh via run_commodity_refresh() (which always
+    records kind="manual" - see that function's own docstring), so
+    using this instead of the real pipeline never confuses refresh_
+    kind_due()'s own "scheduled"/"early" cadence tracking. Isolated so
+    a single bad response never blocks its siblings."""
     now = now or _now()
     results = {}
     for commodity in cc.COMMODITIES:
