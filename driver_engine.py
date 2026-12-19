@@ -1,0 +1,466 @@
+"""
+driver_engine.py - shared AI driver/label governance rules.
+
+TASK 105 (Commodities, 18 Dec 2026) built this as ONE shared module so
+TASK 107 (Industries) can reuse it as-is: both features show a set of
+"drivers" (tailwind/headwind factors behind an entity's price/outlook)
+plus a stability-gated Tailwind/Neutral/Headwind label, re-judged
+periodically by one AI call that reads the current drivers, recent
+price action and a batch of dated headlines.
+
+This module holds ONLY the governance rules - no network call, no AI
+call, no Yahoo/yfinance dependency, no *_store.py of its own - so it
+is fully unit-testable and entity-agnostic (a commodity, an industry,
+anything sharing this driver/label shape). The caller (commodities_
+engine.py, and later an industries_engine.py) owns: fetching
+headlines, calling the AI, persisting the returned state in its own
+store, and deciding what's shown on the page.
+
+Why the rules are enforced HERE, in code, not left to the prompt: an
+AI model asked to "track drivers over time" will drift - inventing a
+driver because the previous one's wording sounded weak, forgetting a
+real one because this week's top-4 ranking left it out, or citing a
+headline that was never actually given to it. Every rule below is a
+deterministic, testable gate the AI's raw JSON output must pass
+before it can change anything; a rejected change leaves the prior,
+already-validated state untouched (never a guess, never a silent
+drift).
+
+Shapes
+------
+driver = {
+    "title": str,                 # stable identity key, matched case-
+                                   # insensitively across refreshes
+    "sentence": str,               # one sentence, cause and effect
+    "direction": "tailwind" | "headwind",
+    "strength": "strong" | "medium" | "weak",
+    "type": "recent" | "long_term",
+    "first_seen": "YYYY-MM-DD",
+    "last_supported": "YYYY-MM-DD",
+    "source_ids": [str, ...],      # headline ids that last supported it
+    "refresh_support_count": int,  # consecutive refreshes a RECENT
+                                    # driver has been re-supported in -
+                                    # hitting PROMOTE_AFTER_REFRESHES
+                                    # promotes it to "long_term"
+}
+
+label_state = {
+    "label": "tailwind" | "neutral" | "headwind",   # the EFFECTIVE,
+                                                       # shown label
+    "pending_label": str or None,
+    "pending_since": "YYYY-MM-DD" or None,
+    "history": [{"label": ..., "date": "YYYY-MM-DD", "price": float}, ...],
+}
+
+ai_drivers_output (the AI's current top-ranked pick, NOT an exhaustive
+re-statement of every driver ever created - see merge_drivers()'s own
+docstring for why non-mention is never treated as removal) = [
+    {"title": str, "sentence": str, "direction": ..., "strength": ...,
+     "type": "recent" | "long_term", "source_ids": [str, ...]}, ...
+]
+removed_drivers_output (the AI's explicit request to drop a driver -
+the ONLY way, besides the two automatic timers below, that a driver
+is ever removed) = [
+    {"title": str, "reason": str, "source_ids": [str, ...]}, ...
+]
+"""
+import re
+
+RECENT_AUTO_DROP_DAYS = 90
+LONG_TERM_CONFIRM_DAYS = 180
+PROMOTE_AFTER_REFRESHES = 3
+MAX_ACTIVE_PER_DIRECTION = 4
+LABELS = ("tailwind", "neutral", "headwind")
+DIRECTIONS = ("tailwind", "headwind")
+STRENGTHS = ("strong", "medium", "weak")
+DRIVER_TYPES = ("recent", "long_term")
+
+_NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _days_between(d1, d2):
+    """d1, d2: date or datetime.date. Returns (d1 - d2).days, always
+    comparing calendar dates only (callers pass date, never datetime,
+    to avoid a timezone-dependent off-by-one)."""
+    return (d1 - d2).days
+
+
+def _title_key(title):
+    return (title or "").strip().lower()
+
+
+# ----------------------------------------------------------------------
+# Output-shape / anti-hallucination validation (TASK 104-adjacent idea,
+# new here: this codebase has no prior JSON-schema-validated AI output
+# pattern, so this is written from scratch - see TASK 105's own
+# investigation report for confirmation no such precedent existed).
+# ----------------------------------------------------------------------
+
+def validate_commentary_shape(ai_output):
+    """Strict shape check for the one JSON object the AI returns each
+    refresh (label/summary/what_changed/drivers/removed_drivers/
+    card_tailwind/card_headwind/what_would_change). Returns (True, None)
+    or (False, "<reason>") - never raises. A caller gets a plain bool
+    plus a reason to log; it must NOT use any field of a failed
+    output, and must keep whatever text it already had."""
+    if not isinstance(ai_output, dict):
+        return False, "not a JSON object"
+
+    if ai_output.get("label") not in LABELS:
+        return False, "label missing or not one of tailwind/neutral/headwind"
+
+    for key, max_words in (("summary", 80), ("what_changed", 40)):
+        v = ai_output.get(key)
+        if not isinstance(v, str) or not v.strip():
+            return False, f"{key} missing or empty"
+        if len(v.split()) > max_words:
+            return False, f"{key} exceeds {max_words} words"
+
+    for key in ("card_tailwind", "card_headwind"):
+        v = ai_output.get(key)
+        if not isinstance(v, str) or not v.strip():
+            return False, f"{key} missing or empty"
+        if len(v.split()) > 12:
+            return False, f"{key} exceeds 12 words"
+
+    wwc = ai_output.get("what_would_change")
+    if not isinstance(wwc, list) or not (2 <= len(wwc) <= 3):
+        return False, "what_would_change must be a list of 2-3 items"
+    if not all(isinstance(x, str) and x.strip() for x in wwc):
+        return False, "what_would_change items must be non-empty strings"
+
+    drivers = ai_output.get("drivers")
+    if not isinstance(drivers, list):
+        return False, "drivers must be a list"
+    for d in drivers:
+        ok, reason = _validate_driver_shape(d)
+        if not ok:
+            return False, f"drivers: {reason}"
+
+    removed = ai_output.get("removed_drivers", [])
+    if not isinstance(removed, list):
+        return False, "removed_drivers must be a list"
+    for r in removed:
+        if not isinstance(r, dict) or not (r.get("title") or "").strip() \
+                or not (r.get("reason") or "").strip():
+            return False, "removed_drivers: each entry needs title and reason"
+        if not isinstance(r.get("source_ids", []), list):
+            return False, "removed_drivers: source_ids must be a list"
+
+    return True, None
+
+
+def _validate_driver_shape(d):
+    if not isinstance(d, dict):
+        return False, "each driver must be an object"
+    if not (d.get("title") or "").strip():
+        return False, "driver missing title"
+    if not (d.get("sentence") or "").strip():
+        return False, "driver missing sentence"
+    if d.get("direction") not in DIRECTIONS:
+        return False, f"driver '{d.get('title')}' has an invalid direction"
+    if d.get("strength") not in STRENGTHS:
+        return False, f"driver '{d.get('title')}' has an invalid strength"
+    if d.get("type") not in DRIVER_TYPES:
+        return False, f"driver '{d.get('title')}' has an invalid type"
+    if not isinstance(d.get("source_ids", []), list):
+        return False, f"driver '{d.get('title')}' source_ids must be a list"
+    return True, None
+
+
+def validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
+    """Every numeric token appearing in any free-text field (summary,
+    what_changed, card_tailwind, card_headwind, what_would_change
+    items, and each driver's own sentence) must be within `tolerance`
+    (relative, default 1%) of some number in `allowed_numbers` - the
+    actual facts handed to the model this refresh (current price, 1M/
+    1Y/range-position percentages, and any numbers appearing verbatim
+    in the headlines supplied). A bare small integer (0-3) is always
+    allowed without a match, since models routinely write "a second
+    mine" or "three refiners" as ordinary language, not a claimed fact.
+    Returns (True, None) or (False, "<the first unmatched number>")."""
+    allowed = list(allowed_numbers or [])
+    texts = [
+        ai_output.get("summary", ""), ai_output.get("what_changed", ""),
+        ai_output.get("card_tailwind", ""), ai_output.get("card_headwind", ""),
+    ]
+    texts.extend(ai_output.get("what_would_change") or [])
+    for d in (ai_output.get("drivers") or []):
+        if isinstance(d, dict):
+            texts.append(d.get("sentence", ""))
+
+    for text in texts:
+        for match in _NUMBER_RE.findall(text or ""):
+            n = float(match)
+            if 0 <= n <= 3 and n == int(n):
+                continue
+            if not any(abs(n - a) <= max(tolerance * abs(a), tolerance) for a in allowed):
+                return False, match
+    return True, None
+
+
+def validate_source_ids(ai_output, allowed_source_ids):
+    """Every source id cited anywhere (each driver's source_ids, each
+    removed_drivers entry's source_ids) must be one of the ids of the
+    headlines actually supplied this refresh. An invented id anywhere
+    rejects the WHOLE output (the caller keeps last-good text) -
+    distinct from a single driver's own add/strength-change being
+    rejected for lacking ANY source at all (see merge_drivers()):
+    this check is about a source id that doesn't exist, not one that's
+    simply missing. Returns (True, None) or (False, "<the bad id>")."""
+    allowed = set(allowed_source_ids or [])
+    for d in (ai_output.get("drivers") or []):
+        for sid in (d.get("source_ids") or []):
+            if sid not in allowed:
+                return False, sid
+    for r in (ai_output.get("removed_drivers") or []):
+        for sid in (r.get("source_ids") or []):
+            if sid not in allowed:
+                return False, sid
+    return True, None
+
+
+def validate_commentary(ai_output, allowed_numbers, allowed_source_ids):
+    """The single entry point a caller should run on a freshly parsed
+    AI JSON response before touching ANY of its fields. Runs all three
+    checks in order (shape, source ids, invented numbers) and returns
+    (True, None) the instant one passes all three, else (False,
+    "<reason>") on the first failure. On False, the caller must keep
+    every field of its last good state unchanged - this output is
+    void, not partially usable."""
+    ok, reason = validate_commentary_shape(ai_output)
+    if not ok:
+        return False, reason
+    ok, bad_id = validate_source_ids(ai_output, allowed_source_ids)
+    if not ok:
+        return False, f"unknown source id: {bad_id}"
+    ok, bad_num = validate_no_invented_numbers(ai_output, allowed_numbers)
+    if not ok:
+        return False, f"number not in input: {bad_num}"
+    return True, None
+
+
+# ----------------------------------------------------------------------
+# Driver lifecycle (section 4's own rules).
+# ----------------------------------------------------------------------
+
+def merge_drivers(old_drivers, ai_drivers, removed_drivers, allowed_source_ids, today):
+    """Applies one refresh's AI-proposed driver changes on top of
+    `old_drivers` (this entity's current stored list), returning
+    (new_drivers, log_entries). `today`: a date (not datetime).
+
+    `ai_drivers` is the AI's CURRENT top-ranked pick of what matters
+    now - NOT an exhaustive re-statement of every driver that still
+    exists. A driver simply absent from this refresh's `ai_drivers` is
+    left untouched (not dropped): the spec requires every removal to
+    carry a reason ("Every change is logged with date, reason and
+    source"), so the ONLY ways a driver disappears are (a) an explicit
+    entry in `removed_drivers`, (b) the 90-day recent-driver auto-drop,
+    or (c) the capacity rule below - never silent omission from a
+    top-4 ranking.
+
+    Order of operations, each independently logged:
+      1. Auto-expire: a "recent" driver whose last_supported is more
+         than RECENT_AUTO_DROP_DAYS old is dropped outright.
+      2. Long-term staleness: a "long_term" driver whose last_supported
+         is more than LONG_TERM_CONFIRM_DAYS old is EITHER reconfirmed
+         (if `ai_drivers` mentions it again - last_supported refreshed
+         to `today`, no source required, matching "may stay without
+         fresh news") OR dropped (if `removed_drivers` names it) OR,
+         if the AI's output does neither, left unchanged but logged as
+         awaiting confirmation (never silently dropped - the spec says
+         the AI "must confirm or remove it", not that code may delete
+         it on the AI's behalf).
+      3. Explicit removals (`removed_drivers`): dropped if the title
+         matches a surviving driver, regardless of source - a reason
+         is always required (enforced by validate_commentary_shape()
+         before this function is ever called) and a source id is
+         additionally required UNLESS the driver already became
+         eligible for removal under step 1/2's own automatic timers
+         (i.e. no NEW source is demanded just to confirm what a timer
+         already allows).
+      4. New drivers (title not matched to any surviving driver):
+         added only when `source_ids` is non-empty and every id is in
+         `allowed_source_ids`; added as "recent", refresh_support_count=1.
+      5. Strength changes on a matched, surviving driver: applied only
+         under the same source condition as #4; otherwise the old
+         strength is kept.
+      6. Re-support: a matched, surviving driver whose direction/
+         strength is UNCHANGED this refresh has its last_supported
+         bumped to `today`, and, if "recent", refresh_support_count+=1
+         - promoted to "long_term" once that count reaches
+         PROMOTE_AFTER_REFRESHES.
+      7. Capacity: if a direction (tailwind/headwind) now holds more
+         than MAX_ACTIVE_PER_DIRECTION drivers, the weakest/stalest
+         excess is dropped (logged with its reason), so "keep 2-4
+         tailwinds and 2-4 headwinds" is always satisfiable without
+         ever treating an AI's silent omission as a removal."""
+    log = []
+    by_title = {_title_key(d["title"]): dict(d) for d in (old_drivers or [])}
+    ai_by_title = {_title_key(d["title"]): d for d in (ai_drivers or [])}
+    removed_by_title = {_title_key(r["title"]): r for r in (removed_drivers or [])}
+    allowed = set(allowed_source_ids or [])
+
+    def _has_valid_source(source_ids):
+        ids = [s for s in (source_ids or []) if s in allowed]
+        return len(ids) > 0
+
+    # 1. Recent auto-expire.
+    for key, d in list(by_title.items()):
+        if d["type"] == "recent" and _days_between(today, _parse(d["last_supported"])) > RECENT_AUTO_DROP_DAYS:
+            log.append(f"auto-dropped '{d['title']}' - recent driver unsupported for "
+                       f"more than {RECENT_AUTO_DROP_DAYS} days")
+            del by_title[key]
+
+    # 2. Long-term staleness.
+    for key, d in list(by_title.items()):
+        if d["type"] != "long_term":
+            continue
+        stale = _days_between(today, _parse(d["last_supported"])) > LONG_TERM_CONFIRM_DAYS
+        if not stale:
+            continue
+        if key in ai_by_title:
+            d["last_supported"] = today.isoformat()
+            log.append(f"reconfirmed long-term driver '{d['title']}' (180+ days stale)")
+        elif key in removed_by_title:
+            log.append(f"removed long-term driver '{d['title']}' (180+ days stale) - "
+                       f"reason: {removed_by_title[key]['reason']}")
+            del by_title[key]
+        else:
+            log.append(f"'{d['title']}' is a long-term driver past {LONG_TERM_CONFIRM_DAYS} "
+                       f"days with no fresh support - awaiting the AI's confirm-or-remove")
+
+    # 3. Explicit removals not already handled by step 2.
+    for key, r in removed_by_title.items():
+        if key not in by_title:
+            continue
+        d = by_title[key]
+        already_eligible = (
+            d["type"] == "recent" and _days_between(today, _parse(d["last_supported"])) > RECENT_AUTO_DROP_DAYS
+        ) or (
+            d["type"] == "long_term" and _days_between(today, _parse(d["last_supported"])) > LONG_TERM_CONFIRM_DAYS
+        )
+        if already_eligible or _has_valid_source(r.get("source_ids")):
+            log.append(f"removed '{d['title']}' - reason: {r['reason']}")
+            del by_title[key]
+        else:
+            log.append(f"rejected removal of '{d['title']}' - no dated source supplied "
+                       f"and the driver isn't yet past its automatic timer")
+
+    # 4/5/6. New drivers, strength changes, re-support.
+    for key, ad in ai_by_title.items():
+        if key not in by_title:
+            if _has_valid_source(ad.get("source_ids")):
+                by_title[key] = {
+                    "title": ad["title"], "sentence": ad["sentence"],
+                    "direction": ad["direction"], "strength": ad["strength"],
+                    "type": "recent", "first_seen": today.isoformat(),
+                    "last_supported": today.isoformat(),
+                    "source_ids": list(ad.get("source_ids") or []),
+                    "refresh_support_count": 1,
+                }
+                log.append(f"added new driver '{ad['title']}'")
+            else:
+                log.append(f"rejected new driver '{ad['title']}' - no dated source supplied")
+            continue
+
+        d = by_title[key]
+        if ad["strength"] != d["strength"]:
+            if _has_valid_source(ad.get("source_ids")):
+                log.append(f"changed strength of '{d['title']}' from {d['strength']} to {ad['strength']}")
+                d["strength"] = ad["strength"]
+                d["sentence"] = ad["sentence"]
+                d["last_supported"] = today.isoformat()
+                d["source_ids"] = list(ad.get("source_ids") or [])
+                if d["type"] == "recent":
+                    d["refresh_support_count"] = d.get("refresh_support_count", 0) + 1
+            else:
+                log.append(f"rejected strength change of '{d['title']}' - no dated source supplied")
+                continue
+        else:
+            d["sentence"] = ad["sentence"]
+            d["last_supported"] = today.isoformat()
+            if ad.get("source_ids"):
+                d["source_ids"] = list(ad["source_ids"])
+            if d["type"] == "recent":
+                d["refresh_support_count"] = d.get("refresh_support_count", 0) + 1
+            log.append(f"re-supported '{d['title']}'")
+
+        if d["type"] == "recent" and d.get("refresh_support_count", 0) >= PROMOTE_AFTER_REFRESHES:
+            d["type"] = "long_term"
+            log.append(f"promoted '{d['title']}' to long-term "
+                       f"(supported in {PROMOTE_AFTER_REFRESHES} refreshes)")
+
+    # 7. Capacity cap per direction.
+    for direction in DIRECTIONS:
+        active = [d for d in by_title.values() if d["direction"] == direction]
+        if len(active) <= MAX_ACTIVE_PER_DIRECTION:
+            continue
+        _strength_rank = {"weak": 0, "medium": 1, "strong": 2}
+        active.sort(key=lambda d: (_strength_rank.get(d["strength"], 0), d["last_supported"]))
+        for d in active[:len(active) - MAX_ACTIVE_PER_DIRECTION]:
+            log.append(f"dropped '{d['title']}' - {direction} capped at {MAX_ACTIVE_PER_DIRECTION} active drivers")
+            del by_title[_title_key(d["title"])]
+
+    return list(by_title.values()), log
+
+
+def _parse(date_str):
+    import datetime
+    return datetime.date.fromisoformat(date_str)
+
+
+# ----------------------------------------------------------------------
+# Label stability (section 3's own rules).
+# ----------------------------------------------------------------------
+
+def decide_label(label_state, ai_label, has_dated_source, today, price=None):
+    """One refresh's label decision. `label_state`: this entity's
+    current stored state (see module docstring). `ai_label`: what the
+    AI judges the label should be THIS refresh. `has_dated_source`:
+    True only if the AI backed a DIFFERENT label with at least one
+    valid, dated source from this refresh's headlines (checked by the
+    caller via validate_source_ids() against whatever source ids the
+    AI attached to its label reasoning). `today`: a date. `price`: the
+    entity's price that day, recorded into history only when a change
+    is actually confirmed.
+
+    Returns (new_label_state, changed: bool, log_entries: list).
+
+    Rules, exactly as specced: a label change needs a dated source AND
+    the SAME new label proposed in two consecutive weekly runs - the
+    first week only saves it as "pending" (never shown); the AI can
+    never move the label on price action alone, since this function
+    takes no price-delta input at all - only `ai_label` (the AI's
+    judgement) and `has_dated_source` (an evidence check the caller
+    must perform BEFORE calling this)."""
+    current = label_state.get("label", "neutral")
+    pending = label_state.get("pending_label")
+    history = list(label_state.get("history", []))
+    log = []
+
+    if ai_label == current:
+        if pending is not None:
+            log.append(f"pending change to '{pending}' abandoned - label reasserted as '{current}'")
+        return (
+            {"label": current, "pending_label": None, "pending_since": None, "history": history},
+            False, log,
+        )
+
+    if not has_dated_source:
+        log.append(f"label change to '{ai_label}' rejected - no dated source supplied this refresh")
+        return dict(label_state), False, log
+
+    if pending == ai_label:
+        new_history = history + [{"label": ai_label, "date": today.isoformat(), "price": price}]
+        log.append(f"label changed to '{ai_label}' - confirmed in 2 consecutive weekly runs")
+        return (
+            {"label": ai_label, "pending_label": None, "pending_since": None, "history": new_history},
+            True, log,
+        )
+
+    log.append(f"label change to '{ai_label}' saved as pending (first week) - not shown yet")
+    return (
+        {"label": current, "pending_label": ai_label, "pending_since": today.isoformat(), "history": history},
+        False, log,
+    )

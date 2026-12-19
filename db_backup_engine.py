@@ -246,7 +246,20 @@ BACKUP_TABLES = {
     # it's reconstructable from the engine/model version on file;
     # raw_response (the model's actual output) and every other column
     # are kept whole.
-    "AI": ["top100_scores"],
+    #
+    # TASK 105 (Commodities, 18 Dec 2026) - the driver/label/commentary
+    # judgement commodities_engine.py builds week over week is AI
+    # output a re-scan can never reconstruct (unlike commodities_prices,
+    # a plain Yahoo cache - see REBUILDABLE_TABLES below): commodities_
+    # drivers/commodities_label_state hold the CURRENT state, commodities_
+    # commentary the last-good text, and commodities_change_log/
+    # commodities_refresh_runs the permanent, append-only history every
+    # change must be "kept" under (see driver_engine.py's own docstring).
+    "AI": [
+        "top100_scores",
+        "commodities_drivers", "commodities_label_state", "commodities_commentary",
+        "commodities_change_log", "commodities_refresh_runs",
+    ],
     # Page-view/visitor-hash/signin-count aggregates - real, but lower-
     # stakes than USER/HISTORY/AI, and the single biggest contributor
     # to the old full backup's size. Sent ONCE A WEEK, Sunday (UTC), as
@@ -272,6 +285,23 @@ REBUILDABLE_TABLES = [
     "bill_check_usage",
     "buyback_summary",
     "comment_triage",
+    # TASK 105 (Commodities, 18 Dec 2026) - commodities_store.py's own
+    # LATEST-only Yahoo futures/proxy price cache; a fresh nightly fetch
+    # rebuilds it from scratch, same shape as rising_stars_snapshot below.
+    "commodities_prices",
+    # The most recent refresh's own headline set (used to resolve a
+    # driver's source_ids back to a real title/date/link on the page) -
+    # the NEXT successful refresh overwrites it regardless, so losing
+    # it between refreshes only means a dated source link briefly shows
+    # no link, never a loss of the driver/label judgement itself (that
+    # lives in BACKUP_TABLES["AI"] above).
+    "commodities_headlines",
+    # In-flight Batches API submission state only - poll_and_ingest_
+    # commodities_batch()'s own next run reconciles against the real
+    # batch_id via batches.retrieve()/results() regardless (same
+    # "losing this just means recompute/resubmit" shape as top100_
+    # batch_state, which is also rebuildable).
+    "commodities_batch_state",
     "earnings_watch",
     "etf_fund_facts",
     "explain_cache", "explain_cache_meta",

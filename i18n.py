@@ -117,6 +117,7 @@ EN = {
     # three above, since Top 100 is a primary desktop tab with no
     # existing "More"-panel copy of its own to reuse.
     "nav.more_top100_desc": "Two hundred companies, selected by value and ranked by Claude's analysis.",
+    "nav.more_commodities_desc": "Prices, drivers and who it helps or hurts, for 12 key commodities.",
 
     "header.tagline": "Research any stock in seconds.",
     "header.search_placeholder": (
@@ -4924,6 +4925,66 @@ EN = {
         "cut-off is {cutoff} for comparison."
     ),
     "portfolio.at_purchase.cutoff_unavailable": "n/a (no pool selected yet)",
+
+    # TASK 105 (Commodities, 18 Dec 2026).
+    "nav.commodities": "Commodities",
+    "commodities.title": "Commodities",
+    "commodities.subtitle": (
+        "Where each commodity sits in its cycle, what is pushing the price, "
+        "and which companies on this site it helps or hurts. Prices update "
+        "nightly, commentary weekly."
+    ),
+    "commodities.what_changed_title": "What changed this week",
+    "commodities.what_changed_empty": "No label changes this week.",
+    "commodities.one_month_move_title": "1-month move",
+    "commodities.group.all": "All",
+    "commodities.group.precious": "Precious",
+    "commodities.group.industrial_metals": "Industrial metals",
+    "commodities.group.energy": "Energy",
+    "commodities.group.battery_nuclear": "Battery and nuclear",
+    "commodities.group.agriculture": "Agriculture",
+    "commodities.range.1y": "1Y", "commodities.range.5y": "5Y", "commodities.range.10y": "10Y",
+    "commodities.label.tailwind": "Tailwind", "commodities.label.neutral": "Neutral",
+    "commodities.label.headwind": "Headwind",
+    "commodities.exposed_label": "Exposed:",
+    "commodities.full_view_link": "Full view",
+    "commodities.back_to_all": "Back to all commodities",
+    "commodities.price_not_available": "Price not available",
+    "commodities.proxy_label": "Proxy: {name}",
+    "commodities.one_month": "1 month", "commodities.one_year": "1 year",
+    "commodities.ten_year_range": "10-year range",
+    "commodities.ten_year_low": "10-year low", "commodities.ten_year_high": "10-year high",
+    "commodities.today": "Today",
+    "commodities.price_and_producers_title": "Price and producers, indexed to 100",
+    "commodities.chart_legend_commodity": "{name}",
+    "commodities.chart_legend_producers": "{name} producers on this site",
+    "commodities.view_in_short_title": "The view in short",
+    "commodities.tailwinds_title": "Tailwinds",
+    "commodities.headwinds_title": "Headwinds",
+    "commodities.who_helps_title": "Who a higher price helps",
+    "commodities.who_hurts_title": "Who a higher price hurts",
+    "commodities.no_exposure_in_universe": "No company in this site's own universes with a confident, direct exposure.",
+    "commodities.what_would_change_title": "What would change this view",
+    "commodities.past_calls_title": "Past calls",
+    "commodities.past_calls_note": (
+        "Every change is dated and kept, with the price on that day, so "
+        "readers can check how the calls turned out."
+    ),
+    "commodities.past_calls_empty": "No label changes recorded yet.",
+    "commodities.footer_note": (
+        "Tailwind and headwind describe pressure on the commodity price, not "
+        "on any one company. A higher oil price helps producers and hurts "
+        "airlines. Commentary is written by AI from dated sources and is not "
+        "financial advice."
+    ),
+    "commodities.strength.strong": "Strong", "commodities.strength.medium": "Medium",
+    "commodities.strength.weak": "Weak",
+    "commodities.driver_type.recent": "Recent", "commodities.driver_type.long_term": "Long-term",
+    "commodities.driver_mark.new": "New", "commodities.driver_mark.stronger": "Stronger",
+    "commodities.driver_mark.weaker": "Weaker", "commodities.driver_mark.unchanged": "Unchanged",
+    "commodities.source_and_date": "Source and date shown here",
+    "commodities.unavailable_title": "Not available right now",
+    "commodities.ai_off_note": "Commentary is not public yet.",
 }
 
 ES = {
@@ -4950,6 +5011,7 @@ ES = {
     "nav.more_comparison_desc": "Dos o más acciones, alineadas sobre los mismos cálculos.",
     "nav.more_blog_desc": "Artículos sobre acciones concretas y cómo funcionan los modelos.",
     "nav.more_top100_desc": "Doscientas empresas, seleccionadas por valor y clasificadas por el análisis de Claude.",
+    "nav.more_commodities_desc": "Precios, impulsores y a quién ayuda o perjudica, para 12 materias primas clave.",
 
     "header.tagline": "Analiza cualquier acción en segundos.",
     "header.search_placeholder": (
@@ -8922,6 +8984,68 @@ ES = {
         "referencia."
     ),
     "portfolio.at_purchase.cutoff_unavailable": "n/d (todavía no hay un pool seleccionado)",
+
+    # TASK 105 (Commodities, 18 Dec 2026).
+    "nav.commodities": "Materias primas",
+    "commodities.title": "Materias primas",
+    "commodities.subtitle": (
+        "Dónde se encuentra cada materia prima en su ciclo, qué está "
+        "impulsando el precio, y a qué empresas de este sitio ayuda o "
+        "perjudica. Los precios se actualizan cada noche, el comentario "
+        "cada semana."
+    ),
+    "commodities.what_changed_title": "Qué cambió esta semana",
+    "commodities.what_changed_empty": "Sin cambios de etiqueta esta semana.",
+    "commodities.one_month_move_title": "Movimiento a 1 mes",
+    "commodities.group.all": "Todas",
+    "commodities.group.precious": "Preciosos",
+    "commodities.group.industrial_metals": "Metales industriales",
+    "commodities.group.energy": "Energía",
+    "commodities.group.battery_nuclear": "Baterías y nuclear",
+    "commodities.group.agriculture": "Agricultura",
+    "commodities.range.1y": "1A", "commodities.range.5y": "5A", "commodities.range.10y": "10A",
+    "commodities.label.tailwind": "Viento a favor", "commodities.label.neutral": "Neutral",
+    "commodities.label.headwind": "Viento en contra",
+    "commodities.exposed_label": "Expuestas:",
+    "commodities.full_view_link": "Vista completa",
+    "commodities.back_to_all": "Volver a todas las materias primas",
+    "commodities.price_not_available": "Precio no disponible",
+    "commodities.proxy_label": "Proxy: {name}",
+    "commodities.one_month": "1 mes", "commodities.one_year": "1 año",
+    "commodities.ten_year_range": "Rango de 10 años",
+    "commodities.ten_year_low": "Mínimo de 10 años", "commodities.ten_year_high": "Máximo de 10 años",
+    "commodities.today": "Hoy",
+    "commodities.price_and_producers_title": "Precio y productoras, indexado a 100",
+    "commodities.chart_legend_commodity": "{name}",
+    "commodities.chart_legend_producers": "Productoras de {name} en este sitio",
+    "commodities.view_in_short_title": "La visión en breve",
+    "commodities.tailwinds_title": "Vientos a favor",
+    "commodities.headwinds_title": "Vientos en contra",
+    "commodities.who_helps_title": "A quién ayuda un precio más alto",
+    "commodities.who_hurts_title": "A quién perjudica un precio más alto",
+    "commodities.no_exposure_in_universe": "Ninguna empresa de los universos propios de este sitio tiene una exposición directa y confiable.",
+    "commodities.what_would_change_title": "Qué cambiaría esta visión",
+    "commodities.past_calls_title": "Llamadas anteriores",
+    "commodities.past_calls_note": (
+        "Cada cambio tiene fecha y se conserva, con el precio de ese día, "
+        "para que los lectores puedan comprobar cómo resultaron las llamadas."
+    ),
+    "commodities.past_calls_empty": "Todavía no hay cambios de etiqueta registrados.",
+    "commodities.footer_note": (
+        "Viento a favor y viento en contra describen la presión sobre el "
+        "precio de la materia prima, no sobre ninguna empresa en particular. "
+        "Un precio del petróleo más alto ayuda a las productoras y perjudica "
+        "a las aerolíneas. El comentario lo escribe la IA a partir de fuentes "
+        "fechadas y no es asesoramiento financiero."
+    ),
+    "commodities.strength.strong": "Fuerte", "commodities.strength.medium": "Medio",
+    "commodities.strength.weak": "Débil",
+    "commodities.driver_type.recent": "Reciente", "commodities.driver_type.long_term": "A largo plazo",
+    "commodities.driver_mark.new": "Nuevo", "commodities.driver_mark.stronger": "Más fuerte",
+    "commodities.driver_mark.weaker": "Más débil", "commodities.driver_mark.unchanged": "Sin cambios",
+    "commodities.source_and_date": "Fuente y fecha indicadas aquí",
+    "commodities.unavailable_title": "No disponible por ahora",
+    "commodities.ai_off_note": "El comentario todavía no es público.",
 }
 
 

@@ -92,6 +92,7 @@ import scheduler_engine
 import site_content
 import top100_engine
 import top100_render
+import commodities_render
 import signin_wall
 import share_link_store
 
@@ -1873,6 +1874,14 @@ def sitemap(request: Request):
     if (top100_render.TOP100_PUBLIC and not signin_wall.wall_live()
             and _renders_html("/top-100")):
         extra += (f'\n  <url><loc>{_xml_escape(base)}/top-100</loc>'
+                  f'<changefreq>daily</changefreq><priority>0.6</priority></url>')
+    # Commodities (TASK 105, 18 Dec 2026): same Streamlit-proxied/
+    # _renders_html() convention, gated the same way as /top-100 just
+    # above (COMMODITIES_PUBLIC + the sign-in wall + a real render) -
+    # "same pattern as Top 200" for the sitemap.
+    if (commodities_render.COMMODITIES_PUBLIC and not signin_wall.wall_live()
+            and _renders_html("/commodities")):
+        extra += (f'\n  <url><loc>{_xml_escape(base)}/commodities</loc>'
                   f'<changefreq>daily</changefreq><priority>0.6</priority></url>')
     # Currency Risk (25 Sep 2026, owner-approved mock): same Streamlit-
     # proxied/_renders_html() convention as /top-100 above. TASK 60 (15
