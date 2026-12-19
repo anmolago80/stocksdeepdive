@@ -270,20 +270,56 @@ check("[7b] refreshed moments ago -> the 'at most once a week' floor is NEVER by
 _last_sat = datetime.datetime(2026, 12, 5, 23, 5, tzinfo=datetime.timezone.utc)  # just after a Saturday's own checkpoint
 
 with mock.patch.object(store, "last_refresh_run", return_value={"at": _last_sat.isoformat()}), \
-     mock.patch.object(ce, "weekly_move_pct", return_value=0.50):
-    just_under_7d = _last_sat + datetime.timedelta(days=6, hours=23)
-    due_under_floor = ce.should_refresh_now("natural_gas", now=just_under_7d)
-check("[7c] just under 7 days since the last refresh -> NOT due even with a 50% move - the weekly "
-      "floor is a hard cap, never overridden by price action alone",
-      due_under_floor is False)
-
-with mock.patch.object(store, "last_refresh_run", return_value={"at": _last_sat.isoformat()}), \
      mock.patch.object(ce, "weekly_move_pct", return_value=0.0):
     just_over_7d = _last_sat + datetime.timedelta(days=7, hours=1)
     due_over_floor = ce.should_refresh_now("natural_gas", now=just_over_7d)
-check("[7d] just over 7 days since the last refresh -> due again (the next Saturday checkpoint has "
-      "necessarily been crossed by then), even with no move at all",
+check("[7d] the NORMAL weekly checkpoint still runs: 7+ days since the last refresh -> due again "
+      "(the next Saturday checkpoint has necessarily been crossed by then), even with no move at all",
       due_over_floor is True)
+
+# ======================================================================
+# PART 7b: TASK 105 Director fix (19 Dec 2026, item 2) - the early-
+# refresh-after-a-10%-move path. The ORIGINAL code nested this check
+# inside the same 7-day gate the normal weekly checkpoint already
+# used, which made it mathematically unreachable (by the time 7 days
+# pass, the normal path has already fired on its own). The fix makes
+# it an INDEPENDENT path: due when the move is >=10% AND at least 3
+# days have passed since the last refresh AND no refresh has happened
+# yet since the current Saturday checkpoint.
+# ======================================================================
+print("PART 7b: early refresh after a 10%+ move (independent of the normal 7-day floor)")
+
+# Wednesday 2 Dec 2026 00:00 UTC - after the PREVIOUS Saturday
+# checkpoint (28 Nov 23:00), before the NEXT one (5 Dec 23:00).
+_last_at_early = datetime.datetime(2026, 12, 2, 0, 0, tzinfo=datetime.timezone.utc)
+
+with mock.patch.object(store, "last_refresh_run", return_value={"at": _last_at_early.isoformat()}), \
+     mock.patch.object(ce, "weekly_move_pct", return_value=0.50):
+    due_2d = ce.should_refresh_now("natural_gas", now=_last_at_early + datetime.timedelta(days=2))
+check("[7e] a big (50%) move only 2 days after the last refresh is NOT due yet - the >=3-day floor "
+      "on the early-refresh path itself is never bypassed",
+      due_2d is False)
+
+with mock.patch.object(store, "last_refresh_run", return_value={"at": _last_at_early.isoformat()}), \
+     mock.patch.object(ce, "weekly_move_pct", return_value=0.50):
+    _now_4d = _last_at_early + datetime.timedelta(days=4)  # Sun 6 Dec 00:00 - the 5 Dec checkpoint has passed
+    due_4d = ce.should_refresh_now("natural_gas", now=_now_4d)
+check(f"[7f] a big (50%) move 4 days after the last refresh - past the 3-day floor, and the 5 Dec "
+      f"Saturday checkpoint has already passed since the last refresh - IS due, well before the "
+      f"normal 7-day floor would otherwise allow (got due={due_4d}, now={_now_4d.isoformat()})",
+      due_4d is True)
+
+# A second big move the SAME week (i.e. since the SAME checkpoint the
+# early refresh above already fired for) must NOT fire a second early
+# refresh - simulate the early refresh above having just happened by
+# moving last_refresh_run's own "at" forward to that same timestamp.
+with mock.patch.object(store, "last_refresh_run", return_value={"at": _now_4d.isoformat()}), \
+     mock.patch.object(ce, "weekly_move_pct", return_value=0.50):
+    due_second_same_week = ce.should_refresh_now(
+        "natural_gas", now=_now_4d + datetime.timedelta(days=4))  # still before the NEXT (12 Dec) checkpoint
+check("[7g] a SECOND big move the same week (since the same Saturday checkpoint an early refresh "
+      "already fired for) is NOT due again - that week's refresh already happened",
+      due_second_same_week is False)
 
 
 # ======================================================================
@@ -522,6 +558,74 @@ check(f"[11j] a succeeded result (copper) is ingested while a batch-level-errore
 check("[11k] gold's earlier last-good commentary (from the first batch) is untouched by this "
       "second, unrelated batch",
       store.get_commentary("gold")["summary"] == "Central bank buying is lifting gold.")
+
+
+# ======================================================================
+# PART 12: TASK 105 Director fix (19 Dec 2026, item 3) - no company
+# share price is ever used as a commodity price proxy. iron_ore/
+# thermal_coal now have ONLY their own futures ticker configured, no
+# proxy at all - a dead ticker shows "Price not available" with no
+# fallback to anything. Every commodity that DOES have a proxy
+# (uranium/lithium) must always carry a non-empty proxy_name so the
+# page can always label it. The AI commentary may still run without
+# any price figures.
+# ======================================================================
+print("PART 12: no company-share price proxies; proxies always labelled; AI runs without a price")
+
+check("[12a] iron_ore has no proxy configured at all (its own futures ticker or nothing)",
+      cc.COMMODITIES_BY_KEY["iron_ore"]["proxy_ticker"] is None
+      and cc.COMMODITIES_BY_KEY["iron_ore"]["yahoo_ticker"] == "TIO=F")
+check("[12a-coal] thermal_coal likewise has no proxy configured at all",
+      cc.COMMODITIES_BY_KEY["thermal_coal"]["proxy_ticker"] is None
+      and cc.COMMODITIES_BY_KEY["thermal_coal"]["yahoo_ticker"] == "MTF=F")
+
+
+class _DeadTicker:
+    def __init__(self, symbol):
+        pass
+
+    def history(self, period, interval, auto_adjust=False):
+        return _FakeHistDF([], [])
+
+
+with mock.patch("yfinance.Ticker", _DeadTicker):
+    ok, err = ce.fetch_commodity_prices("iron_ore")
+check("[12b] a dead TIO=F futures ticker fails the fetch, with no fallback to any company's shares",
+      ok is False)
+_iron_ore_row = store.get_prices("iron_ore")
+check("[12b-ticker] the ticker actually tried was TIO=F itself - never FMG.AX",
+      _iron_ore_row["ticker_used"] == "TIO=F" and _iron_ore_row["is_proxy"] is False)
+_iron_ore_stats = ce.price_stats("iron_ore")
+check("[12c] the public page's own price_stats() call shows 'Price not available' for iron ore now "
+      "- no made-up line, and never a company share price standing in for it",
+      _iron_ore_stats == {"available": False, "reason": "Price not available"})
+
+check("[12d] every commodity with a configured proxy_ticker ALSO has a non-empty proxy_name - the "
+      "page can therefore always show 'Proxy: <name>', never a bare, unlabelled proxy price",
+      all((not c.get("proxy_ticker")) or bool((c.get("proxy_name") or "").strip()) for c in cc.COMMODITIES))
+check("[12d-uranium] uranium's own proxy (URA, no futures contract exists) is correctly labelled",
+      cc.COMMODITIES_BY_KEY["uranium"]["proxy_ticker"] == "URA"
+      and bool(cc.COMMODITIES_BY_KEY["uranium"]["proxy_name"]))
+
+# The AI commentary may still run for a commodity with no usable
+# price at all - build_refresh_context() must not refuse it, and the
+# user prompt must say plainly that no price figure is available
+# rather than crashing or inventing one.
+with mock.patch("portfolio_news_engine._fetch_gdelt",
+                 return_value=[_mk_headline("Iron ore port stocks drawn down in China", "2026-12-10")]), \
+     mock.patch("portfolio_news_engine._fetch_google_news", return_value=[]), \
+     mock.patch("portfolio_news_engine._fetch_newsapi", return_value=[]):
+    _ctx_no_price = ce.build_refresh_context("iron_ore")
+check(f"[12e] build_refresh_context() still returns a usable context with no price at all - got "
+      f"{_ctx_no_price and _ctx_no_price['stats']}",
+      _ctx_no_price is not None and _ctx_no_price["stats"]["available"] is False)
+check("[12e-numbers] allowed_numbers carries no price-derived figures (only headline-derived ones)",
+      2650.0 not in _ctx_no_price["allowed_numbers"])
+_prompt_no_price = ce._user_prompt(_ctx_no_price)
+check(f"[12f] the user prompt plainly states no price is available, never a crash or an invented "
+      f"figure - got the relevant line: "
+      f"{next((l for l in _prompt_no_price.splitlines() if 'Latest price' in l), None)!r}",
+      "not available" in _prompt_no_price)
 
 
 print(f"\nTASK 105 commodities_engine RESULTS: {passed} passed, {failed} failed")

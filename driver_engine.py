@@ -416,14 +416,20 @@ def _parse(date_str):
 
 def decide_label(label_state, ai_label, has_dated_source, today, price=None):
     """One refresh's label decision. `label_state`: this entity's
-    current stored state (see module docstring). `ai_label`: what the
-    AI judges the label should be THIS refresh. `has_dated_source`:
-    True only if the AI backed a DIFFERENT label with at least one
-    valid, dated source from this refresh's headlines (checked by the
-    caller via validate_source_ids() against whatever source ids the
-    AI attached to its label reasoning). `today`: a date. `price`: the
-    entity's price that day, recorded into history only when a change
-    is actually confirmed.
+    current stored state (see module docstring) - `label` is None
+    exactly when nothing has ever been confirmed yet (a brand-new
+    commodity/industry with an empty `history`), never "neutral" as a
+    placeholder (TASK 105 Director fix, 19 Dec 2026: an unset label
+    must never be presented as a real "Neutral" call, and conflating
+    the two forced every new entity to sit through 2 weeks of a label
+    it never actually earned). `ai_label`: what the AI judges the
+    label should be THIS refresh. `has_dated_source`: True only if the
+    AI backed a DIFFERENT label with at least one valid, dated source
+    from this refresh's headlines (checked by the caller via validate_
+    source_ids() against whatever source ids the AI attached to its
+    label reasoning). `today`: a date. `price`: the entity's price
+    that day, recorded into history only when a change is actually
+    confirmed.
 
     Returns (new_label_state, changed: bool, log_entries: list).
 
@@ -433,11 +439,29 @@ def decide_label(label_state, ai_label, has_dated_source, today, price=None):
     never move the label on price action alone, since this function
     takes no price-delta input at all - only `ai_label` (the AI's
     judgement) and `has_dated_source` (an evidence check the caller
-    must perform BEFORE calling this)."""
-    current = label_state.get("label", "neutral")
+    must perform BEFORE calling this). The ONE exception to the two-
+    week rule: establishing the very FIRST label (label is None, no
+    history) needs only one dated source, applied immediately - there
+    is no prior confirmed call to stability-guard against a single
+    noisy refresh flipping, so that protection doesn't yet apply.
+    Every later CHANGE still needs the full two-consecutive-runs rule."""
+    current = label_state.get("label")
     pending = label_state.get("pending_label")
     history = list(label_state.get("history", []))
     log = []
+
+    if current is None:
+        if not has_dated_source:
+            log.append(f"first label '{ai_label}' not applied - no dated source supplied "
+                       f"this refresh - staying unset")
+            return dict(label_state), False, log
+        new_history = history + [{"label": ai_label, "date": today.isoformat(), "price": price}]
+        log.append(f"first label set to '{ai_label}' immediately (no prior confirmed label, "
+                   f"one dated source is enough)")
+        return (
+            {"label": ai_label, "pending_label": None, "pending_since": None, "history": new_history},
+            True, log,
+        )
 
     if ai_label == current:
         if pending is not None:

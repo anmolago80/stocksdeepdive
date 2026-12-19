@@ -81,6 +81,14 @@ check("[3a] a label change within the last 7 days is included",
 check("[3b] a label change from over a month ago is excluded",
       not any(c["name"] == "Silver" for c in changes))
 
+# TASK 105 Director fix (19 Dec 2026, item 1): the shared label-badge
+# helper itself - empty string (no badge) for an unset label, a real
+# pill otherwise.
+check("[3c] _label_badge_html(None, ...) renders NOTHING - no badge at all",
+      cr._label_badge_html(None, "en") == "")
+check("[3d] _label_badge_html('tailwind', ...) renders the real 'Tailwind' pill",
+      "Tailwind" in cr._label_badge_html("tailwind", "en"))
+
 
 # ======================================================================
 # PART 4: overview card - 'Price not available', proxy label, AI-text
@@ -92,6 +100,10 @@ store.save_prices("wheat", None, False, [], [], None, None, error="No ticker con
 card_html = cr._commodity_card_html("wheat", "en")
 check("[4a] a commodity with no usable price shows 'Price not available' on its card",
       "Price not available" in card_html)
+check("[4a-label] TASK 105 Director fix (19 Dec 2026, item 1): a commodity that has NEVER had a "
+      "label confirmed (wheat's label_state was never saved above) shows NO label badge at all - "
+      "never a 'Neutral' pill it was never actually given",
+      "Neutral" not in card_html and "Tailwind" not in card_html and "Headwind" not in card_html)
 
 store.save_prices("lithium", "LIT", True,
                    [f"2026-{(i//4)+1:02d}-{(i%4)*7+1:02d}" for i in range(60)],

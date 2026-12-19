@@ -272,6 +272,46 @@ check("[8g] a DIFFERENT candidate than the current pending resets the pending co
       "(becomes the new pending, not an immediate change)",
       state_after3["label"] == "neutral" and state_after3["pending_label"] == "headwind" and changed is False)
 
+# ======================================================================
+# PART 8b: TASK 105 Director fix (19 Dec 2026, item 1) - the FIRST
+# confirmed label (label is None, no history - a brand-new commodity/
+# industry that has never been given a real call) is applied
+# IMMEDIATELY off one dated source, never held pending for 2 weeks;
+# every LATER change still needs the normal 2-consecutive-runs rule.
+# ======================================================================
+print("PART 8b: first label applies immediately (no 2-week wait for the very first call)")
+
+state_new = {"label": None, "pending_label": None, "pending_since": None, "history": []}
+state_first, changed, log = de.decide_label(state_new, "tailwind", has_dated_source=True,
+                                             today=TODAY, price=2650.0)
+check(f"[8h] the first run, backed by a dated source, sets the label AT ONCE - got {state_first}",
+      state_first["label"] == "tailwind" and state_first["pending_label"] is None and changed is True)
+check("[8i] that first call is recorded in Past calls (history) with its date and price",
+      state_first["history"] == [{"label": "tailwind", "date": TODAY.isoformat(), "price": 2650.0}])
+check("[8i-log] the immediate first-label application is logged",
+      any("first label" in l and "immediately" in l for l in log))
+
+state_new_nosrc = {"label": None, "pending_label": None, "pending_since": None, "history": []}
+state_first_nosrc, changed, log = de.decide_label(state_new_nosrc, "headwind", has_dated_source=False,
+                                                    today=TODAY)
+check("[8j] the first run WITHOUT a dated source stays UNSET - never shown as 'Neutral' or any "
+      "other label, and never creates a pending candidate either",
+      state_first_nosrc["label"] is None and state_first_nosrc["pending_label"] is None
+      and changed is False and state_first_nosrc["history"] == [])
+
+state_second_change_1, changed, log = de.decide_label(state_first, "headwind", has_dated_source=True,
+                                                        today=TODAY + datetime.timedelta(days=7), price=2700.0)
+check("[8k] a SECOND change (the label is already confirmed once) is NOT immediate - it still "
+      "needs the normal first-week-pending treatment",
+      state_second_change_1["label"] == "tailwind" and state_second_change_1["pending_label"] == "headwind"
+      and changed is False)
+state_second_change_2, changed, log = de.decide_label(
+    state_second_change_1, "headwind", has_dated_source=True,
+    today=TODAY + datetime.timedelta(days=14), price=2680.0)
+check("[8l] ...and only applies once that SAME candidate is proposed a 2nd consecutive week",
+      state_second_change_2["label"] == "headwind" and changed is True
+      and len(state_second_change_2["history"]) == 2)
+
 
 # ======================================================================
 # PART 9: commentary JSON validation - shape, invented numbers, bad

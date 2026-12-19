@@ -303,22 +303,50 @@ def _most_recent_saturday_2300_utc(now):
     return candidate
 
 
+EARLY_REFRESH_MIN_DAYS = 3
+
+
 def should_refresh_now(key, now=None):
-    """Weekly, at most once per commodity per week - the first tick on
-    or after each week's Saturday 23:00 UTC checkpoint, OR, once at
-    least 7 days have passed since the last refresh, an early refresh
-    when the weekly price move is >=10%. Returns bool."""
+    """Weekly, at most once per commodity per week, via two
+    INDEPENDENT paths - either one alone is enough to make a refresh
+    due:
+
+    1. Normal cadence: once at least 7 days have passed since the
+       last refresh, a Saturday 23:00 UTC checkpoint has necessarily
+       been crossed since then (any 7+ day span covers every weekday
+       at least once) - due regardless of price action.
+    2. Early refresh after a big move (TASK 105 Director fix, 19 Dec
+       2026 - the ORIGINAL version of this function nested the early-
+       refresh check inside path 1's own 7-day gate, which made it
+       mathematically unreachable: by the time 7 days pass, path 1
+       has already fired on its own, so the move-based branch was
+       dead code): due when the weekly move is >=10% AND at least
+       EARLY_REFRESH_MIN_DAYS days have passed since the last refresh
+       (never on the very next tick) AND no refresh has happened yet
+       since the most recent Saturday checkpoint (so a second big
+       move the same week doesn't fire a second early refresh - that
+       week's normal refresh, via path 1 once it's due, still covers
+       it).
+
+    Either path only decides WHETHER to attempt a refresh - the
+    monthly cost cap is checked separately by the caller before any
+    AI call actually happens, same as before this fix."""
     now = now or _now()
     last_run = store.last_refresh_run(key)
     if not last_run:
         return True
     last_at = datetime.datetime.fromisoformat(last_run["at"])
-    if (now - last_at) < datetime.timedelta(days=7):
-        return False
     checkpoint = _most_recent_saturday_2300_utc(now)
-    if checkpoint > last_at:
+
+    if (now - last_at) >= datetime.timedelta(days=7) and checkpoint > last_at:
         return True
-    return weekly_move_pct(key) >= WEEKLY_MOVE_EARLY_REFRESH_PCT
+
+    if ((now - last_at) >= datetime.timedelta(days=EARLY_REFRESH_MIN_DAYS)
+            and last_at < checkpoint
+            and weekly_move_pct(key) >= WEEKLY_MOVE_EARLY_REFRESH_PCT):
+        return True
+
+    return False
 
 
 # ----------------------------------------------------------------------
@@ -344,27 +372,36 @@ def under_monthly_cap(extra_cost_usd=0.0):
 
 def build_refresh_context(key, now=None):
     """Everything one commodity's AI refresh needs: the current
-    drivers, label, price facts, and up to 30 dated headlines -
-    plus the two allow-lists driver_engine.validate_commentary() must
-    check the AI's JSON output against. Returns None if there's no
-    usable price (never calls the AI on a commodity with no price at
-    all)."""
+    drivers, label, price facts (when available), and up to 30 dated
+    headlines - plus the two allow-lists driver_engine.validate_
+    commentary() must check the AI's JSON output against. Returns
+    None only when `key` isn't a configured commodity at all.
+
+    TASK 105 Director fix (19 Dec 2026, item 3): a commodity with NO
+    usable price (e.g. a dead futures ticker and, per that fix, no
+    company-share fallback) still gets a refresh context - the AI
+    commentary may still run, discussing drivers from headlines, just
+    without any price figures. `stats["available"]` is False in that
+    case and `allowed_numbers` carries no price-derived numbers, so
+    _user_prompt() and driver_engine.validate_no_invented_numbers()
+    both naturally exclude price facts rather than crashing on a
+    missing latest_price."""
     commodity = cc.COMMODITIES_BY_KEY.get(key)
     if not commodity:
         return None
     stats = price_stats(key)
-    if not stats["available"]:
-        return None
 
     headlines = fetch_commodity_headlines(key, now=now)
     drivers = store.get_drivers(key)
     label_state = store.get_label_state(key)
 
-    allowed_numbers = [stats["latest_price"]]
-    for pct in (stats.get("m1_pct"), stats.get("y1_pct"), stats.get("range_position_pct")):
-        if pct is not None:
-            allowed_numbers.append(round(pct * 100, 1))
-            allowed_numbers.append(round(pct * 100))
+    allowed_numbers = []
+    if stats.get("available"):
+        allowed_numbers.append(stats["latest_price"])
+        for pct in (stats.get("m1_pct"), stats.get("y1_pct"), stats.get("range_position_pct")):
+            if pct is not None:
+                allowed_numbers.append(round(pct * 100, 1))
+                allowed_numbers.append(round(pct * 100))
     for n in re.findall(r"-?\d+(?:\.\d+)?", " ".join(h["title"] for h in headlines)):
         allowed_numbers.append(float(n))
 
@@ -431,15 +468,22 @@ _SYSTEM_PROMPT = (
 def _user_prompt(ctx):
     commodity = ctx["commodity"]
     stats = ctx["stats"]
-    lines = [
-        f"Commodity: {commodity['name']} ({commodity['unit']})",
-        f"Latest price: {stats['latest_price']:g}",
-        f"1-month change: {stats['m1_pct']*100:.1f}%" if stats.get("m1_pct") is not None else "1-month change: n/a",
-        f"1-year change: {stats['y1_pct']*100:.1f}%" if stats.get("y1_pct") is not None else "1-year change: n/a",
-        f"Position in 10-year range: {stats['range_position_pct']*100:.0f}%"
-        if stats.get("range_position_pct") is not None else "Position in 10-year range: n/a",
-        f"Current label: {ctx['label_state']['label']}",
-    ]
+    lines = [f"Commodity: {commodity['name']} ({commodity['unit']})"]
+    if stats.get("available"):
+        lines.append(f"Latest price: {stats['latest_price']:g}")
+        lines.append(f"1-month change: {stats['m1_pct']*100:.1f}%"
+                      if stats.get("m1_pct") is not None else "1-month change: n/a")
+        lines.append(f"1-year change: {stats['y1_pct']*100:.1f}%"
+                      if stats.get("y1_pct") is not None else "1-year change: n/a")
+        lines.append(f"Position in 10-year range: {stats['range_position_pct']*100:.0f}%"
+                      if stats.get("range_position_pct") is not None else "Position in 10-year range: n/a")
+    else:
+        # TASK 105 Director fix (19 Dec 2026, item 3): no price figure
+        # at all when the ticker has no good data (never a company-
+        # share fallback) - the AI is told plainly so it discusses
+        # drivers without inventing or referencing a price move.
+        lines.append("Latest price: not available - do not state or imply any price figure or price move.")
+    lines.append(f"Current label: {ctx['label_state'].get('label') or 'none set yet'}")
     if ctx["drivers"]:
         lines.append("Current drivers:")
         for d in ctx["drivers"]:

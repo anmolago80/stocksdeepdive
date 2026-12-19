@@ -104,7 +104,7 @@ def _conn():
     conn.execute(
         """CREATE TABLE IF NOT EXISTS commodities_label_state (
             key TEXT PRIMARY KEY,
-            label TEXT NOT NULL,
+            label TEXT,
             pending_label TEXT,
             pending_since TEXT,
             history_json TEXT NOT NULL,
@@ -281,9 +281,15 @@ def save_drivers(key, drivers):
 # ----------------------------------------------------------------------
 
 def get_label_state(key):
-    """driver_engine's own label_state shape, defaulting to a brand
-    new "neutral", no history, state when nothing has been saved yet -
-    the natural starting point for a commodity with no prior calls."""
+    """driver_engine's own label_state shape, defaulting to an UNSET
+    label (None, no history) when nothing has been saved yet - TASK
+    105 Director fix (19 Dec 2026): the earlier default of "neutral"
+    made every brand-new commodity show a real "Neutral" badge for its
+    first 2 weeks, which is not a call the AI ever actually made.
+    driver_engine.decide_label() treats label=None as "no confirmed
+    label yet" and applies the first dated-source-backed AI label
+    immediately, skipping the two-week stability rule that only
+    applies once a label has actually been confirmed."""
     conn = _conn()
     try:
         row = conn.execute(
@@ -293,7 +299,7 @@ def get_label_state(key):
     finally:
         conn.close()
     if not row:
-        return {"label": "neutral", "pending_label": None, "pending_since": None, "history": []}
+        return {"label": None, "pending_label": None, "pending_since": None, "history": []}
     return {
         "label": row[0], "pending_label": row[1], "pending_since": row[2],
         "history": json.loads(row[3] or "[]"),

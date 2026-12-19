@@ -17,14 +17,24 @@ guess.
 
 COMMODITIES[i]["yahoo_ticker"] is None exactly when a direct Yahoo
 futures contract doesn't exist for that commodity; "proxy_ticker" is
-then a listed fund/trust used as a stand-in, shown on the page labelled
-"Proxy: <proxy_name>" per the Director's spec. Every ticker here -
-futures and proxy alike - is verified LIVE against Yahoo by the Admin
-Dashboard's own "Check prices" test (see app.py's Commodities admin
-panel), never assumed correct from this file alone; a ticker that
-turns out not to resolve on Railway shows "Price not available" on
-the public page rather than a made-up line (commodities_engine.py's
-own fetch path, not this file, enforces that).
+then a listed FUND (one that tracks the commodity itself or a basket
+of its producers - e.g. uranium's URA, lithium's LIT) used as a
+stand-in, shown on the page labelled "Proxy: <proxy_name>" per the
+Director's spec. A single company's own share price is NEVER used as
+a commodity-price proxy (Director fix, 19 Dec 2026, TASK 105 item 3:
+the original draft wrongly used FMG.AX/Fortescue and WHC.AX/
+Whitehaven Coal as iron ore's and thermal coal's own "price" - a
+company's share price reflects far more than one commodity and is not
+that commodity's price). iron_ore and thermal_coal have a configured
+yahoo_ticker (TIO=F, MTF=F) and NO proxy at all - if that futures
+ticker has no good data on Railway, the commodity simply shows "Price
+not available" rather than falling back to any company's shares; the
+AI commentary may still run for it, discussing drivers from headlines
+without any price figure (see commodities_engine.build_refresh_
+context()'s own docstring). Every ticker here - futures and proxy
+alike - is verified LIVE against Yahoo by the Admin Dashboard's own
+"Check prices" test (see app.py's Commodities admin panel), never
+assumed correct from this file alone.
 """
 
 GROUPS = [
@@ -58,7 +68,7 @@ COMMODITIES = [
     {
         "key": "iron_ore", "name": "Iron ore", "group": "industrial_metals",
         "unit": "US$ per tonne, 62% Fe", "yahoo_ticker": "TIO=F",
-        "proxy_ticker": "FMG.AX", "proxy_name": "Fortescue (pure-play iron ore miner)",
+        "proxy_ticker": None, "proxy_name": None,
         "search_words": ["iron ore price", "iron ore China steel demand", "iron ore port stocks"],
     },
     {
@@ -82,7 +92,7 @@ COMMODITIES = [
     {
         "key": "thermal_coal", "name": "Thermal coal", "group": "energy",
         "unit": "US$ per tonne", "yahoo_ticker": "MTF=F",
-        "proxy_ticker": "WHC.AX", "proxy_name": "Whitehaven Coal",
+        "proxy_ticker": None, "proxy_name": None,
         "search_words": ["thermal coal price", "Newcastle coal", "coal power demand"],
     },
     {

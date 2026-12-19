@@ -103,8 +103,11 @@ check("[3d] 'Check prices' covers every commodity in commodities_config.COMMODIT
       len(_price_result["rows"]) == len(__import__("commodities_config").COMMODITIES))
 check("[3e] a commodity with a real cached price shows no gap",
       next(r for r in _price_result["rows"] if r["key"] == "gold")["gap"] is None)
-check("[3f] a commodity with a saved fetch error shows that error as the gap",
-      next(r for r in _price_result["rows"] if r["key"] == "uranium")["gap"] == "No ticker configured")
+check("[3f] a commodity with a saved fetch error shows 'Price not available' (TASK 105 item 3 "
+      "fix, 19 Dec 2026 - same wording the public page itself uses), with the raw error kept "
+      "alongside for diagnosis",
+      next(r for r in _price_result["rows"] if r["key"] == "uranium")["gap"]
+      == "Price not available (No ticker configured)")
 
 with mock.patch("commodities_engine.run_commodity_refresh",
                 side_effect=lambda key: {"ok": True, "driver_log": [f"{key} ok"], "label_log": []}):

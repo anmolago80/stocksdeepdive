@@ -34437,12 +34437,19 @@ def _commodities_admin_refusal_reason():
 
 
 def _run_commodities_admin_price_check():
-    """TASK 105 (Director-directed, 18 Dec 2026) - "Check prices":
-    reads commodities_store's own CURRENT cached price row for every
-    commodity (never a live Yahoo call of its own - the nightly job
-    already does that fetch; this just reports what's on file) and
-    flags any gap (no row at all, a saved error, or no real price
-    value). Returns {"rows": [...], "run_at_utc": "..."}."""
+    """TASK 105 (Director-directed, 18 Dec 2026; TASK 105 item 3 fix,
+    19 Dec 2026) - "Check prices": reads commodities_store's own
+    CURRENT cached price row for every commodity (never a live Yahoo
+    call of its own - the nightly job already does that fetch; this
+    just reports what's on file) and flags any gap (no row at all, a
+    saved error, or no real price value). A gap always leads with the
+    exact same "Price not available" wording the public page itself
+    shows (commodities_engine.price_stats()'s own reason string) -
+    the Director's own instruction that a dead futures ticker (no
+    company-share fallback - see commodities_config.py's own
+    docstring) must say so plainly here too, not just on the public
+    page - with the underlying raw detail kept alongside for
+    diagnosis. Returns {"rows": [...], "run_at_utc": "..."}."""
     rows = []
     for commodity in commodities_config.COMMODITIES:
         key = commodity["key"]
@@ -34454,7 +34461,8 @@ def _run_commodities_admin_price_check():
                 "gap": "Never fetched yet.",
             })
             continue
-        gap = row.get("error") or (None if row.get("latest_daily_price") is not None else "No price value on file.")
+        detail = row.get("error") or (None if row.get("latest_daily_price") is not None else "no price value on file")
+        gap = f"Price not available ({detail})" if detail else None
         rows.append({
             "key": key, "name": commodity["name"], "ticker_used": row.get("ticker_used"),
             "is_proxy": row.get("is_proxy"), "latest_date": row.get("latest_daily_date"),

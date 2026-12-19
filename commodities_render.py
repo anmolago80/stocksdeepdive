@@ -62,6 +62,19 @@ def _t(key, lang, **fmt):
     return i18n.t(f"commodities.{key}", lang, **fmt)
 
 
+def _label_badge_html(label, lang, font_size="12.5px", padding="4px 11px", extra_style=""):
+    """The Tailwind/Neutral/Headwind pill - empty string (no badge at
+    all) when `label` is None (TASK 105 Director fix, 19 Dec 2026: a
+    commodity with no confirmed label yet must show NO label, never a
+    "Neutral" pill it was never actually given - see driver_engine.
+    decide_label()'s own docstring)."""
+    if label is None:
+        return ""
+    bg, fg = _LABEL_COLORS.get(label, _NEUTRAL_COLOR)
+    return (f"<span style='font-size:{font_size};font-weight:700;border-radius:999px;"
+            f"padding:{padding};{extra_style}background:{bg};color:{fg}'>{_t('label.' + label, lang)}</span>")
+
+
 def _is_owner():
     """Deferred, fail-closed - same convention as compounder_ui.
     _cp_is_owner()/app.py's _is_owner_for_incremental_margin_test()."""
@@ -172,8 +185,7 @@ def _exposure_tickers_html(key):
 def _commodity_card_html(key, lang):
     commodity = cc.COMMODITIES_BY_KEY[key]
     label_state = store.get_label_state(key)
-    label = label_state.get("label", "neutral")
-    bg, fg = _LABEL_COLORS.get(label, _NEUTRAL_COLOR)
+    label = label_state.get("label")
     commentary = store.get_commentary(key)
     price_html, stats = _commodity_price_line_html(key, lang)
 
@@ -203,8 +215,7 @@ def _commodity_card_html(key, lang):
         f"<div style='display:flex;justify-content:space-between;gap:10px;align-items:flex-start'>"
         f"<div><h3 style='margin:0;font-size:18px'>{commodity['name']}</h3>"
         f"<div style='font-size:12.5px;color:#9db0c6'>{commodity['unit']}</div>{proxy_html}</div>"
-        f"<span style='font-size:12.5px;font-weight:700;border-radius:999px;padding:4px 11px;"
-        f"white-space:nowrap;background:{bg};color:{fg}'>{_t(f'label.{label}', lang)}</span></div>"
+        f"{_label_badge_html(label, lang, extra_style='white-space:nowrap;')}</div>"
         f"<div style='display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;"
         f"font-family:ui-monospace,Menlo,monospace'>{price_html}</div>"
         f"{tw_hw_html}"
@@ -378,13 +389,11 @@ def render_full_view(key, lang="en"):
         st.rerun()
 
     label_state = store.get_label_state(key)
-    label = label_state.get("label", "neutral")
-    bg, fg = _LABEL_COLORS.get(label, _NEUTRAL_COLOR)
+    label = label_state.get("label")
     st.markdown(
         f"<div style='display:flex;flex-wrap:wrap;align-items:center;gap:12px'>"
         f"<h1 style='margin:0;font-size:30px'>{commodity['name']}</h1>"
-        f"<span style='font-size:13px;font-weight:700;border-radius:999px;padding:5px 13px;"
-        f"background:{bg};color:{fg}'>{_t(f'label.{label}', lang)}</span></div>",
+        f"{_label_badge_html(label, lang, font_size='13px', padding='5px 13px')}</div>",
         unsafe_allow_html=True,
     )
 
