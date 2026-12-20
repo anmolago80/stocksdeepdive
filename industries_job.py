@@ -167,7 +167,7 @@ def run_weekly_label_job(now=None, log=print):
             try:
                 closes = industries_store.get_weekly_closes_many(tickers) if tickers else {}
                 result = ie.compute_industry_label(closes, as_of_date=as_of)
-                pct_uptrend = ie.pct_companies_uptrend(closes) if tickers else None
+                pct_uptrend = ie.pct_companies_uptrend(closes, as_of) if tickers else None
                 industries_store.save_industry_result(
                     industry_key, universe, result, pct_uptrend=pct_uptrend, now=now.isoformat(),
                 )

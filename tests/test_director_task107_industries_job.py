@@ -135,7 +135,7 @@ for i in range(5):
     industry_store.learn(f"BANK{i}.AX", "Banks - Regional")
     industries_store.save_weekly_closes(f"BANK{i}.AX", make_closes(80, 0.01))
 
-summary = ij.run_weekly_label_job(now=datetime.datetime(2026, 12, 19, tzinfo=datetime.timezone.utc))
+summary = ij.run_weekly_label_job(now=datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc))
 check("[3a] every (industry, universe) cell is covered (37 x 6)",
       summary["cells"] == len(ic.INDUSTRIES_BY_KEY) * len(ic.UNIVERSES))
 check("[3b] at least the Australia/Banks cell got a real label", summary["labeled"] >= 1)
@@ -159,6 +159,44 @@ check("[3g] the Australia/Banks membership roster was saved with the right field
       and by_ticker["BANK0.AX"]["quality"] == 80)
 check("[3h] a cell with zero companies has an empty membership roster",
       industries_store.get_membership("banks", "uk") == [])
+
+
+# ======================================================================
+# PART 3b (TASK 107 Director fix, 20 Dec 2026): a weekday run saves
+# NOTHING from a part (not yet completed) week - exercised at the
+# real save-path level (industries_store), not just the pure engine.
+# ======================================================================
+print("PART 3b: completed-weeks-only, at the save-path level (admin 'Calculate labels now')")
+
+scan_store.save_scan("Nasdaq 100", [
+    {"Ticker": f"CHIP{i}.AX2", "Company Name": f"Chip {i}", "Is Fund": False, "Quality": 70, "MOS %": 4.0}
+    for i in range(5)
+], "test")
+for i in range(5):
+    industry_store.learn(f"CHIP{i}.AX2", "Semiconductors")
+    industries_store.save_weekly_closes(f"CHIP{i}.AX2", make_closes(80, 0.01))
+
+last_week_ending = make_closes(80, 0.01)[-1][0]
+last_saturday_dt = datetime.datetime.combine(
+    last_week_ending - datetime.timedelta(days=1), datetime.time(23, 0), tzinfo=datetime.timezone.utc)
+a_weekday_dt = last_saturday_dt - datetime.timedelta(days=4)  # a Tuesday, mid the still-running week
+
+ij.run_weekly_label_job(now=a_weekday_dt)
+weekday_result = industries_store.get_industry_result("semiconductors", "usa")
+weekday_line = industries_store.get_line_history("semiconductors", "usa")
+
+ij.run_weekly_label_job(now=last_saturday_dt)
+saturday_result = industries_store.get_industry_result("semiconductors", "usa")
+saturday_line = industries_store.get_line_history("semiconductors", "usa")
+
+check("[3b-i] a run exactly on the final week's own Saturday saves that week (longer line)",
+      len(saturday_line) > len(weekday_line))
+check("[3b-ii] a WEEKDAY run (mid the still-running week) saves a result built from one FEWER "
+      "completed week than the Saturday run - the part week never reaches the saved label at all",
+      len(weekday_line) == len(saturday_line) - 1)
+check("[3b-iii] the weekday run's own saved n_companies/label reflect only completed weeks, "
+      "never a mid-week change the Saturday run didn't also see",
+      weekday_result["n_companies"] == saturday_result["n_companies"])
 
 
 # ======================================================================
@@ -210,7 +248,7 @@ def _fake_download_fund_chunk(tickers):
 
 
 with mock.patch.object(ij, "_download_fund_chunk", _fake_download_fund_chunk):
-    fund_result = ij.run_fund_cross_check(now=datetime.datetime(2026, 12, 19, tzinfo=datetime.timezone.utc))
+    fund_result = ij.run_fund_cross_check(now=datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc))
 
 check("[4a] every industry with a named fund appears in the result",
       len(fund_result) == len([i for i in ic.INDUSTRIES if i.get("fund")]))

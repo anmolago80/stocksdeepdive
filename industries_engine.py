@@ -39,6 +39,8 @@ ALGORITHM (section 3 of the spec):
 compute_industry_label() is the single entry point a caller needs.
 """
 
+import datetime
+
 import peer_context
 import industries_config as ic
 
@@ -314,17 +316,41 @@ def label_for_phase(phase, as_of_date):
 # this one, unlike the industry line's own 0.2%/4-week check).
 # ----------------------------------------------------------------------
 
-def pct_companies_uptrend(company_weekly_closes):
+def _completed_weeks(closes, as_of_date):
+    """closes: [(date, price), ...] where `date` is a weekly bar's own
+    week_ending (the pandas "W" convention's Sunday). Keeps only the
+    ones whose own Saturday (week_ending minus 1 day - the day that
+    week's own trading actually finishes) is on or before
+    `as_of_date` - section 3's own "completed weeks only" rule.
+    Without this, a catch-up run on a weekday, or the admin "Calculate
+    labels now" button, would include the current, still-running week
+    and could start or end a phase early. `as_of_date` is REQUIRED
+    (never an implicit "today") so every label computation is anchored
+    to an explicit date the caller supplies - the real weekly job and
+    the admin test both already resolve "now" before calling in.
+    Returns an ASCENDING-by-date list, same convention every other
+    function in this module expects its own `closes` input in."""
+    return sorted(
+        (d, p) for d, p in (closes or [])
+        if d is not None and (d - datetime.timedelta(days=1)) <= as_of_date
+    )
+
+
+def pct_companies_uptrend(company_weekly_closes, as_of_date):
     """% of the GIVEN companies (current membership) whose own price
     MA_WINDOW-week moving average is higher now than it was
     MA_SLOPE_LOOKBACK weeks ago. A company with fewer than MA_WINDOW +
-    MA_SLOPE_LOOKBACK weeks of its own price history is left out of
-    both the numerator and denominator (too short a history to judge,
-    not counted as flat). Returns None if no company is eligible."""
+    MA_SLOPE_LOOKBACK COMPLETED weeks of its own price history (see
+    _completed_weeks() - a week whose own Saturday is still in the
+    future relative to `as_of_date` is dropped before anything else
+    runs, same rule compute_industry_label() applies to the line
+    itself) is left out of both the numerator and denominator (too
+    short a history to judge, not counted as flat). Returns None if
+    no company is eligible."""
     eligible = 0
     rising = 0
     for closes in (company_weekly_closes or {}).values():
-        prices = [p for _, p in sorted(closes)]
+        prices = [p for _, p in _completed_weeks(closes, as_of_date)]
         if len(prices) < MA_WINDOW + MA_SLOPE_LOOKBACK:
             continue
         eligible += 1
@@ -384,11 +410,18 @@ def _label_from_line(line, as_of_date=None):
     return result
 
 
-def compute_industry_label(company_weekly_closes, as_of_date=None):
+def compute_industry_label(company_weekly_closes, as_of_date):
     """The one function a caller (the weekly scheduler job, the admin
-    test panel) needs for a real industry/universe label. Returns a
-    dict always carrying "label" (a string, or None when there's no
-    label yet) and "reason" (None when there IS a label;
+    test panel) needs for a real industry/universe label. `as_of_date`
+    is REQUIRED - every company's own weekly closes are first reduced
+    to COMPLETED weeks only (_completed_weeks() - section 3's own
+    rule: a week whose own Saturday is still in the future relative
+    to `as_of_date` is dropped before the line is even built, so a
+    catch-up run on a weekday, or the admin "Calculate labels now"
+    button, can never start or end a phase from a part week).
+
+    Returns a dict always carrying "label" (a string, or None when
+    there's no label yet) and "reason" (None when there IS a label;
     "too_few_companies" or "not_enough_history" otherwise - the
     spec's own "Too few companies"/"Not enough history" wording is the
     render layer's job, not this module's). When a label exists, also
@@ -400,7 +433,8 @@ def compute_industry_label(company_weekly_closes, as_of_date=None):
     ("up"/"down"/"neutral", or None for the first MA_WINDOW-1 weeks
     that have no state yet) - the caller's own chart/line-history
     persistence reads this instead of re-deriving it a second time."""
-    line = build_industry_line(company_weekly_closes)
+    completed = {t: _completed_weeks(closes, as_of_date) for t, closes in (company_weekly_closes or {}).items()}
+    line = build_industry_line(completed)
     if not line or line[-1]["n_companies"] < MIN_COMPANIES:
         return {"label": None, "reason": "too_few_companies",
                 "n_companies": line[-1]["n_companies"] if line else 0}
@@ -412,17 +446,21 @@ def compute_industry_label(company_weekly_closes, as_of_date=None):
     return result
 
 
-def compute_fund_trend_label(weekly_closes, as_of_date=None):
+def compute_fund_trend_label(weekly_closes, as_of_date):
     """The USA-only fund cross-check (section 3): one NAMED fund's own
     weekly closes (a single ticker, not an industry basket - skips the
     >=MIN_COMPANIES gate entirely) run through the SAME state-machine
     pipeline as a real industry line, so "does the fund agree with the
     industry's own label" is always an apples-to-apples comparison.
+    `as_of_date` is REQUIRED - the SAME completed-weeks-only filter
+    compute_industry_label() applies is applied here first, so the
+    fund's own line is always built from the same set of weeks the
+    industry label it's compared against uses.
     Returns {"label", "reason", ...same extra fields as compute_
     industry_label() when a label exists}. "reason" is "not_enough_
     history" when under MIN_WEEKS_HISTORY weeks - never "too_few_
     companies", which is meaningless for a single ticker."""
-    line = _build_single_asset_line(weekly_closes)
+    line = _build_single_asset_line(_completed_weeks(weekly_closes, as_of_date))
     if len(line) < MIN_WEEKS_HISTORY:
         return {"label": None, "reason": "not_enough_history", "n_weeks": len(line)}
     result = _label_from_line(line, as_of_date)

@@ -48,6 +48,7 @@ def check(label, condition):
 
 
 D0 = datetime.date(2026, 1, 2)  # a Friday, arbitrary week-ending anchor
+FAR_FUTURE = datetime.date(2030, 1, 1)  # an as_of_date that never filters any synthetic week below
 
 
 def week(n):
@@ -263,11 +264,23 @@ print("PART 7: pct_companies_uptrend()")
 rising_company = make_company_closes(50, 0.01)
 falling_company = make_company_closes(50, -0.01)
 short_history_company = make_company_closes(10, 0.05)  # too short to judge
-pct = ie.pct_companies_uptrend({"R": rising_company, "F": falling_company, "S": short_history_company})
+pct = ie.pct_companies_uptrend({"R": rising_company, "F": falling_company, "S": short_history_company}, FAR_FUTURE)
 check("[7a] with 1 rising + 1 falling (short-history company excluded), uptrend % is 50%", pct == 50.0)
 
-pct_none = ie.pct_companies_uptrend({"S": short_history_company})
+pct_none = ie.pct_companies_uptrend({"S": short_history_company}, FAR_FUTURE)
 check("[7b] when every company has too short a history, result is None (not 0%)", pct_none is None)
+
+# TASK 107 Director fix (20 Dec 2026): pct_companies_uptrend() must
+# use the SAME completed-weeks-only rule as the line itself - an
+# as_of_date that falls mid-week must drop that company's own
+# still-running week before judging eligibility/trend.
+rising_49 = rising_company[:-1]  # the SAME 49 completed weeks as_of the Saturday just below would see
+as_of_mid_week = rising_company[-1][0] - datetime.timedelta(days=3)  # a Thursday, inside the final week
+pct_with_partial_dropped = ie.pct_companies_uptrend({"R": rising_company}, as_of_mid_week)
+pct_without_partial = ie.pct_companies_uptrend({"R": rising_49}, FAR_FUTURE)
+check("[7c] a company's own still-running (not yet completed) week is dropped before judging uptrend - "
+      "same result as if that week were never in the data at all",
+      pct_with_partial_dropped == pct_without_partial)
 
 
 # ======================================================================
@@ -276,20 +289,20 @@ check("[7b] when every company has too short a history, result is None (not 0%)"
 print("PART 8: compute_industry_label()")
 
 companies_3 = {f"T{i}": make_company_closes(65, 0.005) for i in range(3)}
-result = ie.compute_industry_label(companies_3)
+result = ie.compute_industry_label(companies_3, FAR_FUTURE)
 check("[8a] 3 companies (below MIN_COMPANIES=5) never gets a label", result["label"] is None and result["reason"] == "too_few_companies")
 
 companies_4b = {f"T{i}": make_company_closes(65, 0.005) for i in range(4)}
-result = ie.compute_industry_label(companies_4b)
+result = ie.compute_industry_label(companies_4b, FAR_FUTURE)
 check("[8b] 4 companies (still below 5) never gets a label", result["label"] is None and result["reason"] == "too_few_companies")
 
 companies_5_short = {f"T{i}": make_company_closes(50, 0.005) for i in range(5)}
-result = ie.compute_industry_label(companies_5_short)
+result = ie.compute_industry_label(companies_5_short, FAR_FUTURE)
 check("[8c] 5 companies but under 60 weeks of line history gets 'not_enough_history', not a label",
       result["label"] is None and result["reason"] == "not_enough_history")
 
 companies_5_long = {f"T{i}": make_company_closes(80, 0.01) for i in range(5)}
-result = ie.compute_industry_label(companies_5_long)
+result = ie.compute_industry_label(companies_5_long, FAR_FUTURE)
 check("[8d] 5 companies with 80 weeks of sustained uptrend history gets a real bull label",
       result["label"] in ("Short bull", "Long bull") and result["reason"] is None)
 check("[8d-pct] pct_change_since_began is populated once a phase exists",
@@ -299,6 +312,37 @@ check("[8d-line] the annotated line is the same length as the number of weeks, "
       len(result["line"]) == 79 and result["line"][0]["state"] is None
       and result["line"][-1]["state"] is not None)
 
+
+# ======================================================================
+# PART 8b (TASK 107 Director fix, 20 Dec 2026): completed weeks only
+# (section 3) - a week counts only once its own Saturday (week_ending
+# minus 1 day) has passed `as_of_date`.
+# ======================================================================
+print("PART 8b: completed-weeks-only filter")
+
+# Saturday 23:00 UTC checkpoint: as_of IS that Saturday - the week
+# ENDING the day after (Sunday) has not yet happened, but every week
+# up to and including the one whose own Saturday is today must count.
+last_week_ending = companies_5_long["T0"][-1][0]
+last_saturday = last_week_ending - datetime.timedelta(days=1)
+result_on_saturday = ie.compute_industry_label(companies_5_long, last_saturday)
+result_far_future = ie.compute_industry_label(companies_5_long, FAR_FUTURE)
+check("[8e] a run exactly on the final week's own Saturday INCLUDES that week - "
+      "identical result to a run far in the future",
+      result_on_saturday["n_companies"] == result_far_future["n_companies"]
+      and len(result_on_saturday["line"]) == len(result_far_future["line"]))
+
+# A run on the Tuesday BEFORE that Saturday (i.e. mid-week, before the
+# final week has completed) must exclude it entirely.
+a_tuesday_before = last_saturday - datetime.timedelta(days=4)
+result_on_tuesday = ie.compute_industry_label(companies_5_long, a_tuesday_before)
+companies_5_minus_last_week = {k: v[:-1] for k, v in companies_5_long.items()}
+result_without_last_week = ie.compute_industry_label(companies_5_minus_last_week, FAR_FUTURE)
+check("[8f] a run on the Tuesday before the final week's own Saturday EXCLUDES that week - "
+      "identical result to never having had that week's data at all",
+      len(result_on_tuesday["line"]) == len(result_without_last_week["line"])
+      == len(companies_5_long["T0"]) - 2)
+
 # ======================================================================
 # PART 9: compute_fund_trend_label() - the USA fund cross-check, a
 # single ticker's own trend run through the SAME pipeline, skipping
@@ -307,14 +351,44 @@ check("[8d-line] the annotated line is the same length as the number of weeks, "
 print("PART 9: compute_fund_trend_label()")
 
 fund_closes = make_company_closes(80, 0.01)
-result = ie.compute_fund_trend_label(fund_closes)
+result = ie.compute_fund_trend_label(fund_closes, FAR_FUTURE)
 check("[9a] a single fund ticker with 80 weeks of sustained uptrend gets a real bull label",
       result["label"] in ("Short bull", "Long bull") and result["reason"] is None)
 
 fund_short = make_company_closes(30, 0.01)
-result = ie.compute_fund_trend_label(fund_short)
+result = ie.compute_fund_trend_label(fund_short, FAR_FUTURE)
 check("[9b] a fund with under 60 weeks of history gets 'not_enough_history' (never 'too_few_companies')",
       result["label"] is None and result["reason"] == "not_enough_history")
+
+# TASK 107 Director fix (20 Dec 2026): the fund line uses the SAME
+# completed-weeks-only rule, and "as of the exact same date" the fund
+# line and a company line see the exact same set of weeks.
+fund_last_saturday = fund_closes[-1][0] - datetime.timedelta(days=1)
+fund_on_saturday = ie.compute_fund_trend_label(fund_closes, fund_last_saturday)
+fund_far_future = ie.compute_fund_trend_label(fund_closes, FAR_FUTURE)
+check("[9c] a run exactly on the final week's own Saturday includes it (fund line, same rule as companies)",
+      len(fund_on_saturday["line"]) == len(fund_far_future["line"]))
+
+fund_a_tuesday_before = fund_last_saturday - datetime.timedelta(days=4)
+fund_on_tuesday = ie.compute_fund_trend_label(fund_closes, fund_a_tuesday_before)
+check("[9d] a run on the Tuesday before excludes the final (not yet completed) week - one week shorter",
+      len(fund_on_tuesday["line"]) == len(fund_on_saturday["line"]) - 1)
+
+check("[9e] the fund line and a company industry line, given the SAME as_of_date, use exactly the "
+      "same number of completed weeks (same rule applied to both)",
+      len(fund_on_tuesday["line"]) == len(ie.compute_industry_label(
+          {f"T{i}": fund_closes for i in range(5)}, fund_a_tuesday_before)["line"]))
+
+# Director's own named test: "fund line and % in uptrend use the same
+# weeks" - pct_companies_uptrend() and the fund trend line must both
+# resolve the SAME as_of_date to the SAME set of completed weeks
+# (both call the shared _completed_weeks() helper).
+companies_for_uptrend = {f"T{i}": fund_closes for i in range(3)}
+n_completed_for_fund = len(ie._completed_weeks(fund_closes, fund_a_tuesday_before))
+n_completed_for_uptrend = len(ie._completed_weeks(companies_for_uptrend["T0"], fund_a_tuesday_before))
+check("[9f] the fund cross-check and pct_companies_uptrend() resolve the identical as_of_date to "
+      "the identical number of completed weeks",
+      n_completed_for_fund == n_completed_for_uptrend == len(fund_closes) - 1)
 
 print(f"\nTASK 107 industries_engine RESULTS: {passed} passed, {failed} failed")
 if failed:
