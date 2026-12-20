@@ -357,6 +357,84 @@ print("[task105_driver_engine] every section-4/section-3/section-5 rule holds: d
       "never silently removes without a log line, and label changes require 2 consecutive weeks plus a "
       "dated source with full history retained OK")
 
+
+# ======================================================================
+# PART 10 (TASK 107, 19 Dec 2026): optional "universes" field - which
+# of an entity's own universes a driver applies to ("all", or a list).
+# driver_engine stays entity-agnostic; TASK 105's commodities never set
+# this field, TASK 107's industries will. Must survive creation AND
+# every subsequent update (strength-change and re-support alike), and
+# default to "all" wherever the AI's JSON omits it.
+# ======================================================================
+print("PART 10: optional 'universes' field (TASK 107 reuse)")
+
+new_drivers, log = de.merge_drivers(
+    [], [{"title": "China demand", "sentence": "x.", "direction": "tailwind",
+          "strength": "strong", "type": "recent", "source_ids": ["h1"],
+          "universes": ["australia", "usa"]}],
+    [], allowed_source_ids=["h1"], today=TODAY,
+)
+check("[10a] a new driver's explicit universes list is retained on creation",
+      new_drivers[0]["universes"] == ["australia", "usa"])
+
+new_drivers, log = de.merge_drivers(
+    [], [{"title": "Global cycle", "sentence": "x.", "direction": "tailwind",
+          "strength": "strong", "type": "recent", "source_ids": ["h1"]}],
+    [], allowed_source_ids=["h1"], today=TODAY,
+)
+check("[10b] a new driver whose AI output omits universes defaults to 'all' on creation",
+      new_drivers[0]["universes"] == "all")
+
+old = [_driver("China demand", strength="medium", last_supported="2026-12-01")]
+old[0]["universes"] = ["australia"]
+new_drivers, log = de.merge_drivers(
+    old, [{"title": "China demand", "sentence": "y.", "direction": "tailwind",
+           "strength": "strong", "type": "recent", "source_ids": ["h1"],
+           "universes": ["australia", "uk"]}],
+    [], allowed_source_ids=["h1"], today=TODAY,
+)
+check("[10c] a driver re-supported with a STRENGTH change picks up a changed universes list",
+      new_drivers[0]["strength"] == "strong" and new_drivers[0]["universes"] == ["australia", "uk"])
+
+old = [_driver("China demand", strength="strong", last_supported="2026-12-01")]
+old[0]["universes"] = ["australia"]
+new_drivers, log = de.merge_drivers(
+    old, [{"title": "China demand", "sentence": "y.", "direction": "tailwind",
+           "strength": "strong", "type": "recent", "source_ids": ["h1"],
+           "universes": ["australia", "uk", "usa"]}],
+    [], allowed_source_ids=["h1"], today=TODAY,
+)
+check("[10d] a driver RE-SUPPORTED with strength UNCHANGED still picks up a changed universes list",
+      new_drivers[0]["universes"] == ["australia", "uk", "usa"])
+
+old = [_driver("China demand", strength="strong", last_supported="2026-12-01")]
+old[0]["universes"] = ["australia"]
+new_drivers, log = de.merge_drivers(
+    old, [{"title": "China demand", "sentence": "y.", "direction": "tailwind",
+           "strength": "strong", "type": "recent", "source_ids": ["h1"]}],
+    [], allowed_source_ids=["h1"], today=TODAY,
+)
+check("[10e] a driver re-supported with the AI output omitting universes KEEPS its old value",
+      new_drivers[0]["universes"] == ["australia"])
+
+ok, reason = de._validate_driver_shape({"title": "t", "sentence": "s.", "direction": "tailwind",
+                                         "strength": "strong", "type": "recent", "source_ids": [],
+                                         "universes": "not-a-list-or-all"})
+check(f"[10f] an invalid universes value is rejected by _validate_driver_shape() - got {reason!r}", ok is False)
+
+ok, reason = de._validate_driver_shape({"title": "t", "sentence": "s.", "direction": "tailwind",
+                                         "strength": "strong", "type": "recent", "source_ids": [],
+                                         "universes": ["usa", "uk"]})
+check("[10g] a valid explicit universes list passes shape validation", ok is True)
+
+ok, reason = de._validate_driver_shape({"title": "t", "sentence": "s.", "direction": "tailwind",
+                                         "strength": "strong", "type": "recent", "source_ids": []})
+check("[10h] a driver with no universes key at all passes shape validation (defaults to 'all')", ok is True)
+
+print("[task107_universes] driver_engine's optional 'universes' field survives creation, a strength-change "
+      "update and a plain re-support update alike, defaults to 'all' when the AI's JSON omits it, keeps its "
+      "old value when an update omits it, and an invalid value is rejected by shape validation OK")
+
 print(f"\nTASK 105 driver_engine RESULTS: {passed} passed, {failed} failed")
 if failed:
     sys.exit(1)

@@ -165,6 +165,16 @@ def _validate_driver_shape(d):
         return False, f"driver '{d.get('title')}' has an invalid type"
     if not isinstance(d.get("source_ids", []), list):
         return False, f"driver '{d.get('title')}' source_ids must be a list"
+    # TASK 107 (Industries, 19 Dec 2026) addition: "universes" - which
+    # of an entity's own universes this driver applies to ("all", or a
+    # list of universe identifiers the caller defines - driver_engine
+    # itself stays entity-agnostic and never hardcodes a universe
+    # list). Entirely OPTIONAL: TASK 105's own commodity drivers never
+    # set it, and absence here is never an error - merge_drivers()
+    # treats a missing "universes" as "all" when it stores a driver.
+    universes = d.get("universes", "all")
+    if universes != "all" and not (isinstance(universes, list) and all(isinstance(u, str) and u for u in universes)):
+        return False, f"driver '{d.get('title')}' has an invalid universes value"
     return True, None
 
 
@@ -358,6 +368,7 @@ def merge_drivers(old_drivers, ai_drivers, removed_drivers, allowed_source_ids, 
                     "last_supported": today.isoformat(),
                     "source_ids": list(ad.get("source_ids") or []),
                     "refresh_support_count": 1,
+                    "universes": ad.get("universes", "all"),
                 }
                 log.append(f"added new driver '{ad['title']}'")
             else:
@@ -372,6 +383,7 @@ def merge_drivers(old_drivers, ai_drivers, removed_drivers, allowed_source_ids, 
                 d["sentence"] = ad["sentence"]
                 d["last_supported"] = today.isoformat()
                 d["source_ids"] = list(ad.get("source_ids") or [])
+                d["universes"] = ad.get("universes", d.get("universes", "all"))
                 if d["type"] == "recent":
                     d["refresh_support_count"] = d.get("refresh_support_count", 0) + 1
             else:
@@ -382,6 +394,7 @@ def merge_drivers(old_drivers, ai_drivers, removed_drivers, allowed_source_ids, 
             d["last_supported"] = today.isoformat()
             if ad.get("source_ids"):
                 d["source_ids"] = list(ad["source_ids"])
+            d["universes"] = ad.get("universes", d.get("universes", "all"))
             if d["type"] == "recent":
                 d["refresh_support_count"] = d.get("refresh_support_count", 0) + 1
             log.append(f"re-supported '{d['title']}'")

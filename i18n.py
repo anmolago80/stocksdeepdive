@@ -4985,6 +4985,69 @@ EN = {
     "commodities.source_and_date": "Source and date shown here",
     "commodities.unavailable_title": "Not available right now",
     "commodities.ai_off_note": "Commentary is not public yet.",
+
+    # TASK 107 (Industries, 19 Dec 2026).
+    "nav.industries": "Industries",
+    "nav.more_industries_desc": "Bull or bear by industry, in every major market, with the drivers behind it.",
+    "industries.title": "Industries",
+    "industries.subtitle": (
+        "Whether each industry is in a bull or bear phase, how long it has "
+        "run, and what is driving it - across the USA, Australia, the UK, "
+        "Europe, Canada and foreign US-listed companies."
+    ),
+    "industries.universe_filter_label": "Universe",
+    "industries.group_filter_label": "Group",
+    "industries.group.all": "All",
+    "industries.what_changed_title": "What changed",
+    "industries.what_changed_empty": "No label changes in the last 2 weeks.",
+    "industries.event.start": "phase started", "industries.event.end": "phase ended",
+    "industries.phase.long_bull": "Long bull", "industries.phase.short_bull": "Short bull",
+    "industries.phase.neutral": "Neutral", "industries.phase.short_bear": "Short bear",
+    "industries.phase.long_bear": "Long bear", "industries.phase.no_label": "No label",
+    "industries.label.long_bull": "Long bull", "industries.label.short_bull": "Short bull",
+    "industries.label.neutral": "Neutral", "industries.label.short_bear": "Short bear",
+    "industries.label.long_bear": "Long bear",
+    "industries.reason.too_few_companies": "Too few companies",
+    "industries.reason.not_enough_history": "Not enough history",
+    "industries.since_date": "Since {date}", "industries.since_at_least": "At least {months} months",
+    "industries.change_since_began": "Change since began:", "industries.pct_uptrend": "Companies in an uptrend:",
+    "industries.tailwind": "Tailwind", "industries.headwind": "Headwind",
+    "industries.updated": "Updated",
+    "industries.full_view_link": "Full view",
+    "industries.back_to_all": "Back to all industries",
+    "industries.no_label_section_title": "No label yet ({n})",
+    "industries.footer_note": (
+        "Labels are set by fixed price rules alone, never by AI. Tailwind and "
+        "headwind describe pressure on the industry as a whole, not on any "
+        "one company. Commentary, where shown, is written by AI from dated "
+        "sources and is not financial advice."
+    ),
+    "industries.all_universes_title": "Every industry, every universe",
+    "industries.view_in_short_title": "The view in short",
+    "industries.tailwinds_title": "Tailwinds", "industries.headwinds_title": "Headwinds",
+    "industries.strength.strong": "Strong", "industries.strength.medium": "Medium",
+    "industries.strength.weak": "Weak",
+    "industries.driver_type.recent": "Recent", "industries.driver_type.long_term": "Long-term",
+    "industries.source_and_date": "Source and date shown here",
+    "industries.cycle_or_lasting_title": "Cycle or lasting change",
+    "industries.cycle.cycle": "Cycle", "industries.cycle.lasting": "Lasting change", "industries.cycle.both": "Both",
+    "industries.what_could_end_title": "What could end this",
+    "industries.companies_title": "Companies",
+    "industries.no_companies": "No companies currently classified here.",
+    "industries.quality_in_bear_title": "Quality companies in this bear phase",
+    "industries.fund_agrees": "US fund ({fund}) agrees.",
+    "industries.fund_disagrees": "US fund ({fund}) shows {label}.",
+    "industries.label_changed_since_explanation": (
+        "Label changed {date}. Explanation due at the next refresh."
+    ),
+    "industries.chart_legend_line": "Industry line",
+    "industries.chart_legend_average": "40-week average",
+    "industries.disclaimer": (
+        "Industry labels and drivers are produced from this site's own data "
+        "and, where shown, AI commentary from dated public sources. This is "
+        "not financial advice and not a recommendation to buy or sell any "
+        "security."
+    ),
 }
 
 ES = {
@@ -9046,6 +9109,71 @@ ES = {
     "commodities.source_and_date": "Fuente y fecha indicadas aquí",
     "commodities.unavailable_title": "No disponible por ahora",
     "commodities.ai_off_note": "El comentario todavía no es público.",
+
+    # TASK 107 (Industries, 19 Dec 2026).
+    "nav.industries": "Industrias",
+    "nav.more_industries_desc": "Alcista o bajista por industria, en cada mercado principal, con sus impulsores.",
+    "industries.title": "Industrias",
+    "industries.subtitle": (
+        "Si cada industria está en una fase alcista o bajista, cuánto tiempo "
+        "lleva y qué la está impulsando - en EE. UU., Australia, el Reino "
+        "Unido, Europa, Canadá y empresas extranjeras que cotizan en EE. UU."
+    ),
+    "industries.universe_filter_label": "Mercado",
+    "industries.group_filter_label": "Grupo",
+    "industries.group.all": "Todos",
+    "industries.what_changed_title": "Qué cambió",
+    "industries.what_changed_empty": "Sin cambios de etiqueta en las últimas 2 semanas.",
+    "industries.event.start": "fase iniciada", "industries.event.end": "fase terminada",
+    "industries.phase.long_bull": "Alcista largo", "industries.phase.short_bull": "Alcista corto",
+    "industries.phase.neutral": "Neutral", "industries.phase.short_bear": "Bajista corto",
+    "industries.phase.long_bear": "Bajista largo", "industries.phase.no_label": "Sin etiqueta",
+    "industries.label.long_bull": "Alcista largo", "industries.label.short_bull": "Alcista corto",
+    "industries.label.neutral": "Neutral", "industries.label.short_bear": "Bajista corto",
+    "industries.label.long_bear": "Bajista largo",
+    "industries.reason.too_few_companies": "Muy pocas empresas",
+    "industries.reason.not_enough_history": "Historial insuficiente",
+    "industries.since_date": "Desde {date}", "industries.since_at_least": "Al menos {months} meses",
+    "industries.change_since_began": "Cambio desde que empezó:",
+    "industries.pct_uptrend": "Empresas en tendencia alcista:",
+    "industries.tailwind": "Viento a favor", "industries.headwind": "Viento en contra",
+    "industries.updated": "Actualizado",
+    "industries.full_view_link": "Vista completa",
+    "industries.back_to_all": "Volver a todas las industrias",
+    "industries.no_label_section_title": "Sin etiqueta todavía ({n})",
+    "industries.footer_note": (
+        "Las etiquetas se fijan solo por reglas de precio, nunca por IA. "
+        "Viento a favor y en contra describen la presión sobre la industria "
+        "en conjunto, no sobre una sola empresa. El comentario, cuando se "
+        "muestra, lo escribe la IA a partir de fuentes fechadas y no es "
+        "asesoramiento financiero."
+    ),
+    "industries.all_universes_title": "Cada industria, cada mercado",
+    "industries.view_in_short_title": "La vista en breve",
+    "industries.tailwinds_title": "Vientos a favor", "industries.headwinds_title": "Vientos en contra",
+    "industries.strength.strong": "Fuerte", "industries.strength.medium": "Media",
+    "industries.strength.weak": "Débil",
+    "industries.driver_type.recent": "Reciente", "industries.driver_type.long_term": "A largo plazo",
+    "industries.source_and_date": "Fuente y fecha indicadas aquí",
+    "industries.cycle_or_lasting_title": "Ciclo o cambio duradero",
+    "industries.cycle.cycle": "Ciclo", "industries.cycle.lasting": "Cambio duradero", "industries.cycle.both": "Ambos",
+    "industries.what_could_end_title": "Qué podría terminar esto",
+    "industries.companies_title": "Empresas",
+    "industries.no_companies": "Ninguna empresa clasificada aquí por ahora.",
+    "industries.quality_in_bear_title": "Empresas de calidad en esta fase bajista",
+    "industries.fund_agrees": "El fondo de EE. UU. ({fund}) coincide.",
+    "industries.fund_disagrees": "El fondo de EE. UU. ({fund}) muestra {label}.",
+    "industries.label_changed_since_explanation": (
+        "La etiqueta cambió el {date}. Explicación pendiente en la próxima actualización."
+    ),
+    "industries.chart_legend_line": "Línea de la industria",
+    "industries.chart_legend_average": "Media de 40 semanas",
+    "industries.disclaimer": (
+        "Las etiquetas y los impulsores de la industria se calculan con los "
+        "propios datos del sitio y, cuando se muestra, con comentario de IA "
+        "a partir de fuentes públicas fechadas. Esto no es asesoramiento "
+        "financiero ni una recomendación de compra o venta de ningún valor."
+    ),
 }
 
 

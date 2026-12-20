@@ -61,6 +61,7 @@ import scan_store
 import score_history
 import scanner_engine
 import screen_import_store
+import industry_store
 import sector_cache_store
 import snapshot_store
 import source_health_store
@@ -1664,6 +1665,15 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
         # production too, nothing regresses: the row's Sector stays
         # None exactly as it already does today.
         "_fallback_sector": (info.get("sector") or "").strip() or None,
+        # TASK 107 (Industries, 19 Dec 2026): Yahoo's own FINER
+        # `info["industry"]` string - the broad sector above has
+        # nothing this granular. Same free-ride as "_fallback_sector"
+        # (zero extra Yahoo call, `info` already fetched above) and
+        # the same scratch-key convention: the caller (run_universe_
+        # scan()) pops this and hands it to industry_store.learn(),
+        # which itself refuses to overwrite a known value with a
+        # blank - this key is never saved onto the row itself.
+        "_industry": (info.get("industry") or "").strip() or None,
         # TASK 7 (Director, 16 Oct 2026, "VEIL.L fund flag" review-
         # logging step): same free-ride as "_fallback_sector" just
         # above - `info` (and therefore info.get("longBusinessSummary"))
@@ -2244,6 +2254,13 @@ def run_universe_scan(universe, max_tickers=None, log=print, run_night=None, can
                     # None. Popped unconditionally so this scratch key
                     # never reaches scan_store/the saved JSON either way.
                     _yahoo_sector_fallback = row.pop("_fallback_sector", None)
+                    # TASK 107 (Industries, 19 Dec 2026): popped here,
+                    # same "never reaches scan_store/the saved JSON"
+                    # treatment - learned into industry_store.py's own
+                    # cache (a no-op for a blank value, last-write-wins
+                    # for a real one - see that module's own docstring).
+                    _industry = row.pop("_industry", None)
+                    industry_store.learn(t, _industry)
                     # TASK 7 part 2 (Director, 16 Oct 2026): popped here,
                     # same "never reaches scan_store/the saved JSON"
                     # treatment as _fallback_sector just above - used

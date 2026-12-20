@@ -87,6 +87,9 @@ import top100_render
 import commodities_config
 import commodities_render
 import commodities_store
+import industries_config
+import industries_render
+import industries_store
 import currency_risk_render
 import currency_risk_engine
 import currency_view_engine
@@ -4101,6 +4104,11 @@ def _render_app_nav_items(lang, current=None, key_prefix="nav", layout="row"):
     # own docstring for why).
     if commodities_render.COMMODITIES_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
         _primary_items.append(("commodities", i18n.t("nav.commodities", lang), PG_COMMODITIES))
+    # TASK 107 (Director-directed, 19 Dec 2026) - Industries, main tab
+    # directly after Commodities, same INDUSTRIES_PUBLIC/owner
+    # visibility gate shape as COMMODITIES_PUBLIC just above.
+    if industries_render.INDUSTRIES_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
+        _primary_items.append(("industries", i18n.t("nav.industries", lang), PG_INDUSTRIES))
     _primary_items += [
         ("comparison", i18n.t("nav.comparison", lang), PG_COMPARISON),
         ("portfolio", i18n.t("nav.portfolio", lang), PG_PORTFOLIO),
@@ -4408,6 +4416,13 @@ def _render_mobile_bottom_nav(lang, current=None):
         _sheet_items.append(
             ("commodities", "\U0001FAA8", i18n.t("nav.commodities", lang),
              i18n.t("nav.more_commodities_desc", lang), "/commodities")
+        )
+    # TASK 107 (19 Dec 2026) - same INDUSTRIES_PUBLIC/owner gate as the
+    # desktop tab, placed right after Commodities' own sheet entry.
+    if industries_render.INDUSTRIES_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
+        _sheet_items.append(
+            ("industries", "\U0001F3ED", i18n.t("nav.industries", lang),
+             i18n.t("nav.more_industries_desc", lang), "/industries")
         )
     # Sheet contents after Top 100 (if shown): Research/Compare/Blog
     # (desktop's own primary tabs, in the same order _primary_items
@@ -26994,6 +27009,44 @@ def page_commodities():
         commodities_render.render_overview(lang=_commodities_lang)
 
 
+def page_industries():
+    """TASK 107 (Director-directed, 19 Dec 2026) - the Industries tab,
+    right after Commodities. Same "*_render.py owns markup, app.py
+    owns the page function/owner gate/sign-in wall" split, and the
+    SAME INDUSTRIES_PUBLIC gate shape as page_commodities()'s own
+    COMMODITIES_PUBLIC check.
+
+    ?view=all routes to the all-universes table (industries_render.
+    render_all_universes_view()); ?i=<key>&u=<universe> routes to the
+    full view for one industry/universe (industries_render.
+    render_full_view()); anything else (no params, or an unknown
+    key/universe) falls back to the card grid (industries_render.
+    render_cards_view()) - never an error, per the spec's own "Unknown
+    values go back to the overview without an error" instruction."""
+    _content_page_shell("\U0001F3ED Industries", current="industries")
+    _bump_page_view("industries")
+
+    if not industries_render.INDUSTRIES_PUBLIC:
+        _owner_ok = ai_gate.is_owner(paywall_engine.current_user_email())
+        if not _owner_ok:
+            st.error("This page isn't available.")
+            return
+
+    _industries_lang = st.session_state.get("lang", "en")
+    if _signin_wall_blocked("industries"):
+        _render_signin_wall_prompt(_industries_lang, "industries")
+        return
+
+    _i_key = st.query_params.get("i")
+    _u_key = st.query_params.get("u")
+    if _i_key and _i_key in industries_config.INDUSTRIES_BY_KEY and _u_key in industries_config.UNIVERSES:
+        industries_render.render_full_view(_i_key, _u_key, lang=_industries_lang)
+    elif st.query_params.get("view") == "all":
+        industries_render.render_all_universes_view(lang=_industries_lang)
+    else:
+        industries_render.render_cards_view(lang=_industries_lang)
+
+
 def _resolve_ticker_mos_currency_live(ticker):
     """Fix (Director, 6 Oct 2026, PART A of instruction_portfolio_
     scoring_and_currency_table.md - STEP A1, then amended by the
@@ -34601,6 +34654,229 @@ def _render_commodities_admin_test_panel():
         st.code(_commodities_admin_summary_text(_price_result, _commentary_result), language=None)
 
 
+def _is_owner_for_industries_admin():
+    """Deferred, FAIL-CLOSED owner check - same shape as
+    _is_owner_for_commodities_admin() above."""
+    try:
+        return bool(ai_gate.is_owner(paywall_engine.current_user_email()))
+    except Exception:
+        return False
+
+
+_INDUSTRIES_ADMIN_EXPLANATION_TEST_KEYS = (
+    "banks", "semiconductors", "construction_engineering", "gold_miners", "shipping",
+)
+
+
+def _industries_admin_refusal_reason():
+    """None if an Industries admin action may run right now; otherwise
+    a short, owner-facing string naming why. Same lock-held check as
+    _commodities_admin_refusal_reason() above."""
+    try:
+        import scheduler_engine
+        import time as _time
+        payload = scheduler_engine._read_lock_payload(
+            scheduler_engine._lock_path(admin_data_audit.NIGHTLY_LOCK_JOB_NAME)
+        )
+        if payload is not None:
+            age = _time.time() - payload.get("heartbeat", 0)
+            if age < scheduler_engine._JOB_LOCK_HEARTBEAT_STALE_SECONDS:
+                return "A nightly scan lock is currently held (fresh heartbeat) - refusing to run. Try again shortly."
+    except Exception:
+        pass
+    return None
+
+
+def _run_industries_admin_calculate_labels():
+    """TASK 107 (Director-directed, 19 Dec 2026) - "Calculate labels
+    now": runs the SAME weekly label job + USA fund cross-check the
+    real scheduler calls (industries_job.run_nightly_job() - never a
+    separate copy), then reports company counts by industry/universe
+    and every unmapped Yahoo industry (industries_job.classified_
+    companies()/gap_report()) so the owner can verify real coverage
+    before INDUSTRIES_PUBLIC is ever turned on. The fund cross-check
+    is the ONE live Yahoo call this button makes (a weekly batch of
+    named funds, same as the real job) - the label calc itself makes
+    none. Returns {"job_result", "counts_by_universe", "gap_rows",
+    "fund_rows", "run_at_utc"}."""
+    import industries_job
+
+    job_result = industries_job.run_nightly_job()
+
+    companies = industries_job.classified_companies()
+    counts_by_universe = {u: {} for u in industries_config.UNIVERSES}
+    for info in companies.values():
+        key, universe = info["industry_key"], info["universe"]
+        counts_by_universe[universe][key] = counts_by_universe[universe].get(key, 0) + 1
+
+    gap_rows = []
+    for yahoo_industry, by_universe in industries_job.gap_report().items():
+        total = sum(by_universe.values())
+        flagged = [u for u, n in by_universe.items() if n >= 5]
+        gap_rows.append({
+            "yahoo_industry": yahoo_industry, "total": total,
+            "by_universe": by_universe, "flagged_universes": flagged,
+        })
+    gap_rows.sort(key=lambda r: -r["total"])
+
+    fund_rows = []
+    for key, industry in industries_config.INDUSTRIES_BY_KEY.items():
+        fc = industries_store.get_fund_check(key)
+        if fc:
+            fund_rows.append({"industry": industry["name"], **fc})
+
+    return {
+        "job_result": job_result, "counts_by_universe": counts_by_universe,
+        "gap_rows": gap_rows, "fund_rows": fund_rows,
+        "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _run_industries_admin_explanation_test():
+    """"Run explanation test" (Banks, Semiconductors, Construction and
+    engineering, Gold miners, Shipping) - a REAL AI refresh for
+    exactly these 5 industries (industries_ai_engine.run_industry_
+    refresh(), the SAME function the real daily AI job's batch path
+    builds its context the same way as), showing cost/headlines/every
+    driver added/changed/dropped/rejected, before ever turning
+    INDUSTRIES_AI_LIVE on for the public."""
+    import industries_ai_engine
+    results = {}
+    for key in _INDUSTRIES_ADMIN_EXPLANATION_TEST_KEYS:
+        try:
+            results[key] = industries_ai_engine.run_industry_refresh(key)
+        except Exception as e:
+            results[key] = {"ok": False, "error": str(e)}
+    return {"results": results, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+
+
+def _industries_admin_counts_csv(counts_by_universe):
+    import csv as _csv
+    import io as _io
+    buf = _io.StringIO()
+    writer = _csv.writer(buf)
+    writer.writerow(["Industry"] + [industries_config.UNIVERSE_LABELS.get(u, u) for u in industries_config.UNIVERSES])
+    for key, industry in industries_config.INDUSTRIES_BY_KEY.items():
+        writer.writerow([industry["name"]] + [counts_by_universe.get(u, {}).get(key, 0)
+                                                for u in industries_config.UNIVERSES])
+    return buf.getvalue()
+
+
+def _industries_admin_summary_text(calc_result, explanation_result):
+    lines = [f"Industries admin test - labels calculated {calc_result['run_at_utc']} UTC"]
+    lines.append(f"Job result: {calc_result['job_result']}")
+    lines.append("")
+    lines.append("Unmapped Yahoo industries (>=5 companies in one universe flagged):")
+    for r in calc_result["gap_rows"][:20]:
+        flag = " [FLAGGED: " + ", ".join(r["flagged_universes"]) + "]" if r["flagged_universes"] else ""
+        lines.append(f"  {r['yahoo_industry']}: {r['total']} companies{flag}")
+    if calc_result.get("fund_rows"):
+        lines.append("")
+        lines.append("USA fund cross-check:")
+        for r in calc_result["fund_rows"]:
+            lines.append(f"  {r['industry']}: fund={r.get('fund')} fund_label={r.get('fund_label')} "
+                         f"agrees={r.get('agrees')}")
+    if explanation_result:
+        lines.append("")
+        lines.append(f"Explanation test - {explanation_result['run_at_utc']} UTC")
+        for key, res in explanation_result["results"].items():
+            if res.get("ok"):
+                lines.append(f"{key}: OK - " + ("; ".join(res.get("driver_log", [])) or "no driver changes"))
+            else:
+                lines.append(f"{key}: FAILED - {res.get('error')}")
+    return "\n".join(lines)
+
+
+def _render_industries_admin_test_panel():
+    """Owner-only "Industries" admin section (TASK 107, Director-
+    directed, 19 Dec 2026, standing admin-test-before-public rule):
+    "Calculate labels now" (the real weekly job + USA fund cross-
+    check, plus company counts by industry/universe and every
+    unmapped Yahoo industry) and "Run explanation test" (Banks,
+    Semiconductors, Construction and engineering, Gold miners,
+    Shipping - a REAL AI refresh). Changes nothing public on its own:
+    INDUSTRIES_PUBLIC/INDUSTRIES_AI_LIVE still gate what a non-owner
+    ever sees. Refuses while a nightly scan lock is held."""
+    if not _is_owner_for_industries_admin():
+        return
+    st.markdown("### Industries")
+    st.caption(
+        "Owner-only, on demand. 'Calculate labels now' runs the real weekly label job "
+        "plus the USA fund cross-check (one real Yahoo batch call for the named funds) "
+        "and reports company counts by industry/universe and any unmapped Yahoo "
+        "industry. 'Run explanation test' makes a REAL AI call for 5 named industries, "
+        "with real cost. Refuses while a nightly scan lock is held."
+    )
+    _ind_reason = _industries_admin_refusal_reason()
+    if _ind_reason:
+        st.info(_ind_reason)
+
+    if st.button("Calculate labels now", key="admin_industries_calc_btn", disabled=bool(_ind_reason)):
+        if not _is_owner_for_industries_admin():
+            st.error("This action isn't available.")
+        elif _industries_admin_refusal_reason():
+            st.warning(_industries_admin_refusal_reason())
+        else:
+            with st.spinner("Calculating every industry/universe label and running the USA fund cross-check..."):
+                st.session_state["_industries_admin_calc_result"] = _run_industries_admin_calculate_labels()
+
+    _calc_result = st.session_state.get("_industries_admin_calc_result")
+    if _calc_result:
+        st.caption(f"Last run: {_calc_result['run_at_utc']} UTC - {_calc_result['job_result']}")
+        if _calc_result["gap_rows"]:
+            st.markdown("**Unmapped Yahoo industries** (bold = 5+ companies in one universe)")
+            _gap_rows_html = [
+                "<tr>"
+                f"<td>{r['yahoo_industry'] or '(none)'}</td><td>{r['total']}</td>"
+                f"<td>{', '.join(r['flagged_universes']) or '-'}</td>"
+                "</tr>"
+                for r in _calc_result["gap_rows"][:30]
+            ]
+            st.markdown(_sdd_table(["Yahoo industry", "Companies", "Flagged (>=5)"], _gap_rows_html),
+                        unsafe_allow_html=True)
+        if _calc_result["fund_rows"]:
+            st.markdown("**USA fund cross-check**")
+            _fund_rows_html = [
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                    r["industry"], r.get("fund") or "-", r.get("fund_label") or r.get("fund_reason") or "-",
+                    r.get("agrees"),
+                )
+                for r in _calc_result["fund_rows"]
+            ]
+            st.markdown(_sdd_table(["Industry", "Fund", "Fund label/reason", "Agrees"], _fund_rows_html),
+                        unsafe_allow_html=True)
+
+    if st.button("Run explanation test (Banks, Semiconductors, Construction and engineering, "
+                 "Gold miners, Shipping)", key="admin_industries_explanation_test_btn", disabled=bool(_ind_reason)):
+        if not _is_owner_for_industries_admin():
+            st.error("This action isn't available.")
+        elif _industries_admin_refusal_reason():
+            st.warning(_industries_admin_refusal_reason())
+        else:
+            with st.spinner("Running a real AI explanation refresh for 5 named industries..."):
+                st.session_state["_industries_admin_explanation_result"] = _run_industries_admin_explanation_test()
+
+    _explanation_result = st.session_state.get("_industries_admin_explanation_result")
+    if _explanation_result:
+        st.caption(f"Last run: {_explanation_result['run_at_utc']} UTC")
+        for key, res in _explanation_result["results"].items():
+            if res.get("ok"):
+                st.success(f"{key}: OK")
+                for line in res.get("driver_log", []):
+                    st.caption(f"- {line}")
+            else:
+                st.error(f"{key}: {res.get('error')}")
+
+    if _calc_result:
+        st.download_button(
+            "Download CSV", data=_industries_admin_counts_csv(_calc_result["counts_by_universe"]),
+            file_name="industries_admin_company_counts.csv", mime="text/csv",
+            key="admin_industries_counts_csv_btn",
+        )
+        st.caption("Copyable summary for the Director:")
+        st.code(_industries_admin_summary_text(_calc_result, _explanation_result), language=None)
+
+
 def _render_resubmit_pause_panel():
     """Resubmission pause toggle (3 Oct 2026, owner-directed) - owner-
     only. Flips top100_engine.set_resubmit_paused(), which holds back
@@ -37992,6 +38268,11 @@ def page_admin_dashboard():
     # commodities_admin_test_panel()'s own docstring.
     _render_commodities_admin_test_panel()
 
+    # --- INDUSTRIES admin test (TASK 107, Director-directed, 19 Dec
+    # 2026, standing admin-test-before-public rule) - see _render_
+    # industries_admin_test_panel()'s own docstring.
+    _render_industries_admin_test_panel()
+
     # --- A6: MARKET-CAP DISCOUNT-RATE TIERS, BULK ACROSS SAVED UNIVERSES
     # (27 Sep 2026, owner-directed, FINAL SPEC). DESIGN + DRY RUN ONLY -
     # answers the spec's "how many tickers across the saved universes
@@ -39626,6 +39907,10 @@ PG_TOP100 = st.Page(page_top100, title="Top 200", url_path="top-100")
 # above - page_commodities() carries its own owner-only check,
 # unless COMMODITIES_PUBLIC is set.
 PG_COMMODITIES = st.Page(page_commodities, title="Commodities", url_path="commodities")
+# Industries tab (TASK 107, 19 Dec 2026): registered like Commodities
+# above - page_industries() carries its own owner-only check, unless
+# INDUSTRIES_PUBLIC is set.
+PG_INDUSTRIES = st.Page(page_industries, title="Industries", url_path="industries")
 # Currency Risk (25 Sep 2026, owner-approved mock): registered like Top
 # 100 above - a real, directly-linkable page, public (no sign-in, no
 # owner gate - page_currency_risk() itself carries no such check).
@@ -39651,7 +39936,7 @@ PG_ADMIN_DASHBOARD = st.Page(page_admin_dashboard, title="Admin dashboard",
 
 _nav = st.navigation(
     [PG_HOME, PG_DEEP_DIVE, PG_COMPARISON, PG_RESEARCH, PG_SCANNER,
-     PG_RESULTS_CALENDAR, PG_PORTFOLIO, PG_TOOLS, PG_TOP100, PG_COMMODITIES, PG_CURRENCY_RISK,
+     PG_RESULTS_CALENDAR, PG_PORTFOLIO, PG_TOOLS, PG_TOP100, PG_COMMODITIES, PG_INDUSTRIES, PG_CURRENCY_RISK,
      PG_METHODOLOGY,
      PG_ABOUT, PG_MODEL_HISTORY, PG_PRIVACY, PG_HOW_AI_IS_USED, PG_BLOG_ADMIN,
      PG_ADMIN_DASHBOARD],

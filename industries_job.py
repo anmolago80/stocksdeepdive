@@ -1,0 +1,301 @@
+"""
+industries_job.py
+
+TASK 107 (Director-directed, 19 Dec 2026) - the weekly orchestration
+for the new Industries tab: classifies every scanned company into one
+of the 37 industries and one of the 6 universes (industries_engine.py's
+own pure functions), computes each industry/universe's own fixed-rule
+bull/bear label from whatever weekly closes support_levels_job.py has
+already captured into industries_store.py (NO download of its own
+here - see that module's own hook), and runs the USA-only fund cross-
+check, which is the ONE new Yahoo call anywhere in this whole task (a
+single weekly batch download of the named funds). industries_render.py/
+app.py never call Yahoo, a news fetcher or the AI directly - every
+live call this task makes lives here or in the AI pipeline, same
+"engine/job owns every live call" convention commodities_engine.py
+already established.
+
+Runs once a week, gated by scheduler_engine._industries_trigger_due()
+(same Saturday 23:00 UTC checkpoint shape as commodities_engine.
+_most_recent_saturday_2300_utc(), reused directly rather than
+re-derived here).
+"""
+import datetime
+
+import industries_config as ic
+import industries_engine as ie
+import industries_store
+import industry_store
+import scan_store
+
+FUND_HISTORY_PERIOD = "3y"
+LOG_PREFIX = "[industries]"
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+# ----------------------------------------------------------------------
+# Classification (sections 1/2 of the spec) - no network call of its
+# own, reads whatever nightly_scan.py/industry_store.py have already
+# learned.
+# ----------------------------------------------------------------------
+
+def _foreign_us_listed_tickers():
+    """set() of every ticker in the "Foreign US-listed" scan's own
+    latest saved rows - the same scan_store.load_scan_raw() read
+    top100_render._foreign_us_listed_home_country_by_ticker() already
+    uses, just the bare ticker set (no home-country detail needed
+    here, only "is this ticker a member at all")."""
+    payload = scan_store.load_scan_raw("Foreign US-listed", allow_private=True)
+    if not payload:
+        return set()
+    return {
+        (row.get("Ticker") or "").strip().upper()
+        for row in (payload.get("rows") or [])
+        if row.get("Ticker")
+    }
+
+
+def classified_companies():
+    """{ticker: {"company_name", "industry_key", "universe", "quality",
+    "mos_pct"}} across EVERY saved scan, public and private
+    (allow_private=True/include_private=True - this classification
+    needs to see every scanned company, same posture support_levels_
+    job's own pool read uses for its different purpose). A fund ("Is
+    Fund"), a Japan-suffixed ticker, or anything classify_universe()/
+    classify_industry() can't place is left out entirely - never a
+    placeholder row (see gap_report() below for surfacing the industry
+    misses specifically).
+
+    First-seen-wins across universes for a given ticker - same dedup
+    convention as scan_store.all_scanned_companies()."""
+    foreign = _foreign_us_listed_tickers()
+    out = {}
+    for universe_name in scan_store.list_saved_universes(include_private=True):
+        payload = scan_store.load_scan_raw(universe_name, allow_private=True)
+        if not payload:
+            continue
+        for row in payload.get("rows") or []:
+            t = (row.get("Ticker") or "").strip().upper()
+            if not t or t in out or row.get("Is Fund"):
+                continue
+            universe = ie.classify_universe(t, is_foreign_us_listed_member=t in foreign)
+            if universe is None:
+                continue
+            industry_key = ie.classify_industry(t, industry_store.get(t))
+            if industry_key is None:
+                continue
+            out[t] = {
+                "company_name": row.get("Company Name") or t,
+                "industry_key": industry_key, "universe": universe,
+                "quality": row.get("Quality"), "mos_pct": row.get("MOS %"),
+            }
+    return out
+
+
+def gap_report():
+    """{yahoo_industry_or_"(none)": {universe: count}} - every
+    UNCLASSIFIED (no fixed-ticker entry, no exact/prefix Yahoo-name
+    match) company that DID resolve to a real universe, counted by its
+    own stored Yahoo industry string. The Director's own "log every
+    unmapped Yahoo industry with company counts by universe" gap
+    check - the admin panel additionally flags any entry with >=5
+    companies in one universe (the Director's own "list ... any with
+    5 or more companies in one universe" instruction) since that's
+    the render layer's job, not this function's.
+
+    Counts raw scanned rows, not deduped tickers - a company scanned
+    under more than one universe this week is counted once per
+    universe it actually appears in, which is what "company counts BY
+    UNIVERSE" means here."""
+    foreign = _foreign_us_listed_tickers()
+    out = {}
+    for universe_name in scan_store.list_saved_universes(include_private=True):
+        payload = scan_store.load_scan_raw(universe_name, allow_private=True)
+        if not payload:
+            continue
+        for row in payload.get("rows") or []:
+            t = (row.get("Ticker") or "").strip().upper()
+            if not t or row.get("Is Fund"):
+                continue
+            universe = ie.classify_universe(t, is_foreign_us_listed_member=t in foreign)
+            if universe is None:
+                continue
+            yahoo_industry = industry_store.get(t)
+            if ie.classify_industry(t, yahoo_industry) is not None:
+                continue
+            key = (yahoo_industry or "").strip() or "(none)"
+            out.setdefault(key, {})
+            out[key][universe] = out[key].get(universe, 0) + 1
+    return out
+
+
+# ----------------------------------------------------------------------
+# The weekly fixed-rule label job (section 3).
+# ----------------------------------------------------------------------
+
+def run_weekly_label_job(now=None, log=print):
+    """Computes and saves EVERY (industry, universe) cell - all 37
+    industries x 6 universes, always, even when a cell has zero
+    classified companies right now (compute_industry_label({}) then
+    correctly saves a fresh "too_few_companies" row rather than
+    leaving a stale one from a prior week) - matching the spec's own
+    "show all 37 industries in every view."
+
+    One cell's own failure (a crash building its line) is caught and
+    logged, never blocking the rest - same per-item isolation every
+    other nightly/weekly job in this codebase uses. Log format (the
+    Director's own, verbatim): "[industries] <Universe>/<Industry>
+    label=<label> since=<date> companies=<n> uptrend=<pct> change=<pct>".
+
+    Returns {"cells": int, "labeled": int, "failed": int}."""
+    now = now or _now()
+    as_of = now.date() if hasattr(now, "date") else now
+    companies = classified_companies()
+    groups = {}
+    for ticker, info in companies.items():
+        groups.setdefault((info["industry_key"], info["universe"]), []).append(ticker)
+
+    labeled = 0
+    failed = 0
+    for industry_key, industry in ic.INDUSTRIES_BY_KEY.items():
+        for universe in ic.UNIVERSES:
+            tickers = groups.get((industry_key, universe), [])
+            universe_label = ic.UNIVERSE_LABELS.get(universe, universe)
+            try:
+                closes = industries_store.get_weekly_closes_many(tickers) if tickers else {}
+                result = ie.compute_industry_label(closes, as_of_date=as_of)
+                pct_uptrend = ie.pct_companies_uptrend(closes) if tickers else None
+                industries_store.save_industry_result(
+                    industry_key, universe, result, pct_uptrend=pct_uptrend, now=now.isoformat(),
+                )
+                if result.get("line"):
+                    industries_store.save_line_history(industry_key, universe, result["line"])
+                industries_store.save_membership(
+                    industry_key, universe,
+                    {t: companies[t] for t in tickers if t in companies},
+                )
+                if result.get("label"):
+                    labeled += 1
+                log(f"{LOG_PREFIX} {universe_label}/{industry['name']} label={result.get('label')} "
+                    f"since={result.get('start_date')} companies={result.get('n_companies')} "
+                    f"uptrend={pct_uptrend} change={result.get('pct_change_since_began')}")
+            except Exception as e:
+                failed += 1
+                log(f"{LOG_PREFIX} {universe_label}/{industry['name']} failed: {e}")
+
+    return {"cells": len(ic.INDUSTRIES_BY_KEY) * len(ic.UNIVERSES), "labeled": labeled, "failed": failed}
+
+
+# ----------------------------------------------------------------------
+# USA fund cross-check (section 3's own named-fund block).
+# ----------------------------------------------------------------------
+
+def _download_fund_chunk(tickers):
+    """One yf.download() call for every named fund, returning
+    {ticker: DataFrame} - the SAME batch-download shape/column-
+    handling support_levels_job._download_chunk()/nightly_scan.
+    _reprice_download_chunk() already use, just weekly bars directly
+    (interval="1wk") instead of daily-then-resample, since a fund's
+    own Yahoo history needs no pence-repair or peak-sanity handling.
+    Never raises - a failed call just yields no history for any
+    fund, which the caller logs and skips per-fund."""
+    import yfinance as yf
+
+    out = {}
+    try:
+        data = yf.download(
+            list(tickers), period=FUND_HISTORY_PERIOD, interval="1wk", progress=False,
+            group_by="ticker", threads=True, auto_adjust=True,
+        )
+    except Exception:
+        return out
+    if data is None or len(data) == 0:
+        return out
+    single = len(tickers) == 1
+    for t in tickers:
+        try:
+            out[t] = data if single else data[t]
+        except Exception:
+            pass
+    return out
+
+
+def _closes_from_fund_df(df):
+    """[(date, close), ...] ascending - one fund's own slice of the
+    batch download above."""
+    if df is None or getattr(df, "empty", True) or "Close" not in df.columns:
+        return []
+    dropped = df.dropna(subset=["Close"])
+    return [(d.date() if hasattr(d, "date") else d, float(c)) for d, c in zip(dropped.index, dropped["Close"])]
+
+
+def run_fund_cross_check(now=None, log=print):
+    """The USA-only cross-check: one weekly batch download of every
+    named fund (industries_config.py's own "fund" field - 32 funds;
+    the 5 "no fund" industries are simply absent from this result,
+    never a fabricated entry). For each fund with good data, compares
+    its OWN trend (industries_engine.compute_fund_trend_label() - the
+    SAME state-machine pipeline as a real industry line, skipping the
+    company-count gate) against that industry's own CURRENT USA label
+    (industries_store.get_industry_result(key, "usa")) on DIRECTION
+    only (bull/bear/neutral - Long vs Short never matters for
+    "agrees", matching the spec's own "US fund agrees"/"US fund shows
+    <label>" wording, never a label of its own).
+
+    Returns {industry_key: {"fund", "fund_label", "fund_reason",
+    "agrees"}} - "agrees" is None when either side has no label yet
+    to compare. NEVER writes to industries_current - a fund's own
+    trend never sets or changes a real label, only cross-checks one.
+    A fund with no good data (download failure, too little history)
+    is logged and simply absent from the result - the render layer
+    shows "no good data" for it, never a fabricated agreement."""
+    now = now or _now()
+    as_of = now.date() if hasattr(now, "date") else now
+    fund_tickers = sorted({i["fund"] for i in ic.INDUSTRIES if i.get("fund")})
+    if not fund_tickers:
+        return {}
+
+    by_ticker = _download_fund_chunk(fund_tickers)
+    out = {}
+    for industry in ic.INDUSTRIES:
+        fund = industry.get("fund")
+        if not fund:
+            continue
+        try:
+            closes = _closes_from_fund_df(by_ticker.get(fund))
+            if not closes:
+                log(f"{LOG_PREFIX} fund {fund} ({industry['name']}): no good data this week - skipped")
+                continue
+            fund_result = ie.compute_fund_trend_label(closes, as_of_date=as_of)
+            usa_result = industries_store.get_industry_result(industry["key"], "usa")
+            agrees = None
+            if fund_result.get("label") and usa_result and usa_result.get("label"):
+                agrees = ie.label_direction(fund_result["label"]) == ie.label_direction(usa_result["label"])
+            out[industry["key"]] = {
+                "fund": fund, "fund_label": fund_result.get("label"),
+                "fund_reason": fund_result.get("reason"), "agrees": agrees,
+            }
+            industries_store.save_fund_check(
+                industry["key"], fund, fund_result.get("label"), fund_result.get("reason"), agrees,
+            )
+            log(f"{LOG_PREFIX} fund check {fund} ({industry['name']}): fund_label="
+                f"{fund_result.get('label')} usa_label={usa_result.get('label') if usa_result else None} "
+                f"agrees={agrees}")
+        except Exception as e:
+            log(f"{LOG_PREFIX} fund {fund} ({industry['name']}) cross-check failed: {e}")
+    return out
+
+
+def run_nightly_job(now=None, log=print):
+    """The single entry point scheduler_engine's own weekly trigger
+    calls - the weekly label job, then the fund cross-check (USA
+    labels must already be saved for this week before the cross-check
+    can compare against them, hence the order). Either half's own
+    failure is isolated internally already; this wrapper adds nothing
+    beyond calling both in the right order."""
+    label_summary = run_weekly_label_job(now=now, log=log)
+    fund_summary = run_fund_cross_check(now=now, log=log)
+    return {"labels": label_summary, "fund_cross_check": fund_summary}

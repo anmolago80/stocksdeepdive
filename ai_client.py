@@ -62,6 +62,17 @@ COMMODITIES_MODEL = "claude-sonnet-5-5"
 COMMODITIES_INPUT_USD_PER_MTOK = SONNET_INPUT_USD_PER_MTOK / 2
 COMMODITIES_OUTPUT_USD_PER_MTOK = SONNET_OUTPUT_USD_PER_MTOK / 2
 
+# TASK 107 (Industries, 19 Dec 2026): a separately-named model constant
+# for the Industries AI explanation pipeline (section 5's own "Sonnet
+# 5.5 via Batch API ... one constant INDUSTRIES_MODEL" instruction) -
+# the SAME literal model string as COMMODITIES_MODEL (same model, same
+# batch-priced half of $2/$10 per million tokens), so estimate_cost_
+# usd()'s own COMMODITIES_MODEL branch below already covers it BY
+# VALUE - no extra branch needed. Named separately only so ai_usage_
+# store's per-feature cost tracking ("commodities" vs "industries")
+# and any future divergence between the two stay independent.
+INDUSTRIES_MODEL = "claude-sonnet-5-5"
+
 # The one required label (master AI-readiness instruction: "every
 # AI-written block visibly labelled") every AI-written block on the
 # site shows itself under - defined once here so its wording can never
