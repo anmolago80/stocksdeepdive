@@ -55,6 +55,30 @@ def under_monthly_cap(extra_cost_usd=0.0):
     return (cost_this_month_usd() + extra_cost_usd) <= TEMP_SETBACK_MONTHLY_CAP_USD
 
 
+# TASK 108B Director fix (23 Dec 2026) item 2: a worst-case per-company
+# estimate for the Admin Dashboard's "run for the full combined list"
+# confirm step - run_company_refresh()'s own max_tokens=3000 cap as the
+# output-token ceiling, and a representative MAX_HEADLINES_PER_REFRESH-
+# sized prompt as the input-token ceiling, both at TEMP_SETBACK_MODEL's
+# FULL (non-batch) synchronous price (the price that admin path actually
+# pays - see run_company_refresh()'s own docstring).
+ESTIMATED_MAX_INPUT_TOKENS_PER_CALL = 1500
+ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL = 3000
+
+
+def estimate_admin_run_cost_usd(num_companies):
+    """Worst-case total $ for running run_company_refresh() on this many
+    companies via the Admin Dashboard's synchronous path - an upper
+    bound (every call assumed to use the full max_tokens=3000 output),
+    never an average, so the owner is never surprised by a higher real
+    cost than what was shown before clicking confirm."""
+    per_call = ai_client.estimate_cost_usd(
+        TEMP_SETBACK_MODEL, ESTIMATED_MAX_INPUT_TOKENS_PER_CALL,
+        ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL, batch=False,
+    )
+    return per_call * max(0, int(num_companies or 0))
+
+
 def fetch_company_headlines(ticker, company_name, now=None):
     """Up to MAX_HEADLINES_PER_REFRESH deduped, dated headlines from the
     last HEADLINE_WINDOW_DAYS days, via portfolio_news_engine.py's own

@@ -47,7 +47,6 @@ by-ticker here never needs to re-run that dedupe a second time.
 """
 import datetime
 
-import industries_store
 import rising_stars_store
 import temp_setback_store
 import temporary_setback
@@ -125,11 +124,21 @@ def assessed_universe(log=print):
     return out
 
 
-def _weekly_closes_as_price_rows(weekly_closes):
-    """industries_store.get_weekly_closes()'s own ascending [(date, close),
-    ...] -> temporary_setback.check()'s own `price_rows` shape (ascending
-    [(day_str, price), ...]), dropping any row with no close."""
-    return [(d.isoformat(), c) for d, c in weekly_closes if d is not None and c is not None]
+def _weekly_raw_closes_as_price_rows(weekly_raw_closes):
+    """TASK 108B Director fix (23 Dec 2026): temp_setback_store.
+    get_weekly_raw_closes_many()'s own ascending [(week_ending_date,
+    raw_last_close, raw_highest_close), ...] -> temporary_setback.
+    check()'s own `price_rows` shape (ascending [(day_str, close,
+    period_high), ...]), dropping any row with no raw_last_close (a
+    missing raw_highest_close falls back to raw_last_close inside
+    _check_price_fall() itself, same as any 2-tuple row). Replaces the
+    old _weekly_closes_as_price_rows() (which read industries_store's
+    own ADJUSTED weekly closes - a dividend-adjusted close understated
+    a real price fall, which this fix corrects)."""
+    return [
+        (d.isoformat(), last, high)
+        for d, last, high in weekly_raw_closes if d is not None and last is not None
+    ]
 
 
 # No admin-style cap on how many nightly Step 1 runs are allowed in total
@@ -148,16 +157,19 @@ def run_step1_nightly(now=None, log=print):
     ticker in assessed_universe(), saves Step 0 (temp_setback_store.
     save_universe()) and Step 1 (temp_setback_store.save_check_result())
     results, and prunes stale Step 1 rows for tickers no longer
-    assessed. PRICES: industries_store.get_weekly_closes() (the SAME
-    5-year weekly closes support_levels_job.py already captures each
-    night) first - when present, check() never makes a score_history
-    read or a Yahoo call at all. A ticker with no stored weekly closes
-    falls through to check()'s own existing score_history-then-Yahoo
-    logic (byte-identical to TASK 108A), capped at NIGHTLY_YAHOO_
-    FALLBACK_CAP actual Yahoo calls per run - every call made is logged
-    (temp_setback_store.log_yahoo_fallback()), and every ticker the cap
-    stops short of simply keeps whatever Step 1 result it had before
-    (never silently dropped from the universe).
+    assessed. PRICES (TASK 108B Director fix, 23 Dec 2026): temp_
+    setback_store.get_weekly_raw_closes_many() (the SAME 5-year RAW,
+    un-adjusted weekly closes support_levels_job.py already captures
+    each night - replacing industries_store's own ADJUSTED weekly
+    closes, which understated a real price fall for a dividend payer)
+    first - when present, check() never makes a score_history read or
+    a Yahoo call at all. A ticker with no stored weekly closes falls
+    through to check()'s own existing score_history-then-Yahoo logic
+    (byte-identical to TASK 108A), capped at NIGHTLY_YAHOO_FALLBACK_CAP
+    actual Yahoo calls per run - every call made is logged (temp_
+    setback_store.log_yahoo_fallback()), and every ticker the cap stops
+    short of simply keeps whatever Step 1 result it had before (never
+    silently dropped from the universe).
 
     Returns {"assessed": int, "checked": int, "passed": int,
     "yahoo_fallback_calls": int, "yahoo_fallback_skipped": [ticker, ...]}."""
@@ -173,13 +185,13 @@ def run_step1_nightly(now=None, log=print):
         log("[temp_setback] Step 1: nothing assessed tonight")
         return {"assessed": 0, "checked": 0, "passed": 0, "yahoo_fallback_calls": 0, "yahoo_fallback_skipped": []}
 
-    weekly_closes_by_ticker = industries_store.get_weekly_closes_many(tickers)
+    weekly_raw_closes_by_ticker = temp_setback_store.get_weekly_raw_closes_many(tickers)
     yahoo_fallback_calls_already = temp_setback_store.yahoo_fallback_count_today()
     checked, passed, yahoo_calls, yahoo_skipped = 0, 0, 0, []
 
     for ticker in tickers:
-        weekly = weekly_closes_by_ticker.get(ticker)
-        price_rows = _weekly_closes_as_price_rows(weekly) if weekly else None
+        weekly_raw = weekly_raw_closes_by_ticker.get(ticker)
+        price_rows = _weekly_raw_closes_as_price_rows(weekly_raw) if weekly_raw else None
         if price_rows is None and (yahoo_fallback_calls_already + yahoo_calls) >= NIGHTLY_YAHOO_FALLBACK_CAP:
             yahoo_skipped.append(ticker)
             continue

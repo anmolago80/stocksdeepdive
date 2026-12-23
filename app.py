@@ -35276,18 +35276,34 @@ def _render_temp_setback_108b_admin_test_panel():
             with st.spinner(f"Running both steps for {len(_tickers)} ticker(s)..."):
                 st.session_state["_ts2_admin_result"] = _temp_setback_108b_run(_tickers)
 
-    if st.button("Run both steps for the FULL combined list", key="admin_ts2_full_btn",
+    if st.button("Show cost estimate for the FULL combined list", key="admin_ts2_full_estimate_btn",
                  disabled=bool(_ts2_reason)):
-        if not _is_owner_for_temporary_setback_admin():
-            st.error("This action isn't available.")
-        elif _temporary_setback_admin_refusal_reason():
-            st.warning(_temporary_setback_admin_refusal_reason())
-        else:
-            _full_universe = temp_setback_engine.assessed_universe()
-            _full_tickers = sorted(_full_universe.keys())
-            with st.spinner(f"Running both steps for the full combined list "
-                             f"({len(_full_tickers)} companies across every Top 200 page tab)..."):
-                st.session_state["_ts2_admin_result"] = _temp_setback_108b_run(_full_tickers)
+        _full_universe_preview = temp_setback_engine.assessed_universe()
+        st.session_state["_ts2_full_estimate_tickers"] = sorted(_full_universe_preview.keys())
+
+    _ts2_full_estimate_tickers = st.session_state.get("_ts2_full_estimate_tickers")
+    if _ts2_full_estimate_tickers:
+        _ts2_full_est_cost = temp_setback_ai_engine.estimate_admin_run_cost_usd(
+            len(_ts2_full_estimate_tickers)
+        )
+        st.warning(
+            f"{len(_ts2_full_estimate_tickers)} companies across every Top 200 page tab - "
+            f"worst-case Step 2 cost estimate: ${_ts2_full_est_cost:.2f} "
+            f"(the run still stops at the ${temp_setback_ai_engine.TEMP_SETBACK_MONTHLY_CAP_USD:.2f}/month "
+            "cap regardless). Confirm to actually run both steps for this list."
+        )
+        if st.button("Confirm and run for the FULL combined list", key="admin_ts2_full_confirm_btn",
+                     disabled=bool(_ts2_reason)):
+            if not _is_owner_for_temporary_setback_admin():
+                st.error("This action isn't available.")
+            elif _temporary_setback_admin_refusal_reason():
+                st.warning(_temporary_setback_admin_refusal_reason())
+            else:
+                _full_tickers = _ts2_full_estimate_tickers
+                with st.spinner(f"Running both steps for the full combined list "
+                                 f"({len(_full_tickers)} companies across every Top 200 page tab)..."):
+                    st.session_state["_ts2_admin_result"] = _temp_setback_108b_run(_full_tickers)
+                del st.session_state["_ts2_full_estimate_tickers"]
 
     _ts2_result = st.session_state.get("_ts2_admin_result")
     if _ts2_result:

@@ -352,9 +352,12 @@ REBUILDABLE_TABLES = [
     # headlines is the latest Step 2 refresh's own headline set;
     # temp_setback_batch_state is in-flight Batches API state only;
     # temp_setback_yahoo_fallback_log only ever resets today's own
-    # cap count to 0 on loss.
+    # cap count to 0 on loss; temp_setback_weekly_raw_closes (dividend-
+    # adjustment fix, 23 Dec 2026) is a fresh 5y download away from
+    # being rebuilt, same as industries_weekly_closes above.
     "temp_setback_universe", "temp_setback_checks", "temp_setback_headlines",
     "temp_setback_batch_state", "temp_setback_yahoo_fallback_log",
+    "temp_setback_weekly_raw_closes",
     "earnings_watch",
     "etf_fund_facts",
     "explain_cache", "explain_cache_meta",

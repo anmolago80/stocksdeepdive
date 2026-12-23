@@ -42,15 +42,35 @@ CREATE TABLE IF NOT EXISTS).
                              Step 1 Yahoo price fallback call actually
                              made (ticker, date, reason) - the "capped
                              and logged" record for a company with no
-                             stored industries_weekly_closes rows.
+                             stored weekly_raw_closes rows.
+  temp_setback_weekly_raw_closes - one row per (ticker, week_ending):
+                             TASK 108B Director fix (23 Dec 2026) - the
+                             RAW (un-adjusted) weekly last/highest close,
+                             resampled from the SAME daily frame support_
+                             levels_job.py already downloads each night
+                             (no second Yahoo call - see that module's
+                             own _weekly_raw_from_daily() hook, right
+                             after its industries_store.save_weekly_
+                             closes() call, wrapped in its own
+                             try/except). Replaces industries_store's
+                             own ADJUSTED weekly closes as Step 1's price
+                             source - a dividend-adjusted close
+                             understates a real price fall, which this
+                             fix exists to correct. Each night's 5-year
+                             download fully replaces a ticker's own rows
+                             (upserts the new window, then prunes any
+                             row older than it) - REBUILDABLE, not a
+                             permanent record of its own, same
+                             convention as industries_weekly_closes.
 
 temp_setback_universe/temp_setback_checks/temp_setback_headlines/
-temp_setback_batch_state/temp_setback_yahoo_fallback_log are REBUILDABLE
-(a fresh nightly run rebuilds each - the fallback log only ever resets
-today's own cap count to 0, never a loss of judgement). temp_setback_
-explanations/temp_setback_refresh_runs hold judgement/history a re-run
-can never reconstruct (the AI's own cause text, the cost/attempt audit
-trail) and belong under db_backup_engine.BACKUP_TABLES["AI"].
+temp_setback_batch_state/temp_setback_yahoo_fallback_log/temp_setback_
+weekly_raw_closes are REBUILDABLE (a fresh nightly run rebuilds each -
+the fallback log only ever resets today's own cap count to 0, never a
+loss of judgement). temp_setback_explanations/temp_setback_refresh_runs
+hold judgement/history a re-run can never reconstruct (the AI's own
+cause text, the cost/attempt audit trail) and belong under db_backup_
+engine.BACKUP_TABLES["AI"].
 
 Callers never touch SQL directly.
 """
@@ -143,7 +163,99 @@ def _conn():
             reason TEXT
         )"""
     )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_weekly_raw_closes (
+            ticker TEXT NOT NULL,
+            week_ending TEXT NOT NULL,
+            raw_last_close REAL,
+            raw_highest_close REAL,
+            PRIMARY KEY (ticker, week_ending)
+        )"""
+    )
     return conn
+
+
+# ----------------------------------------------------------------------
+# Weekly RAW (un-adjusted) closes - TASK 108B Director fix, 23 Dec 2026.
+# Same upsert-then-prune-older-rows shape as industries_store.save_
+# weekly_closes()/get_weekly_closes_many(), just with the extra "highest
+# close that week" column Step 1's price-fall check also needs.
+# ----------------------------------------------------------------------
+
+def _date_str(d):
+    return d.isoformat() if hasattr(d, "isoformat") else str(d)
+
+
+def _parse_date(s):
+    from datetime import date as _date
+    return _date.fromisoformat(s) if s else None
+
+
+def save_weekly_raw_closes(ticker, rows):
+    """rows: [(week_ending_date, raw_last_close, raw_highest_close), ...]
+    - this ticker's own RAW weekly bars, exactly as support_levels_job.py
+    already resampled them tonight from the SAME daily frame it downloads
+    for support levels/drop chips (no second download). Upserts every
+    (ticker, week_ending) pair, then prunes any OLDER row for this ticker
+    than the earliest date in this update - tonight's fresh 5y window
+    fully replaces whatever this ticker had before, same precedent as
+    industries_store.save_weekly_closes(). A no-op for a blank ticker or
+    an empty list - never raises (the caller wraps this in its own
+    try/except regardless)."""
+    if not ticker or not rows:
+        return
+    clean = [
+        (ticker, _date_str(d), float(last) if last is not None else None,
+         float(high) if high is not None else None)
+        for d, last, high in rows if d is not None
+    ]
+    if not clean:
+        return
+    earliest = min(r[1] for r in clean)
+    conn = _conn()
+    try:
+        conn.executemany(
+            "INSERT INTO temp_setback_weekly_raw_closes "
+            "(ticker, week_ending, raw_last_close, raw_highest_close) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(ticker, week_ending) DO UPDATE SET "
+            "raw_last_close = excluded.raw_last_close, raw_highest_close = excluded.raw_highest_close",
+            clean,
+        )
+        conn.execute(
+            "DELETE FROM temp_setback_weekly_raw_closes WHERE ticker = ? AND week_ending < ?",
+            (ticker, earliest),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_weekly_raw_closes_many(tickers):
+    """{ticker: [(week_ending_date, raw_last_close, raw_highest_close), ...]}
+    ascending, for several tickers in one read. Tickers with no stored
+    rows are simply absent from the result (never an empty-list
+    placeholder), same convention as industries_store.get_weekly_closes_
+    many()."""
+    tickers = [t for t in (tickers or []) if t]
+    if not tickers:
+        return {}
+    conn = _conn()
+    try:
+        placeholders = ",".join("?" for _ in tickers)
+        cur = conn.execute(
+            f"SELECT ticker, week_ending, raw_last_close, raw_highest_close "
+            f"FROM temp_setback_weekly_raw_closes WHERE ticker IN ({placeholders}) "
+            f"ORDER BY ticker, week_ending",
+            tickers,
+        )
+        out = {}
+        for ticker, week_ending, raw_last_close, raw_highest_close in cur.fetchall():
+            out.setdefault(ticker, []).append(
+                (_parse_date(week_ending), raw_last_close, raw_highest_close)
+            )
+        return out
+    finally:
+        conn.close()
 
 
 # ----------------------------------------------------------------------

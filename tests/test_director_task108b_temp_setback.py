@@ -138,7 +138,7 @@ def _fake_check(ticker, as_of=None, log=print, price_rows=None):
         _calls["yahoo"] += 1
         price_source = "yahoo"
     else:
-        price_source = "industries_weekly"
+        price_source = "temp_setback_weekly_raw"
     return {
         "ticker": ticker, "as_of": "2026-12-20", "applicable": True, "overall": "pass",
         "checks": {"price_fall": {"pass": True, "price_source": price_source, "detail": "x",
@@ -151,8 +151,8 @@ with mock.patch.object(engine, "assessed_universe", return_value={
         "AAA.AX": {"company_name": "AAA Co", "source_tabs": {"top_200"}},
         "BBB.AX": {"company_name": "BBB Co", "source_tabs": {"top_200"}},
      }), \
-     mock.patch("industries_store.get_weekly_closes_many",
-                return_value={"AAA.AX": [(__import__("datetime").date(2026, 1, 1), 10.0)]}), \
+     mock.patch("temp_setback_store.get_weekly_raw_closes_many",
+                return_value={"AAA.AX": [(__import__("datetime").date(2026, 1, 1), 10.0, 12.0)]}), \
      mock.patch.object(ts, "check", side_effect=_fake_check):
     stats = engine.run_step1_nightly()
 
@@ -172,8 +172,8 @@ with mock.patch.object(engine, "assessed_universe", return_value={
         "AAA.AX": {"company_name": "AAA Co", "source_tabs": {"top_200"}},
         "BBB.AX": {"company_name": "BBB Co", "source_tabs": {"top_200"}},
      }), \
-     mock.patch("industries_store.get_weekly_closes_many",
-                return_value={"AAA.AX": [(__import__("datetime").date(2026, 1, 1), 10.0)]}), \
+     mock.patch("temp_setback_store.get_weekly_raw_closes_many",
+                return_value={"AAA.AX": [(__import__("datetime").date(2026, 1, 1), 10.0, 12.0)]}), \
      mock.patch.object(store, "yahoo_fallback_count_today", return_value=engine.NIGHTLY_YAHOO_FALLBACK_CAP), \
      mock.patch.object(ts, "check", side_effect=_fake_check):
     stats_capped = engine.run_step1_nightly()
@@ -186,8 +186,8 @@ check("[2f] a capped ticker is skipped, not silently dropped (its prior result i
 with mock.patch.object(engine, "assessed_universe", return_value={
         "AAA.AX": {"company_name": "AAA Co", "source_tabs": {"top_200"}},
      }), \
-     mock.patch("industries_store.get_weekly_closes_many",
-                return_value={"AAA.AX": [(__import__("datetime").date(2026, 1, 1), 10.0)]}), \
+     mock.patch("temp_setback_store.get_weekly_raw_closes_many",
+                return_value={"AAA.AX": [(__import__("datetime").date(2026, 1, 1), 10.0, 12.0)]}), \
      mock.patch.object(ts, "check", side_effect=_fake_check):
     engine.run_step1_nightly()
 check("[2g] a ticker dropped from the assessed universe has its stale Step 1 row pruned",
@@ -440,6 +440,30 @@ check("[8h] the 108B admin panel is wired in, right after the 108A admin panel, 
 _admin_src = inspect.getsource(_app._render_temp_setback_108b_admin_test_panel)
 check("[8i] the 108B admin panel is owner-gated",
       "_is_owner_for_temporary_setback_admin" in _admin_src)
+
+# Director fix-round item 2: the full-combined-list run shows a company
+# count + cost estimate and requires a SEPARATE confirm click before it
+# actually fires - never runs straight off the first button press.
+check("[8j] the full-list action is a two-step show-estimate -> confirm-and-run flow "
+      "(the estimate button and the confirm button are two DIFFERENT widget keys)",
+      "admin_ts2_full_estimate_btn" in _admin_src and "admin_ts2_full_confirm_btn" in _admin_src
+      and "admin_ts2_full_estimate_btn" != "admin_ts2_full_confirm_btn")
+check("[8k] the estimate step calls temp_setback_ai_engine.estimate_admin_run_cost_usd() "
+      "before any run can fire",
+      "estimate_admin_run_cost_usd" in _admin_src
+      and _admin_src.index("estimate_admin_run_cost_usd")
+      < _admin_src.index("admin_ts2_full_confirm_btn"))
+check("[8l] the confirm step still calls _temp_setback_108b_run() - the estimate never replaces the real run",
+      "_temp_setback_108b_run(_full_tickers)" in _admin_src)
+
+import temp_setback_ai_engine as _tsae
+check("[8m] estimate_admin_run_cost_usd() scales linearly with company count and is never negative",
+      _tsae.estimate_admin_run_cost_usd(0) == 0.0
+      and _tsae.estimate_admin_run_cost_usd(10) > 0.0
+      and abs(_tsae.estimate_admin_run_cost_usd(20) - 2 * _tsae.estimate_admin_run_cost_usd(10)) < 1e-9)
+check("[8n] estimate_admin_run_cost_usd() is still a worst-case estimate: it still stops at the "
+      "$3/month cap regardless (under_monthly_cap() is independent of this estimate)",
+      "TEMP_SETBACK_MONTHLY_CAP_USD" in _admin_src)
 
 
 # ======================================================================

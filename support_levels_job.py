@@ -48,6 +48,7 @@ import fundamentals_data
 import industries_store
 import support_levels_engine
 import support_levels_store
+import temp_setback_store
 import top100_engine
 import top100_store
 
@@ -112,9 +113,19 @@ def _download_chunk(tickers):
     failure (no chip for that ticker tonight, never a crash)."""
     out = {}
     try:
+        # TASK 108B Director fix (23 Dec 2026): auto_adjust=False - raw
+        # Open/High/Low/Close plus "Adj Close" - instead of the old
+        # auto_adjust=True. Same single call, same chunk count (no new
+        # Yahoo call anywhere): _adjusted_daily_from_raw() below rebuilds
+        # the exact adjusted frame auto_adjust=True used to return, for
+        # support_levels/drop_chip/industries_store (byte-identical to
+        # before this fix), while _weekly_raw_from_daily() reads this
+        # SAME raw frame's own un-adjusted closes for temporary_setback's
+        # price-fall check - a dividend-adjusted close understates a real
+        # price fall, which this fix exists to correct.
         data = yf.download(
             list(tickers), period=SUPPORT_LEVELS_HISTORY_PERIOD, progress=False,
-            group_by="ticker", threads=True, auto_adjust=True,
+            group_by="ticker", threads=True, auto_adjust=False,
         )
     except Exception:
         return out
@@ -163,6 +174,60 @@ def _weekly_bars_from_daily(daily_df, ticker, reference_price, log=print):
     return dates, weekly["High"].tolist(), weekly["Low"].tolist(), weekly["Close"].tolist()
 
 
+def _adjusted_daily_from_raw(raw_df):
+    """TASK 108B Director fix (23 Dec 2026): reconstructs the SAME
+    adjusted OHLC frame yf.download(auto_adjust=True) used to return,
+    from the raw auto_adjust=False frame _download_chunk() now fetches
+    (Open/High/Low/Close/Adj Close/Volume) - factor = Adj Close / Close
+    applied to Open/High/Low, Close replaced by Adj Close, the same
+    back-adjustment formula yfinance itself applies internally for
+    auto_adjust=True. Passing the result into the UNCHANGED _weekly_
+    bars_from_daily() below keeps support_levels/drop_chip/industries_
+    store.save_weekly_closes() byte-identical to before this fix. None/
+    empty/no "Adj Close" column -> the frame unchanged, never raises."""
+    if (raw_df is None or getattr(raw_df, "empty", True)
+            or "Adj Close" not in raw_df.columns or "Close" not in raw_df.columns):
+        return raw_df
+    out = raw_df.copy()
+    factor = (out["Adj Close"] / out["Close"].replace(0, pd.NA)).fillna(1.0)
+    for col in ("Open", "High", "Low"):
+        if col in out.columns:
+            out[col] = out[col] * factor
+    out["Close"] = out["Adj Close"]
+    return out
+
+
+def _weekly_raw_from_daily(raw_df, ticker, reference_price, log=print):
+    """TASK 108B Director fix (23 Dec 2026): pence-repairs (same rule as
+    _weekly_bars_from_daily() - every ".L" ticker unconditionally, its
+    own independent repair decision based on this RAW frame's own Close
+    column) then resamples the RAW (un-adjusted) daily "Close" column to
+    weekly (last, max) pairs - temporary_setback's own price-fall check
+    needs the UNADJUSTED close (see this module's own docstring/the
+    _adjusted_daily_from_raw() docstring above for why). "Highest daily
+    close of that week" = max of that week's own RAW daily CLOSES, never
+    the High column - matching temporary_setback.py's own _check_price_
+    fall(), which has always used max(closes), never max(High), for its
+    high-water mark. Returns (dates, raw_last_closes, raw_highest_closes)
+    as three parallel oldest-first lists; ([], [], []) on anything
+    missing, never raises."""
+    if raw_df is None or getattr(raw_df, "empty", True) or "Close" not in raw_df.columns:
+        return [], [], []
+    repaired = raw_df
+    if isinstance(ticker, str) and ticker.upper().endswith(".L"):
+        repaired = fundamentals_data.repair_mixed_unit_price_dataframe(
+            raw_df, reference_price, ticker=ticker, log=log,
+        )
+    try:
+        weekly = repaired["Close"].resample("W").agg(["last", "max"]).dropna(subset=["last"])
+    except Exception:
+        return [], [], []
+    if weekly.empty:
+        return [], [], []
+    dates = [d.date() if hasattr(d, "date") else d for d in weekly.index.to_pydatetime()]
+    return dates, weekly["last"].tolist(), weekly["max"].tolist()
+
+
 def compute_and_store_support_levels_for_pool(log=print):
     """TASK 36's own nightly entry point - called once per night, AFTER
     tonight's Top 200 selection has already run (scheduler_engine.
@@ -203,10 +268,10 @@ def compute_and_store_support_levels_for_pool(log=print):
             hist_by_ticker = {}
         for t in chunk:
             try:
-                daily_df = hist_by_ticker.get(t)
+                raw_df = hist_by_ticker.get(t)
                 reference_price = by_ticker[t]["price"]
                 dates, highs, lows, closes = _weekly_bars_from_daily(
-                    daily_df, t, reference_price, log=log,
+                    _adjusted_daily_from_raw(raw_df), t, reference_price, log=log,
                 )
                 if len(closes) < SUPPORT_LEVELS_MIN_WEEKLY_BARS:
                     # TASK 44 item 2 follow-up (Director-directed, 12
@@ -228,10 +293,11 @@ def compute_and_store_support_levels_for_pool(log=print):
                     # back short on retry and is still correctly
                     # skipped below - this never fabricates data for a
                     # ticker that truly lacks it.
-                    retry_daily_df = _download_chunk([t]).get(t)
-                    if retry_daily_df is not None:
+                    retry_raw_df = _download_chunk([t]).get(t)
+                    if retry_raw_df is not None:
+                        raw_df = retry_raw_df
                         dates, highs, lows, closes = _weekly_bars_from_daily(
-                            retry_daily_df, t, reference_price, log=log,
+                            _adjusted_daily_from_raw(retry_raw_df), t, reference_price, log=log,
                         )
                     if len(closes) < SUPPORT_LEVELS_MIN_WEEKLY_BARS:
                         failed += 1
@@ -274,6 +340,26 @@ def compute_and_store_support_levels_for_pool(log=print):
                     industries_store.save_weekly_closes(t, list(zip(dates, closes)))
                 except Exception as e:
                     log(f"[industries] {t}: weekly-closes capture failed (support levels/drop chip unaffected): {e}")
+                # TASK 108B Director fix (23 Dec 2026): the SAME raw
+                # (un-adjusted) daily frame already downloaded above
+                # (first attempt, or the retry if one was needed) - no
+                # second download - resampled to weekly RAW last/highest
+                # closes for temporary_setback's own price-fall check,
+                # which needs un-adjusted prices (a dividend-adjusted
+                # close understates a real price fall). Its own
+                # try/except so a failure here can NEVER affect support
+                # levels, drop chips, or Industries' own weekly closes
+                # above.
+                try:
+                    raw_dates, raw_last_closes, raw_highest_closes = _weekly_raw_from_daily(
+                        raw_df, t, reference_price, log=log,
+                    )
+                    temp_setback_store.save_weekly_raw_closes(
+                        t, list(zip(raw_dates, raw_last_closes, raw_highest_closes))
+                    )
+                except Exception as e:
+                    log(f"[temp_setback] {t}: weekly raw-closes capture failed "
+                        f"(support levels/drop chip/industries unaffected): {e}")
                 computed += 1
             except Exception as e:
                 log(f"[support_levels] {t}: {e}")

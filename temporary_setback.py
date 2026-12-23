@@ -243,18 +243,31 @@ def _daily_closes_for_check(ticker, as_of_date, log=print):
 
 def _check_price_fall(ticker, as_of_date, log=print, price_rows=None):
     """TASK 108B (Director-directed): `price_rows` (optional, ascending
-    [(day_str, price), ...]) lets a caller supply its own already-fetched
-    price series instead of this function's own score_history/Yahoo
-    lookup - the nightly Temporary Setback job passes support_levels_
-    job's own 5-year weekly closes (saved for Industries, read via its
-    own getter) here instead of making a per-ticker Yahoo call, per the
-    Director's own "use the 5-year weekly closes... not per-ticker
-    Yahoo calls" instruction. `None` (every TASK 108A caller - the admin
-    test panel's own "as of" check, unchanged) keeps the exact original
-    score_history-then-Yahoo-fallback behaviour via _daily_closes_for_
-    check() below."""
+    rows) lets a caller supply its own already-fetched price series
+    instead of this function's own score_history/Yahoo lookup - the
+    nightly Temporary Setback job passes support_levels_job's own
+    weekly RAW (un-adjusted) last/highest closes (saved nightly,
+    read back via the engine module's own getter) here instead of
+    making a per-ticker Yahoo call, per the Director's own "use the 5-year
+    weekly closes... not per-ticker Yahoo calls" instruction. `None`
+    (every TASK 108A caller - the admin test panel's own "as of" check,
+    unchanged) keeps the exact original score_history-then-Yahoo-
+    fallback behaviour via _daily_closes_for_check() below.
+
+    Each row is EITHER `(day_str, close)` - every existing score_
+    history/Yahoo/admin-path caller, where that single close also
+    doubles as its own high-water-mark candidate (unchanged semantics,
+    byte-identical to before this parameter existed) - OR `(day_str,
+    close, period_high)` - TASK 108B's dividend-adjustment fix (23 Dec
+    2026): the nightly weekly-raw path, where `close` is used ONLY for
+    `latest_close` (the most recent row) and `period_high` (that row's
+    own highest RAW daily close, which can exceed `close` within the
+    same week) feeds `three_year_high`/`one_year_high` instead - a
+    dividend-adjusted close understates a real price fall, so the
+    nightly path's own high-water mark must come from RAW closes, not
+    the single RAW close a week happened to end on."""
     if price_rows is not None:
-        rows, source = price_rows, "industries_weekly"
+        rows, source = price_rows, "temp_setback_weekly_raw"
     else:
         rows, source = _daily_closes_for_check(ticker, as_of_date, log=log)
     if not rows:
@@ -262,12 +275,14 @@ def _check_price_fall(ticker, as_of_date, log=print, price_rows=None):
             "pass": False, "no_data": True, "price_source": source,
             "detail": "No daily price history available up to this date.",
         }
-    closes = [c for _, c in rows]
+    dates = [r[0] for r in rows]
+    closes = [r[1] for r in rows]
+    highs = [r[2] if len(r) > 2 else r[1] for r in rows]
     latest_close = closes[-1]
     one_year_cutoff = (as_of_date - datetime.timedelta(days=365)).isoformat()
-    one_year_closes = [c for d, c in rows if d >= one_year_cutoff]
-    three_year_high = max(closes)
-    one_year_high = max(one_year_closes) if one_year_closes else None
+    one_year_highs = [h for d, h in zip(dates, highs) if d >= one_year_cutoff]
+    three_year_high = max(highs)
+    one_year_high = max(one_year_highs) if one_year_highs else None
     fall_3y_pct = (1 - latest_close / three_year_high) * 100 if three_year_high else None
     fall_1y_pct = (1 - latest_close / one_year_high) * 100 if one_year_high else None
     ok_3y = fall_3y_pct is not None and fall_3y_pct >= PRICE_FALL_3Y_PCT
