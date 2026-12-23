@@ -123,6 +123,12 @@ def ask(system_prompt, user_message, model=MODEL_HAIKU, max_tokens=700, feature=
                       (0 if the call never reached Anthropic)
         cost_usd      estimate_cost_usd() of the above - 0.0 if ok is False
         model         echoed back, for the caller's logging convenience
+        stop_reason   TASK 105B (Director-directed, urgent): the raw
+                      Anthropic stop_reason ("end_turn", "max_tokens",
+                      etc.), or None if the call never reached
+                      Anthropic - lets a caller tell a genuinely cut-
+                      off response (max_tokens too low) apart from an
+                      ordinary malformed answer when logging a failure
 
     feature: TASK 80 (Director-directed, owner-approved, 27 Nov 2026) -
         a short label for ai_auth_state.record_failure()'s own
@@ -136,7 +142,7 @@ def ask(system_prompt, user_message, model=MODEL_HAIKU, max_tokens=700, feature=
         same as every other caller of ai_auth_state in this codebase."""
     result = {"ok": False, "text": None, "error": None,
               "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
-              "model": model}
+              "model": model, "stop_reason": None}
 
     api_key = _api_key()
     if not api_key:
@@ -166,6 +172,7 @@ def ask(system_prompt, user_message, model=MODEL_HAIKU, max_tokens=700, feature=
         result["input_tokens"] = input_tokens
         result["output_tokens"] = output_tokens
         result["cost_usd"] = estimate_cost_usd(model, input_tokens, output_tokens)
+        result["stop_reason"] = getattr(resp, "stop_reason", None)
         if text:
             result["ok"] = True
             result["text"] = text

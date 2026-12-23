@@ -18,6 +18,7 @@ ever called from its own scheduler job - see scheduler_engine.py).
 """
 import datetime
 import json
+import os
 import re
 
 import ai_client
@@ -304,6 +305,12 @@ def _most_recent_saturday_2300_utc(now):
 
 
 EARLY_REFRESH_MIN_DAYS = 3
+MAX_REFRESH_ATTEMPTS_PER_KIND_PER_WEEK = 3  # 1 original + up to 2 retries (TASK 105B item 4)
+
+
+def _retries_exhausted(key, kind, checkpoint):
+    return (store.refresh_attempt_count_since(key, kind, checkpoint.isoformat())
+            >= MAX_REFRESH_ATTEMPTS_PER_KIND_PER_WEEK)
 
 
 def refresh_kind_due(key, now=None):
@@ -344,11 +351,31 @@ def refresh_kind_due(key, now=None):
     is recorded under neither track, by construction, so it can never
     count toward, reset, or block either real cadence.
 
+    TASK 105B (Director-directed, urgent, item 4): a FAILED attempt of
+    either kind (ok=False - a bad response, a rejected validation, a
+    batch error, etc.) never counts as "done" for that checkpoint by
+    itself - it retries on the next daily tick, up to MAX_REFRESH_
+    ATTEMPTS_PER_KIND_PER_WEEK (1 original + 2 retries) total attempts
+    of that kind since the current checkpoint. This check runs FIRST,
+    ahead of (and bypassing the cooldown/threshold gates of) the
+    normal "is a fresh refresh due" logic below - a retry resumes an
+    already-decided-due refresh that simply hasn't succeeded yet, so
+    it is never re-gated by the early track's own 3-day cooldown or
+    >=10% move threshold, which only decide whether to START a new
+    early refresh in the first place. Once retries are exhausted for a
+    kind, that track is done (fails or not) until the next checkpoint.
+
     Either result only decides WHETHER to attempt a refresh - the
     monthly cost cap is checked separately by the caller before any
     AI call actually happens."""
     now = now or _now()
     checkpoint = _most_recent_saturday_2300_utc(now)
+
+    for kind in ("scheduled", "early"):
+        last = store.last_refresh_run_by_kind(key, kind)
+        if (last is not None and datetime.datetime.fromisoformat(last["at"]) >= checkpoint
+                and not last["ok"] and not _retries_exhausted(key, kind, checkpoint)):
+            return kind
 
     scheduled_last = store.last_refresh_run_by_kind(key, "scheduled")
     if scheduled_last is None or datetime.datetime.fromisoformat(scheduled_last["at"]) < checkpoint:
@@ -394,6 +421,23 @@ def under_monthly_cap(extra_cost_usd=0.0):
     return (cost_this_month_usd() + extra_cost_usd) <= COMMODITIES_MONTHLY_CAP_USD
 
 
+def ai_live():
+    """TASK 105B (Director-directed, urgent, item 5): read live at
+    call time, same convention top100_engine.py's own TOP200_*_LIVE
+    switches use (os.environ.get(), never a module-level constant
+    cached at import) - a scheduler process that's been running since
+    before the env var changed still picks up the new value on its
+    next tick. commodities_render.COMMODITIES_AI_LIVE is a SEPARATE
+    read of the same env var, for the SEPARATE concern of whether the
+    public page shows commentary text - this one gates the engine's
+    own scheduled/early live AI calls and is checked ONLY by submit_
+    commodities_batch() below, never by run_commodity_refresh() (the
+    Admin Dashboard's own "Run commentary test" button stays live
+    regardless, since that is an explicit owner action, not a
+    scheduled or early one)."""
+    return (os.environ.get("COMMODITIES_AI_LIVE") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 # ----------------------------------------------------------------------
 # AI context + validation facts.
 # ----------------------------------------------------------------------
@@ -410,10 +454,18 @@ def build_refresh_context(key, now=None):
     company-share fallback) still gets a refresh context - the AI
     commentary may still run, discussing drivers from headlines, just
     without any price figures. `stats["available"]` is False in that
-    case and `allowed_numbers` carries no price-derived numbers, so
-    _user_prompt() and driver_engine.validate_no_invented_numbers()
-    both naturally exclude price facts rather than crashing on a
-    missing latest_price."""
+    case, and the user prompt then says so explicitly rather than
+    showing a price, so driver_engine.allowed_numbers_from_prompt()
+    naturally excludes price figures too, rather than crashing on a
+    missing latest_price.
+
+    TASK 105B (Director-directed, urgent, item 2): `allowed_numbers`
+    is now every number already in the FULL prompt actually sent (the
+    system prompt plus _user_prompt()'s own text - which already
+    embeds every price stat and headline figure verbatim) plus every
+    calendar year, via the shared driver_engine.allowed_numbers_from_
+    prompt() - not a hand-picked subset re-derived here. See that
+    function's own docstring for why the old subset over-rejected."""
     commodity = cc.COMMODITIES_BY_KEY.get(key)
     if not commodity:
         return None
@@ -423,23 +475,14 @@ def build_refresh_context(key, now=None):
     drivers = store.get_drivers(key)
     label_state = store.get_label_state(key)
 
-    allowed_numbers = []
-    if stats.get("available"):
-        allowed_numbers.append(stats["latest_price"])
-        for pct in (stats.get("m1_pct"), stats.get("y1_pct"), stats.get("range_position_pct")):
-            if pct is not None:
-                allowed_numbers.append(round(pct * 100, 1))
-                allowed_numbers.append(round(pct * 100))
-    for n in re.findall(r"-?\d+(?:\.\d+)?", " ".join(h["title"] for h in headlines)):
-        allowed_numbers.append(float(n))
-
-    return {
+    ctx = {
         "commodity": commodity, "stats": stats, "drivers": drivers,
         "label_state": label_state, "headlines": headlines,
-        "allowed_numbers": allowed_numbers,
         "allowed_source_ids": [h["id"] for h in headlines],
         "starting_notes": cc.STARTING_NOTES.get(key) if not drivers else None,
     }
+    ctx["allowed_numbers"] = driver_engine.allowed_numbers_from_prompt(_SYSTEM_PROMPT, _user_prompt(ctx))
+    return ctx
 
 
 _RESPONSE_SCHEMA = {
@@ -541,18 +584,20 @@ def run_commodity_refresh(key, now=None, log=print):
     returns {"ok", "error"}."""
     if not under_monthly_cap():
         error = f"monthly cap (${COMMODITIES_MONTHLY_CAP_USD:.2f}) reached - keeping last good text"
+        log(f"[commodities] {key} rejected: {error}")
         store.record_refresh_run(key, False, error=error, model=ai_client.COMMODITIES_MODEL, kind="manual")
         return {"ok": False, "error": error}
 
     ctx = build_refresh_context(key, now=now)
     if ctx is None:
         error = "no usable price - refresh skipped"
+        log(f"[commodities] {key} rejected: {error}")
         store.record_refresh_run(key, False, error=error, model=ai_client.COMMODITIES_MODEL, kind="manual")
         return {"ok": False, "error": error}
 
     result = ai_client.ask(
         _SYSTEM_PROMPT, _user_prompt(ctx), model=ai_client.COMMODITIES_MODEL,
-        max_tokens=1200, feature="commodities", log=log,
+        max_tokens=3000, feature="commodities", log=log,
     )
     cost_usd = ai_client.estimate_cost_usd(
         ai_client.COMMODITIES_MODEL, result.get("input_tokens"), result.get("output_tokens"), batch=False)
@@ -564,16 +609,19 @@ def run_commodity_refresh(key, now=None, log=print):
         pass
 
     if not result.get("ok"):
-        store.save_commentary_attempt(key, False, error=result.get("error"))
-        store.record_refresh_run(key, False, error=result.get("error"),
+        error = result.get("error")
+        log(f"[commodities] {key} rejected: {error}")
+        store.save_commentary_attempt(key, False, error=error)
+        store.record_refresh_run(key, False, error=error,
                                   headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,
                                   model=ai_client.COMMODITIES_MODEL, kind="manual")
-        return {"ok": False, "error": result.get("error")}
+        return {"ok": False, "error": error}
 
-    return _ingest_ai_text(key, ctx, result["text"], cost_usd, now=now, kind="manual")
+    return _ingest_ai_text(key, ctx, result["text"], cost_usd, now=now, kind="manual",
+                            stop_reason=result.get("stop_reason"), log=log)
 
 
-def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None, kind=None):
+def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None, kind=None, stop_reason=None, log=print):
     """Shared by run_commodity_refresh() (synchronous, always kind=
     "manual") and the Batch ingest path (kind="scheduled"/"early",
     read back from the snapshotted ctx - see poll_and_ingest_
@@ -581,12 +629,27 @@ def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None, kind=None):
     commodity's AI text. Never raises. `kind` is recorded on every
     commodities_refresh_runs row this call writes, so refresh_kind_
     due()'s two cadence tracks stay accurate regardless of how this
-    refresh succeeded or failed."""
+    refresh succeeded or failed.
+
+    TASK 105B (Director-directed, urgent, items 1 and 3): every
+    rejection is logged with its reason, one line, so a silent string
+    of "ingested: 0 ok" batch outcomes is never the only record of
+    WHY. `stop_reason` (the model's own Anthropic stop_reason, "end_
+    turn"/"max_tokens"/etc. - read from ai_client.ask()'s result dict
+    for the synchronous path, or the batch message's own `message.
+    stop_reason` for the Batches path) is folded into the logged/saved
+    reason specifically when it explains an otherwise-generic "invalid
+    JSON" parse failure (a cut-off response is never actually bad
+    JSON - it is max_tokens being too low)."""
     now = now or _now()
     try:
         ai_output = json.loads(raw_text)
     except Exception as e:
-        error = f"invalid JSON: {e}"
+        if stop_reason == "max_tokens":
+            error = "response cut off (stop_reason=max_tokens) - raise max_tokens or shorten the prompt"
+        else:
+            error = f"invalid JSON: {e}"
+        log(f"[commodities] {key} rejected: {error}")
         store.save_commentary_attempt(key, False, error=error)
         store.record_refresh_run(key, False, error=error, headlines_used=len(ctx["headlines"]),
                                   cost_usd=cost_usd, model=ai_client.COMMODITIES_MODEL, kind=kind)
@@ -595,6 +658,7 @@ def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None, kind=None):
     ok, reason = driver_engine.validate_commentary(
         ai_output, allowed_numbers=ctx["allowed_numbers"], allowed_source_ids=ctx["allowed_source_ids"])
     if not ok:
+        log(f"[commodities] {key} rejected: {reason}")
         store.save_commentary_attempt(key, False, error=reason)
         store.record_refresh_run(key, False, error=reason, headlines_used=len(ctx["headlines"]),
                                   cost_usd=cost_usd, model=ai_client.COMMODITIES_MODEL, kind=kind)
@@ -638,7 +702,7 @@ def _batch_request_params(ctx):
     submit_nightly_batch() use)."""
     return {
         "model": ai_client.COMMODITIES_MODEL,
-        "max_tokens": 1200,
+        "max_tokens": 3000,
         "system": [{"type": "text", "text": _SYSTEM_PROMPT}],
         "messages": [{"role": "user", "content": _user_prompt(ctx)}],
         "output_config": {"format": {"type": "json_schema", "schema": _BATCH_RESPONSE_SCHEMA}},
@@ -660,6 +724,9 @@ def submit_commodities_batch(now=None, log=print):
     None if there was nothing due, the monthly cap is already reached,
     or a batch is already in flight."""
     now = now or _now()
+    if not ai_live():
+        log("[commodities] COMMODITIES_AI_LIVE is unset - no scheduled/early AI calls")
+        return None
     if store.get_batch_state() is not None:
         log("[commodities] a batch is already in flight - not submitting a second one")
         return None
@@ -771,6 +838,7 @@ def poll_and_ingest_commodities_batch(log=print, now=None):
                 continue
             if result.result.type != "succeeded":
                 error = f"batch result: {result.result.type}"
+                log(f"[commodities] {key} rejected: {error}")
                 store.save_commentary_attempt(key, False, error=error)
                 store.record_refresh_run(key, False, error=error, headlines_used=len(ctx.get("headlines") or []),
                                           model=ai_client.COMMODITIES_MODEL, batch_id=state["batch_id"],
@@ -788,7 +856,8 @@ def poll_and_ingest_commodities_batch(log=print, now=None):
                     getattr(msg.usage, "input_tokens", 0) or 0, getattr(msg.usage, "output_tokens", 0) or 0, cost_usd)
             except Exception:
                 pass
-            outcome = _ingest_ai_text(key, ctx, text, cost_usd, now=now, kind=ctx.get("refresh_kind"))
+            outcome = _ingest_ai_text(key, ctx, text, cost_usd, now=now, kind=ctx.get("refresh_kind"),
+                                       stop_reason=getattr(msg, "stop_reason", None), log=log)
             # record_refresh_run()'s own batch_id column - _ingest_ai_text()
             # already called it without one; a second call here would
             # double-log, so patch the just-written row's batch_id in

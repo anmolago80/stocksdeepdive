@@ -75,7 +75,8 @@ DIRECTIONS = ("tailwind", "headwind")
 STRENGTHS = ("strong", "medium", "weak")
 DRIVER_TYPES = ("recent", "long_term")
 
-_NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
+_NUMBER_RE = re.compile(r"(?<!\d)-?\d+(?:\.\d+)?")
+_PROMPT_YEAR_RANGE = range(1990, 2101)
 
 
 def _days_between(d1, d2):
@@ -166,6 +167,30 @@ def _validate_driver_shape(d):
     if not isinstance(d.get("source_ids", []), list):
         return False, f"driver '{d.get('title')}' source_ids must be a list"
     return True, None
+
+
+def allowed_numbers_from_prompt(system_prompt, user_prompt):
+    """TASK 105B (Director-directed, urgent, item 2): validate_no_
+    invented_numbers()'s own allowed-numbers list should be every
+    numeric token that's ALREADY in the prompt actually sent to the
+    model (system + user text - this naturally covers headline
+    figures and price stats, since those are embedded verbatim in the
+    user prompt text, as well as plain prompt language like "Position
+    in 10-year range" or "last 30 days" that a caller never thought to
+    allow explicitly), plus every calendar year 1990-2100 (a model
+    correctly writing "since 2023" is reasoning from a date, not
+    inventing a fact) and, for every number found, its nearest whole-
+    number rounding (a model paraphrasing "6.3%" as "6%" is rounding,
+    not inventing). Before this, each caller hand-picked a narrow
+    subset of "the facts" and over-rejected ordinary phrasing that
+    happened to reuse a number already in front of the model. Shared
+    by every AI feature whose output driver_engine validates
+    (Commodities, Industries) so one fix covers both."""
+    raw = [float(m) for m in _NUMBER_RE.findall((system_prompt or "") + " " + (user_prompt or ""))]
+    allowed = set(raw)
+    allowed.update(round(n) for n in raw)
+    allowed.update(float(y) for y in _PROMPT_YEAR_RANGE)
+    return list(allowed)
 
 
 def validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
