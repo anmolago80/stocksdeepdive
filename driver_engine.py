@@ -75,7 +75,23 @@ DIRECTIONS = ("tailwind", "headwind")
 STRENGTHS = ("strong", "medium", "weak")
 DRIVER_TYPES = ("recent", "long_term")
 
-_NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
+_NUMBER_RE = re.compile(r"(?<!\d)-?\d+(?:\.\d+)?")
+_PROMPT_YEAR_RANGE = range(1990, 2101)
+_THOUSANDS_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?:[^\d]|$))")
+
+
+def _strip_thousands_commas(text):
+    """TASK 105B (Director-directed, urgent, fix round 2): a thousands
+    separator ("4,321.50", "12,500") splits a number mid-token for
+    _NUMBER_RE, which has no notion of grouping - "4,321.50" read as
+    two tokens ("4" and "321.50") rejects a well-formed commentary
+    that simply formats a price the normal way. Strips every comma
+    that sits between a digit and exactly three digits (a genuine
+    thousands group, never a comma used as ordinary punctuation,
+    which never has a digit immediately before it) so both the
+    prompt scan and the output check see one real number either
+    way."""
+    return _THOUSANDS_COMMA_RE.sub("", text or "")
 
 
 def _days_between(d1, d2):
@@ -168,6 +184,31 @@ def _validate_driver_shape(d):
     return True, None
 
 
+def allowed_numbers_from_prompt(system_prompt, user_prompt):
+    """TASK 105B (Director-directed, urgent, item 2): validate_no_
+    invented_numbers()'s own allowed-numbers list should be every
+    numeric token that's ALREADY in the prompt actually sent to the
+    model (system + user text - this naturally covers headline
+    figures and price stats, since those are embedded verbatim in the
+    user prompt text, as well as plain prompt language like "Position
+    in 10-year range" or "last 30 days" that a caller never thought to
+    allow explicitly), plus every calendar year 1990-2100 (a model
+    correctly writing "since 2023" is reasoning from a date, not
+    inventing a fact) and, for every number found, its nearest whole-
+    number rounding (a model paraphrasing "6.3%" as "6%" is rounding,
+    not inventing). Before this, each caller hand-picked a narrow
+    subset of "the facts" and over-rejected ordinary phrasing that
+    happened to reuse a number already in front of the model. Shared
+    by every AI feature whose output driver_engine validates
+    (Commodities, Industries) so one fix covers both."""
+    combined = _strip_thousands_commas((system_prompt or "") + " " + (user_prompt or ""))
+    raw = [float(m) for m in _NUMBER_RE.findall(combined)]
+    allowed = set(raw)
+    allowed.update(round(n) for n in raw)
+    allowed.update(float(y) for y in _PROMPT_YEAR_RANGE)
+    return list(allowed)
+
+
 def validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
     """Every numeric token appearing in any free-text field (summary,
     what_changed, card_tailwind, card_headwind, what_would_change
@@ -190,7 +231,7 @@ def validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
             texts.append(d.get("sentence", ""))
 
     for text in texts:
-        for match in _NUMBER_RE.findall(text or ""):
+        for match in _NUMBER_RE.findall(_strip_thousands_commas(text)):
             n = float(match)
             if 0 <= n <= 3 and n == int(n):
                 continue

@@ -464,6 +464,13 @@ check("[10a] a single commodity's refresh raising unexpectedly never stops the o
 # ======================================================================
 print("PART 11: submit_commodities_batch() / poll_and_ingest_commodities_batch()")
 
+# TASK 105B (Director-directed, urgent, item 5): submit_commodities_
+# batch() now refuses to submit anything unless COMMODITIES_AI_LIVE is
+# truthy - this section is specifically testing REAL submission, so it
+# needs the switch on (see test_director_task105b_commodities_fix.py
+# for the switch's own off/on coverage).
+os.environ["COMMODITIES_AI_LIVE"] = "1"
+
 store.save_prices("gold", "GC=F", False,
                    [f"2026-{(i//4)+1:02d}-{(i%4)*7+1:02d}" for i in range(60)],
                    [2600.0 + i for i in range(60)], "2026-12-18", 2660.0)
