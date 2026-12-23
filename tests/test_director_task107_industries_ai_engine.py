@@ -81,7 +81,12 @@ print("PART 1: refresh_due()")
 check("[1a] no label anywhere ever -> never due", iae.refresh_due("banks", now=NOW) is False)
 
 _save_label("banks", "australia", "Short bull")
-industries_store.record_refresh_run("banks", True, headlines_used=5, cost_usd=0.05, model="x")
+# record_refresh_run() always stamps the real wall-clock time (no
+# `now` override - correct for a real run) - pin it to the fixture's
+# own NOW so every day-offset check below is stable regardless of
+# the real calendar date this file happens to run on.
+with mock.patch.object(industries_store, "_now_iso", return_value=NOW.isoformat()):
+    industries_store.record_refresh_run("banks", True, headlines_used=5, cost_usd=0.05, model="x")
 check("[1b] a successful refresh just now -> not due again this week",
       iae.refresh_due("banks", now=NOW) is False)
 

@@ -34877,6 +34877,224 @@ def _render_industries_admin_test_panel():
         st.code(_industries_admin_summary_text(_calc_result, _explanation_result), language=None)
 
 
+_TEMPORARY_SETBACK_ADMIN_MAX_YAHOO_CALLS = 50
+_TEMPORARY_SETBACK_ADMIN_DEFAULT_TICKERS = "CSL.AX, OCL.AX, WMS"
+
+
+def _is_owner_for_temporary_setback_admin():
+    """Deferred, FAIL-CLOSED owner check - same shape as _is_owner_for_
+    industries_admin() above."""
+    try:
+        return bool(ai_gate.is_owner(paywall_engine.current_user_email()))
+    except Exception:
+        return False
+
+
+def _temporary_setback_admin_refusal_reason():
+    """None if a Temporary Setback Check admin action may run right now;
+    otherwise a short, owner-facing string naming why. Same lock-held
+    check as _industries_admin_refusal_reason() above."""
+    try:
+        import scheduler_engine
+        import time as _time
+        payload = scheduler_engine._read_lock_payload(
+            scheduler_engine._lock_path(admin_data_audit.NIGHTLY_LOCK_JOB_NAME)
+        )
+        if payload is not None:
+            age = _time.time() - payload.get("heartbeat", 0)
+            if age < scheduler_engine._JOB_LOCK_HEARTBEAT_STALE_SECONDS:
+                return "A nightly scan lock is currently held (fresh heartbeat) - refusing to run. Try again shortly."
+    except Exception:
+        pass
+    return None
+
+
+def _temporary_setback_admin_run(tickers, as_of, max_yahoo_calls=None):
+    """TASK 108A (Director-directed): run temporary_setback.check() for
+    each ticker in `tickers` as of `as_of` (a datetime.date). Cached data
+    first (fundamentals_data.get_bundle()'s own disk cache, score_history
+    before any Yahoo call) - never a second, independent fetch.
+
+    When `max_yahoo_calls` is set (the "Run for all Top 200" bulk path),
+    stops issuing new checks once that many results have actually needed
+    a live Yahoo price-history call (checks["price_fall"]["price_source"]
+    == "yahoo") - every ticker already fully covered by score_history's
+    own disk-backed history is never counted against the cap, and every
+    ticker the cap stops short of is reported as skipped rather than
+    silently dropped.
+
+    Returns {"rows": [...each check() result, plus "ticker"...],
+    "skipped": [ticker, ...], "yahoo_calls": int, "run_at_utc": str}."""
+    import temporary_setback
+
+    rows, skipped, yahoo_calls = [], [], 0
+    for t in tickers:
+        if max_yahoo_calls is not None and yahoo_calls >= max_yahoo_calls:
+            skipped.append(t)
+            continue
+        try:
+            result = temporary_setback.check(t, as_of=as_of)
+        except Exception as e:
+            result = {"ticker": t, "as_of": as_of.isoformat(), "applicable": None,
+                       "not_applicable_reason": None, "overall": None, "checks": {},
+                       "notes": [f"error: {e}"]}
+        result["ticker"] = t
+        rows.append(result)
+        if (result.get("checks") or {}).get("price_fall", {}).get("price_source") == "yahoo":
+            yahoo_calls += 1
+
+    return {
+        "rows": rows, "skipped": skipped, "yahoo_calls": yahoo_calls,
+        "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _temporary_setback_admin_csv(rows):
+    import csv as _csv
+    import io as _io
+    import temporary_setback
+
+    buf = _io.StringIO()
+    writer = _csv.writer(buf)
+    writer.writerow(["Ticker", "As of", "Applicable", "Not applicable reason", "Overall",
+                      "Near miss (if exactly 1 check failed)"]
+                     + [c for c in temporary_setback.CHECK_ORDER])
+    for r in rows:
+        nm = temporary_setback.near_miss(r)
+        checks = r.get("checks") or {}
+        writer.writerow([
+            r.get("ticker"), r.get("as_of"), r.get("applicable"), r.get("not_applicable_reason"),
+            r.get("overall"), nm[0] if nm else "",
+        ] + [
+            (checks.get(c, {}).get("pass") if r.get("applicable") else "") for c in temporary_setback.CHECK_ORDER
+        ])
+    return buf.getvalue()
+
+
+def _temporary_setback_admin_summary_text(result):
+    import temporary_setback
+
+    rows = result["rows"]
+    passes = [r for r in rows if r.get("overall") == "pass"]
+    near_misses = [(r, temporary_setback.near_miss(r)) for r in rows]
+    near_misses = [(r, nm) for r, nm in near_misses if nm]
+    not_applicable = [r for r in rows if r.get("applicable") is False]
+
+    lines = [f"Temporary Setback Check admin run - {result['run_at_utc']} UTC",
+             f"{len(rows)} ticker(s) checked, {result['yahoo_calls']} live Yahoo price call(s) made"
+             + (f", {len(result['skipped'])} skipped (Yahoo call cap reached)" if result["skipped"] else "")]
+    lines.append("")
+    lines.append(f"PASSES ({len(passes)}):")
+    for r in passes:
+        lines.append(f"  {r['ticker']} as of {r['as_of']}")
+    lines.append("")
+    lines.append(f"NEAR MISSES ({len(near_misses)}) - exactly one check failed:")
+    for r, (check_name, detail) in near_misses:
+        lines.append(f"  {r['ticker']}: failed '{check_name}' - {detail}")
+    if not_applicable:
+        lines.append("")
+        lines.append(f"NOT APPLICABLE ({len(not_applicable)}):")
+        for r in not_applicable:
+            lines.append(f"  {r['ticker']}: {r['not_applicable_reason']}")
+    return "\n".join(lines)
+
+
+def _render_temporary_setback_admin_test_panel():
+    """Owner-only "Temporary setback check" admin section (TASK 108A,
+    Director-directed): a read-only screen for "is this a temporarily
+    out-of-favour, otherwise sound business?" - 6 checks (see temporary_
+    setback.py's own module docstring), ALL of which must pass. Changes
+    nothing public - there is no public-facing version of this tool at
+    all, admin-only by design. Refuses while a nightly scan lock is
+    held, same as every other admin-test panel on this page."""
+    if not _is_owner_for_temporary_setback_admin():
+        return
+    import temporary_setback
+
+    st.markdown("### Temporary setback check")
+    st.caption(
+        "Owner-only, on demand, read-only - never writes anything, never calls the AI. "
+        "Cached data first (the same fundamentals bundle Deep Dive reads, score_history "
+        "before any live price call); a live Yahoo daily-history call happens only when "
+        "neither already covers the 3-year price-fall lookback, and the bulk 'Run for all "
+        f"Top 200' scan below caps itself at {_TEMPORARY_SETBACK_ADMIN_MAX_YAHOO_CALLS} such "
+        "calls per run. Refuses while a nightly scan lock is held."
+    )
+    _ts_reason = _temporary_setback_admin_refusal_reason()
+    if _ts_reason:
+        st.info(_ts_reason)
+
+    _ts_tickers_raw = st.text_input(
+        "Tickers (comma-separated)", value=_TEMPORARY_SETBACK_ADMIN_DEFAULT_TICKERS,
+        key="admin_ts_tickers_input",
+    )
+    _ts_as_of = st.date_input("As of", value=_date.today(), key="admin_ts_as_of_input")
+
+    if st.button("Run check", key="admin_ts_run_btn", disabled=bool(_ts_reason)):
+        if not _is_owner_for_temporary_setback_admin():
+            st.error("This action isn't available.")
+        elif _temporary_setback_admin_refusal_reason():
+            st.warning(_temporary_setback_admin_refusal_reason())
+        else:
+            _tickers = [t.strip() for t in _ts_tickers_raw.split(",") if t.strip()]
+            with st.spinner(f"Running the 6-check screen for {len(_tickers)} ticker(s)..."):
+                st.session_state["_ts_admin_result"] = _temporary_setback_admin_run(_tickers, _ts_as_of)
+
+    if st.button("Run for all Top 200 (today only)", key="admin_ts_top200_btn", disabled=bool(_ts_reason)):
+        if not _is_owner_for_temporary_setback_admin():
+            st.error("This action isn't available.")
+        elif _temporary_setback_admin_refusal_reason():
+            st.warning(_temporary_setback_admin_refusal_reason())
+        else:
+            _pool_tickers = [row.get("ticker") for row in top100_store.current_pool() if row.get("ticker")]
+            with st.spinner(f"Running the 6-check screen for {len(_pool_tickers)} Top 200 ticker(s) "
+                             f"(as of today, capped at {_TEMPORARY_SETBACK_ADMIN_MAX_YAHOO_CALLS} "
+                             "live Yahoo price calls)..."):
+                st.session_state["_ts_admin_result"] = _temporary_setback_admin_run(
+                    _pool_tickers, _date.today(), max_yahoo_calls=_TEMPORARY_SETBACK_ADMIN_MAX_YAHOO_CALLS,
+                )
+
+    _ts_result = st.session_state.get("_ts_admin_result")
+    if _ts_result:
+        st.caption(
+            f"Last run: {_ts_result['run_at_utc']} UTC - {len(_ts_result['rows'])} ticker(s), "
+            f"{_ts_result['yahoo_calls']} live Yahoo price call(s)"
+            + (f", {len(_ts_result['skipped'])} skipped (cap reached): "
+               + ", ".join(_ts_result["skipped"][:20]) if _ts_result["skipped"] else "")
+        )
+        _ts_rows_html = []
+        for r in _ts_result["rows"]:
+            if r.get("applicable") is False:
+                _ts_rows_html.append(
+                    f"<tr><td>{r['ticker']}</td><td>{r['as_of']}</td><td>not applicable</td>"
+                    f"<td>{r['not_applicable_reason']}</td><td colspan='6'>-</td></tr>"
+                )
+                continue
+            _checks = r.get("checks") or {}
+            _nm = temporary_setback.near_miss(r)
+            _overall_cell = (r.get("overall") or "error") + (f" (near miss: {_nm[0]})" if _nm else "")
+            _check_cells = "".join(
+                f"<td>{'OK' if _checks.get(c, {}).get('pass') else 'fail'}</td>"
+                for c in temporary_setback.CHECK_ORDER
+            )
+            _ts_rows_html.append(
+                f"<tr><td>{r['ticker']}</td><td>{r['as_of']}</td><td>{_overall_cell}</td>"
+                f"<td>-</td>{_check_cells}</tr>"
+            )
+        st.markdown(_sdd_table(
+            ["Ticker", "As of", "Overall", "N/A reason"] + list(temporary_setback.CHECK_ORDER),
+            _ts_rows_html, max_height=500,
+        ), unsafe_allow_html=True)
+
+        st.download_button(
+            "Download CSV", data=_temporary_setback_admin_csv(_ts_result["rows"]),
+            file_name="temporary_setback_admin.csv", mime="text/csv",
+            key="admin_ts_csv_btn",
+        )
+        st.caption("Copyable summary for the Director:")
+        st.code(_temporary_setback_admin_summary_text(_ts_result), language=None)
+
+
 def _render_resubmit_pause_panel():
     """Resubmission pause toggle (3 Oct 2026, owner-directed) - owner-
     only. Flips top100_engine.set_resubmit_paused(), which holds back
@@ -38272,6 +38490,11 @@ def page_admin_dashboard():
     # 2026, standing admin-test-before-public rule) - see _render_
     # industries_admin_test_panel()'s own docstring.
     _render_industries_admin_test_panel()
+
+    # --- TEMPORARY SETBACK CHECK admin test (TASK 108A, Director-
+    # directed) - see _render_temporary_setback_admin_test_panel()'s own
+    # docstring. Admin-only by design - no public-facing version exists.
+    _render_temporary_setback_admin_test_panel()
 
     # --- A6: MARKET-CAP DISCOUNT-RATE TIERS, BULK ACROSS SAVED UNIVERSES
     # (27 Sep 2026, owner-directed, FINAL SPEC). DESIGN + DRY RUN ONLY -
