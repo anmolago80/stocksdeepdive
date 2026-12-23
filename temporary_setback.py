@@ -1,0 +1,561 @@
+"""
+temporary_setback.py
+
+TASK 108A (Director-directed): an owner-only, read-only screen for "is this
+a temporarily out-of-favour, otherwise-sound business, or something
+structurally worse?" - six checks, ALL of which must pass. Pure/read-mostly,
+same convention as support_levels_engine.py: the one public entry point,
+check(ticker, as_of=None), never writes anything and never calls the AI.
+
+The six checks (ALL must pass for an overall "pass"):
+  1. price fall      - latest close >=30% below its own 3-year high, OR
+                        >=25% below its own 1-year high (daily closes).
+  2. still profitable - operating income TTM > 0, AND free cash flow
+                        positive in >=2 of the last 3 fiscal years.
+  3. good growth     - revenue 3-year CAGR >=5%/year, AND the latest
+                        fiscal year's revenue is not >3% below the prior
+                        year's.
+  4. margins intact  - latest fiscal year's operating margin is >=70% of
+                        its own trailing-up-to-5-year average (needs
+                        >=3 fiscal years on file to compute the average).
+  5. sound finances  - net debt / EBITDA < 3, or net cash outright; AND
+                        operating income / interest expense >= 4 (a
+                        ticker with no interest expense passes this half
+                        automatically).
+  6. enough history  - >=3 fiscal years of statements on file.
+
+Excluded as "not applicable" (no checks run, no pass/fail at all):
+  - banks/insurers (financials_classifier.is_financials()) - a bank's
+    balance sheet IS the business; "net debt/EBITDA" and "price fall
+    from high" don't mean the same thing for a lender.
+  - funds/ETFs (moat_engine._is_fund()) - a basket of companies has no
+    operating statements of its own to run checks 2-6 against.
+
+AS-OF-A-PAST-DATE (the owner's own admin tool can ask "would this have
+passed on <some past date>", not just today):
+  - A fiscal year counts only if its period end is >=75 days before
+    as_of (SEC/ASX/LSE filing-lag convention already used elsewhere in
+    this codebase - annual results aren't public the day the fiscal
+    year ends).
+  - A quarterly figure counts only if its period end is >=45 days
+    before as_of (same reasoning, shorter lag for a quarterly report).
+  - Prices are used only up to and including as_of - never a day after.
+  - If the data source (Yahoo/EODHD, via fundamentals_data.get_bundle())
+    no longer holds a fiscal year that WOULD have been public as of
+    as_of (it typically keeps only ~4-5 trailing years from TODAY, not
+    from as_of), this is stated in the result's own "notes" rather than
+    silently computed on whatever's left as if nothing were missing.
+
+Reuses, never re-derives:
+  - fundamentals_data.get_bundle() - the same currency-converted
+    statement bundle Deep Dive/Compounder read.
+  - auto_compounder_engine.py's own private row-lookup helpers
+    (_ROW_ALIASES, series_by_date(), _statement_col_dates(), ebit_ttm())
+    - private-by-convention, but this codebase's own precedent (e.g.
+    server.py importing api_v1._resolve_universe()) is to import and
+    reuse exactly this logic rather than keep a second copy.
+  - financials_classifier.is_financials() / moat_engine._is_fund() for
+    the two "not applicable" exclusions.
+  - score_history.series() for daily closes where its own history
+    (nightly since 2026-08-31 - see score_history.py's own module
+    docstring/comments; NOT "Oct 2026" as an earlier draft of this
+    task's spec said - flagged to the Director in TASK 108A's own
+    report) covers the needed 3-year lookback; one yfinance daily-
+    history call per ticker otherwise (auto_adjust=False, pence-
+    repaired for ".L" via fundamentals_data.repair_mixed_unit_price_
+    dataframe() - support_levels_job.py's own established convention
+    for that repair).
+"""
+
+import datetime
+
+import yfinance as yf
+
+import auto_compounder_engine as ace
+import financials_classifier
+import fundamentals_data
+import moat_engine
+import score_history
+
+ENGINE_VERSION = 1
+
+FY_PUBLICATION_LAG_DAYS = 75
+QUARTERLY_PUBLICATION_LAG_DAYS = 45
+
+MIN_FISCAL_YEARS = 3
+PRICE_FALL_3Y_PCT = 30.0
+PRICE_FALL_1Y_PCT = 25.0
+GROWTH_CAGR_MIN_PCT = 5.0
+GROWTH_YOY_MAX_FALL_PCT = 3.0
+MARGIN_INTACT_MIN_RATIO = 0.70
+MARGIN_INTACT_MIN_YEARS = 3
+NET_DEBT_TO_EBITDA_MAX = 3.0
+INTEREST_COVERAGE_MIN = 4.0
+
+# yfinance/EODHD, per fundamentals_data.py's own module docstring, typically
+# keeps only ~4-5 trailing annual years FROM TODAY - an as_of this many years
+# in the past risks a fiscal year that WAS public then having since aged out
+# of what the source returns today.
+_TYPICAL_STATEMENT_DEPTH_YEARS = 5
+
+# One real daily-history call's own lookback window (3 years + a buffer for
+# weekends/holidays landing exactly on the window edge).
+_PRICE_LOOKBACK_YEARS = 3
+_SCORE_HISTORY_LOOKBACK_DAYS = 4000  # ~11y - comfortably covers every ticker
+                                      # score_history has ever recorded.
+
+
+def _today():
+    return datetime.date.today()
+
+
+def _as_of_bundle(bundle, as_of_date):
+    """Copy of `bundle` with income/balance/cashflow truncated to the
+    fiscal-year columns whose period end is >=FY_PUBLICATION_LAG_DAYS
+    before as_of_date, and income_q/cashflow_q truncated the same way at
+    >=QUARTERLY_PUBLICATION_LAG_DAYS - the AS-OF-A-PAST-DATE rule, applied
+    once at the data layer so every check below (and every reused
+    auto_compounder_engine helper) sees only figures that were actually
+    public by as_of_date. Column order (newest-first) is preserved;
+    everything else in the bundle (info, prices, dividends, meta) is
+    unchanged - price history has its own, separate as-of handling."""
+    out = dict(bundle)
+    for key, lag_days in (
+        ("income", FY_PUBLICATION_LAG_DAYS),
+        ("balance", FY_PUBLICATION_LAG_DAYS),
+        ("cashflow", FY_PUBLICATION_LAG_DAYS),
+        ("income_q", QUARTERLY_PUBLICATION_LAG_DAYS),
+        ("cashflow_q", QUARTERLY_PUBLICATION_LAG_DAYS),
+    ):
+        df = bundle.get(key)
+        if df is None or getattr(df, "empty", True):
+            continue
+        cutoff = as_of_date - datetime.timedelta(days=lag_days)
+        keep = [c for c, d in ace._statement_col_dates(df) if d <= cutoff]
+        out[key] = df.loc[:, keep] if keep else df.iloc[:, 0:0]
+    return out
+
+
+def _eligible_fy_count(bundle):
+    """Number of as-of-eligible annual columns on file - checks 3/4/6's
+    own "how many fiscal years do we actually have" figure. Reads
+    "income" since every other annual statement is expected to carry the
+    same column set; falls back to "cashflow" if income is missing."""
+    df = bundle.get("income")
+    if df is None or getattr(df, "empty", True):
+        df = bundle.get("cashflow")
+    return 0 if df is None else len(df.columns)
+
+
+def _missing_old_year_note(as_of_date, eligible_count):
+    """None, or a plain-English note for the "Yahoo no longer holds a
+    year that was public then" rule - triggered only when as_of is old
+    enough that the data source's own ~5-trailing-year-from-TODAY window
+    could plausibly have aged a once-public year out, AND we're actually
+    short of the minimum years this check needs (a genuinely young
+    company with real 3 years on file and an old as_of gets no false
+    warning)."""
+    years_ago = (_today() - as_of_date).days / 365.25
+    if years_ago > (_TYPICAL_STATEMENT_DEPTH_YEARS - 1) and eligible_count < MIN_FISCAL_YEARS:
+        return (
+            f"as_of is {years_ago:.1f} years ago; the data source typically keeps "
+            f"only the trailing ~{_TYPICAL_STATEMENT_DEPTH_YEARS} fiscal years from "
+            f"today, so a fiscal year that was public as of {as_of_date.isoformat()} "
+            f"may no longer be available - this result uses only the {eligible_count} "
+            f"year(s) still on file rather than guess at what is missing."
+        )
+    return None
+
+
+# -----------------------------------
+# Check 1: price fall
+# -----------------------------------
+
+def _score_history_closes(ticker, as_of_date):
+    """Ascending [(day_str, price), ...] from score_history, up to and
+    including as_of_date. score_history.series() windows relative to
+    NOW, not as_of, so this asks for its full available history (the
+    table is tiny per ticker) and filters to as_of itself here."""
+    rows = score_history.series(ticker, limit_days=_SCORE_HISTORY_LOOKBACK_DAYS)
+    as_of_str = as_of_date.isoformat()
+    return [
+        (r["day"], r["price"]) for r in rows
+        if r.get("day") and r.get("price") is not None and r["day"] <= as_of_str
+    ]
+
+
+def _yahoo_daily_closes(ticker, as_of_date, log=print):
+    """One yfinance daily-history call per ticker, auto_adjust=False (as
+    the Director's own spec directs), covering _PRICE_LOOKBACK_YEARS back
+    from as_of_date, pence-repaired for ".L" tickers via fundamentals_
+    data.repair_mixed_unit_price_dataframe() - support_levels_job.py's
+    own established convention for that repair, applied unconditionally
+    to every ".L" ticker the same way it is there. Ascending
+    [(day_str, price), ...], up to and including as_of_date. Never
+    raises - an empty list on any fetch failure."""
+    end = as_of_date + datetime.timedelta(days=1)  # yfinance end is exclusive
+    start = as_of_date - datetime.timedelta(days=365 * _PRICE_LOOKBACK_YEARS + 10)
+    try:
+        hist = yf.Ticker(ticker).history(
+            start=start.isoformat(), end=end.isoformat(), auto_adjust=False,
+        )
+    except Exception:
+        return []
+    if hist is None or getattr(hist, "empty", True) or "Close" not in hist.columns:
+        return []
+    if isinstance(ticker, str) and ticker.upper().endswith(".L"):
+        try:
+            ref_price = float(hist["Close"].dropna().iloc[-1])
+            hist = fundamentals_data.repair_mixed_unit_price_dataframe(
+                hist, ref_price, ticker=ticker, log=log,
+            )
+        except Exception:
+            pass
+    out = []
+    for idx, row in hist.iterrows():
+        try:
+            c = float(row.get("Close"))
+        except (TypeError, ValueError):
+            continue
+        if c != c:
+            continue
+        d = idx.date() if hasattr(idx, "date") else idx
+        day_str = d.isoformat() if hasattr(d, "isoformat") else str(d)
+        if day_str <= as_of_date.isoformat():
+            out.append((day_str, c))
+    out.sort(key=lambda t: t[0])
+    return out
+
+
+def _daily_closes_for_check(ticker, as_of_date, log=print):
+    """(rows, source) - rows = ascending [(day_str, price), ...] up to
+    as_of_date, source = "score_history" or "yahoo". Uses score_history
+    only when its own earliest recorded row already reaches back far
+    enough to cover the full 3-year lookback window this check needs -
+    otherwise one Yahoo call covers both the 3-year and 1-year sub-checks
+    from a single fetch."""
+    need_start = (as_of_date - datetime.timedelta(days=365 * _PRICE_LOOKBACK_YEARS)).isoformat()
+    sh_rows = _score_history_closes(ticker, as_of_date)
+    if sh_rows and sh_rows[0][0] <= need_start:
+        return sh_rows, "score_history"
+    return _yahoo_daily_closes(ticker, as_of_date, log=log), "yahoo"
+
+
+def _check_price_fall(ticker, as_of_date, log=print):
+    rows, source = _daily_closes_for_check(ticker, as_of_date, log=log)
+    if not rows:
+        return {
+            "pass": False, "no_data": True, "price_source": source,
+            "detail": "No daily price history available up to this date.",
+        }
+    closes = [c for _, c in rows]
+    latest_close = closes[-1]
+    one_year_cutoff = (as_of_date - datetime.timedelta(days=365)).isoformat()
+    one_year_closes = [c for d, c in rows if d >= one_year_cutoff]
+    three_year_high = max(closes)
+    one_year_high = max(one_year_closes) if one_year_closes else None
+    fall_3y_pct = (1 - latest_close / three_year_high) * 100 if three_year_high else None
+    fall_1y_pct = (1 - latest_close / one_year_high) * 100 if one_year_high else None
+    ok_3y = fall_3y_pct is not None and fall_3y_pct >= PRICE_FALL_3Y_PCT
+    ok_1y = fall_1y_pct is not None and fall_1y_pct >= PRICE_FALL_1Y_PCT
+    return {
+        "pass": bool(ok_3y or ok_1y),
+        "price_source": source,
+        "price_date": rows[-1][0],
+        "latest_close": latest_close,
+        "three_year_high": three_year_high,
+        "one_year_high": one_year_high,
+        "fall_from_3y_high_pct": fall_3y_pct,
+        "fall_from_1y_high_pct": fall_1y_pct,
+        "detail": (
+            f"{fall_3y_pct:.1f}% below 3y high ({three_year_high:.2f}), "
+            f"{fall_1y_pct:.1f}% below 1y high ({one_year_high:.2f}) as of {rows[-1][0]}"
+        ) if fall_3y_pct is not None and fall_1y_pct is not None else "insufficient price history",
+    }
+
+
+# -----------------------------------
+# Check 2: still profitable
+# -----------------------------------
+
+def _per_year_fcf(cashflow_df):
+    """{date: fcf_value} newest-first-insertion, from the statement's own
+    "Free Cash Flow" row where present, else OCF - abs(capex) per year -
+    the same fallback auto_compounder_engine._fcf_ttm() already uses for
+    a single TTM figure, applied here per fiscal year instead."""
+    fcf = ace.series_by_date(cashflow_df, "free_cash_flow")
+    if fcf:
+        return fcf
+    ocf = ace.series_by_date(cashflow_df, "operating_cash_flow")
+    capex = ace.series_by_date(cashflow_df, "capex")
+    return {
+        d: ocf[d] - abs(capex[d]) for d in ocf
+        if d in capex and ocf[d] is not None and capex[d] is not None
+    }
+
+
+def _check_still_profitable(as_of_bundle):
+    income = as_of_bundle.get("income")
+    cashflow = as_of_bundle.get("cashflow")
+    oi_ttm, oi_estimated = ace.ebit_ttm(as_of_bundle, False)
+    fcf_by_year = _per_year_fcf(cashflow) if cashflow is not None else {}
+    last3_dates = sorted(fcf_by_year.keys(), reverse=True)[:3]
+    fcf_last3 = [fcf_by_year[d] for d in last3_dates]
+    fcf_positive_count = sum(1 for v in fcf_last3 if v is not None and v > 0)
+    ok_oi = oi_ttm is not None and oi_ttm > 0
+    ok_fcf = len(last3_dates) >= 2 and fcf_positive_count >= 2
+    return {
+        "pass": bool(ok_oi and ok_fcf),
+        "operating_income_ttm": oi_ttm,
+        "operating_income_estimated": oi_estimated,
+        "fcf_last_3_years": [
+            {"period_end": d.isoformat(), "fcf": v}
+            for d, v in zip(last3_dates, fcf_last3)
+        ],
+        "fcf_positive_count": fcf_positive_count,
+        "detail": (
+            f"operating income TTM {oi_ttm:,.0f}, FCF positive in "
+            f"{fcf_positive_count} of last {len(last3_dates)} fiscal year(s) on file"
+        ) if oi_ttm is not None else "operating income unavailable",
+    }
+
+
+# -----------------------------------
+# Check 3: good growth
+# -----------------------------------
+
+def _check_good_growth(as_of_bundle):
+    income = as_of_bundle.get("income")
+    revenue = ace.series_by_date(income, "revenue") if income is not None else {}
+    dates = sorted(revenue.keys(), reverse=True)
+    if len(dates) < 2:
+        return {"pass": False, "detail": "fewer than 2 fiscal years of revenue on file"}
+    latest_date, prior_date = dates[0], dates[1]
+    latest_rev, prior_rev = revenue[latest_date], revenue[prior_date]
+    yoy_ok = (
+        latest_rev is not None and prior_rev not in (None, 0)
+        and latest_rev >= prior_rev * (1 - GROWTH_YOY_MAX_FALL_PCT / 100.0)
+    )
+    # 3-year CAGR: latest vs the oldest column within the last 4 (i.e. up
+    # to 3 fiscal years back) - degrades to whatever's on file when fewer
+    # than 4 columns exist, rather than requiring exactly 4.
+    base_idx = min(3, len(dates) - 1)
+    base_date = dates[base_idx]
+    base_rev = revenue[base_date]
+    years_elapsed = (latest_date - base_date).days / 365.25
+    cagr_pct = None
+    if (
+        base_idx > 0 and years_elapsed > 0
+        and latest_rev is not None and base_rev is not None and base_rev > 0
+    ):
+        cagr_pct = ((latest_rev / base_rev) ** (1.0 / years_elapsed) - 1) * 100
+    cagr_ok = cagr_pct is not None and cagr_pct >= GROWTH_CAGR_MIN_PCT
+    return {
+        "pass": bool(cagr_ok and yoy_ok),
+        "revenue_cagr_pct": cagr_pct,
+        "cagr_years": years_elapsed if base_idx > 0 else None,
+        "latest_fy_revenue": latest_rev,
+        "prior_fy_revenue": prior_rev,
+        "detail": (
+            f"revenue CAGR {cagr_pct:.1f}%/yr over {years_elapsed:.1f}y, "
+            f"latest FY {latest_rev:,.0f} vs prior FY {prior_rev:,.0f}"
+        ) if cagr_pct is not None and latest_rev is not None and prior_rev is not None
+        else "insufficient revenue history",
+    }
+
+
+# -----------------------------------
+# Check 4: margins intact
+# -----------------------------------
+
+def _check_margins_intact(as_of_bundle):
+    income = as_of_bundle.get("income")
+    if income is None or getattr(income, "empty", True):
+        return {"pass": False, "detail": "no income statement on file"}
+    oi_by_year = ace.series_by_date(income, "operating_income")
+    rev_by_year = ace.series_by_date(income, "revenue")
+    dates = sorted(oi_by_year.keys(), reverse=True)
+    margins = []
+    for d in dates[:5]:
+        oi, rev = oi_by_year.get(d), rev_by_year.get(d)
+        if oi is not None and rev:
+            margins.append((d, oi / rev))
+    if len(margins) < MARGIN_INTACT_MIN_YEARS:
+        return {
+            "pass": False,
+            "years_used": len(margins),
+            "detail": f"only {len(margins)} year(s) with a usable margin on file "
+                      f"(need >={MARGIN_INTACT_MIN_YEARS})",
+        }
+    latest_margin = margins[0][1]
+    avg_margin = sum(m for _, m in margins) / len(margins)
+    ok = avg_margin > 0 and latest_margin >= MARGIN_INTACT_MIN_RATIO * avg_margin
+    return {
+        "pass": bool(ok),
+        "latest_operating_margin_pct": latest_margin * 100,
+        "trailing_avg_operating_margin_pct": avg_margin * 100,
+        "years_used": len(margins),
+        "detail": (
+            f"latest margin {latest_margin * 100:.1f}% vs "
+            f"{len(margins)}-year average {avg_margin * 100:.1f}%"
+        ),
+    }
+
+
+# -----------------------------------
+# Check 5: sound finances
+# -----------------------------------
+
+def _check_sound_finances(as_of_bundle):
+    income = as_of_bundle.get("income")
+    balance = as_of_bundle.get("balance")
+    if income is None or balance is None or getattr(income, "empty", True) or getattr(balance, "empty", True):
+        return {"pass": False, "detail": "income statement or balance sheet unavailable"}
+    oi = ace._latest(income, "operating_income")
+    da = ace._latest(income, "reconciled_depreciation")
+    interest_expense = ace._latest(income, "interest_expense")
+    total_debt = ace._latest(balance, "total_debt")
+    cash = ace._latest(balance, "cash")
+
+    ebitda = (oi + da) if (oi is not None and da is not None) else None
+    net_debt = (total_debt - cash) if (total_debt is not None and cash is not None) else None
+
+    if net_debt is not None and net_debt <= 0:
+        leverage_ok, net_debt_to_ebitda = True, None
+    elif net_debt is not None and ebitda is not None and ebitda > 0:
+        net_debt_to_ebitda = net_debt / ebitda
+        leverage_ok = net_debt_to_ebitda < NET_DEBT_TO_EBITDA_MAX
+    else:
+        net_debt_to_ebitda = None
+        leverage_ok = False
+
+    if not interest_expense:
+        coverage_ok, interest_coverage = True, None
+    elif oi is not None:
+        interest_coverage = oi / abs(interest_expense)
+        coverage_ok = interest_coverage >= INTEREST_COVERAGE_MIN
+    else:
+        interest_coverage = None
+        coverage_ok = False
+
+    return {
+        "pass": bool(leverage_ok and coverage_ok),
+        "net_debt": net_debt,
+        "ebitda": ebitda,
+        "net_debt_to_ebitda": net_debt_to_ebitda,
+        "interest_expense": interest_expense,
+        "operating_income": oi,
+        "interest_coverage": interest_coverage,
+        "detail": (
+            ("net cash" if net_debt is not None and net_debt <= 0 else
+             f"net debt/EBITDA {net_debt_to_ebitda:.1f}x" if net_debt_to_ebitda is not None else
+             "leverage unavailable")
+            + ", " +
+            ("no interest expense" if not interest_expense else
+             f"interest coverage {interest_coverage:.1f}x" if interest_coverage is not None else
+             "coverage unavailable")
+        ),
+    }
+
+
+# -----------------------------------
+# Check 6: enough history
+# -----------------------------------
+
+def _check_enough_history(as_of_bundle):
+    years = _eligible_fy_count(as_of_bundle)
+    return {
+        "pass": years >= MIN_FISCAL_YEARS,
+        "fiscal_years_on_file": years,
+        "detail": f"{years} fiscal year(s) on file (need >={MIN_FISCAL_YEARS})",
+    }
+
+
+# -----------------------------------
+# Exclusions
+# -----------------------------------
+
+def _not_applicable_reason(info, ticker=None):
+    if financials_classifier.is_financials(info or {}, ticker):
+        return "bank_insurer"
+    if moat_engine._is_fund(info or {}):
+        return "fund_etf"
+    return None
+
+
+# -----------------------------------
+# Public entry point
+# -----------------------------------
+
+CHECK_ORDER = (
+    "price_fall", "still_profitable", "good_growth",
+    "margins_intact", "sound_finances", "enough_history",
+)
+
+
+def check(ticker, as_of=None, log=print):
+    """Run all 6 temporary-setback checks for `ticker` as of `as_of`
+    (a datetime.date; defaults to today). Returns:
+
+    {"ticker", "as_of", "applicable": bool, "not_applicable_reason": None|
+     "bank_insurer"|"fund_etf", "overall": None|"pass"|"fail",
+     "checks": {<name>: {"pass": bool, ...figures, "detail": str}, ...},
+     "notes": [str, ...]}
+
+    Never raises on a missing/thin bundle - a check with insufficient
+    data simply reads "pass": False with its own "detail" saying why,
+    same as every other state here."""
+    as_of_date = as_of or _today()
+    if isinstance(as_of_date, datetime.datetime):
+        as_of_date = as_of_date.date()
+
+    bundle = fundamentals_data.get_bundle(ticker) or {}
+    info = bundle.get("info") or {}
+
+    na_reason = _not_applicable_reason(info, ticker)
+    if na_reason:
+        return {
+            "ticker": ticker, "as_of": as_of_date.isoformat(),
+            "applicable": False, "not_applicable_reason": na_reason,
+            "overall": None, "checks": {}, "notes": [],
+        }
+
+    as_of_bundle = _as_of_bundle(bundle, as_of_date)
+    eligible_years = _eligible_fy_count(as_of_bundle)
+
+    checks = {
+        "price_fall": _check_price_fall(ticker, as_of_date, log=log),
+        "still_profitable": _check_still_profitable(as_of_bundle),
+        "good_growth": _check_good_growth(as_of_bundle),
+        "margins_intact": _check_margins_intact(as_of_bundle),
+        "sound_finances": _check_sound_finances(as_of_bundle),
+        "enough_history": _check_enough_history(as_of_bundle),
+    }
+    overall = "pass" if all(checks[c]["pass"] for c in CHECK_ORDER) else "fail"
+
+    notes = []
+    missing_note = _missing_old_year_note(as_of_date, eligible_years)
+    if missing_note:
+        notes.append(missing_note)
+
+    return {
+        "ticker": ticker, "as_of": as_of_date.isoformat(),
+        "applicable": True, "not_applicable_reason": None,
+        "overall": overall, "checks": checks, "notes": notes,
+        "fiscal_years_used": eligible_years,
+    }
+
+
+def near_miss(result):
+    """For a failing, applicable result: ("<check_name>", "<how close>")
+    if EXACTLY ONE of the 6 checks failed (the admin "Run for all Top
+    200" scan's own "near-miss" definition), else None. A result that
+    passed outright, or is not applicable, or failed more than one
+    check, is never a near-miss."""
+    if not result.get("applicable") or result.get("overall") != "fail":
+        return None
+    failed = [c for c in CHECK_ORDER if not result["checks"][c]["pass"]]
+    if len(failed) != 1:
+        return None
+    name = failed[0]
+    return name, result["checks"][name].get("detail", "")
