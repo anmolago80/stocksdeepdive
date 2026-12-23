@@ -77,6 +77,21 @@ DRIVER_TYPES = ("recent", "long_term")
 
 _NUMBER_RE = re.compile(r"(?<!\d)-?\d+(?:\.\d+)?")
 _PROMPT_YEAR_RANGE = range(1990, 2101)
+_THOUSANDS_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?:[^\d]|$))")
+
+
+def _strip_thousands_commas(text):
+    """TASK 105B (Director-directed, urgent, fix round 2): a thousands
+    separator ("4,321.50", "12,500") splits a number mid-token for
+    _NUMBER_RE, which has no notion of grouping - "4,321.50" read as
+    two tokens ("4" and "321.50") rejects a well-formed commentary
+    that simply formats a price the normal way. Strips every comma
+    that sits between a digit and exactly three digits (a genuine
+    thousands group, never a comma used as ordinary punctuation,
+    which never has a digit immediately before it) so both the
+    prompt scan and the output check see one real number either
+    way."""
+    return _THOUSANDS_COMMA_RE.sub("", text or "")
 
 
 def _days_between(d1, d2):
@@ -186,7 +201,8 @@ def allowed_numbers_from_prompt(system_prompt, user_prompt):
     happened to reuse a number already in front of the model. Shared
     by every AI feature whose output driver_engine validates
     (Commodities, Industries) so one fix covers both."""
-    raw = [float(m) for m in _NUMBER_RE.findall((system_prompt or "") + " " + (user_prompt or ""))]
+    combined = _strip_thousands_commas((system_prompt or "") + " " + (user_prompt or ""))
+    raw = [float(m) for m in _NUMBER_RE.findall(combined)]
     allowed = set(raw)
     allowed.update(round(n) for n in raw)
     allowed.update(float(y) for y in _PROMPT_YEAR_RANGE)
@@ -215,7 +231,7 @@ def validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
             texts.append(d.get("sentence", ""))
 
     for text in texts:
-        for match in _NUMBER_RE.findall(text or ""):
+        for match in _NUMBER_RE.findall(_strip_thousands_commas(text)):
             n = float(match)
             if 0 <= n <= 3 and n == int(n):
                 continue

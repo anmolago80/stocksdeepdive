@@ -59,6 +59,23 @@ check("[1b] a genuine negative number (preceded by whitespace) still parses as n
 check("[1c] '10-15%' (another range) parses as [10, 15]",
       driver_engine._NUMBER_RE.findall("a range of 10-15%") == ["10", "15"])
 
+# TASK 105B fix round 2 (Director-directed, urgent): a thousands
+# separator ("4,321.50", "12,500") split a number mid-token for
+# _NUMBER_RE, which has no notion of grouping, so a normally-
+# formatted price above 1,000 was read as TWO numbers and rejected a
+# well-formed commentary - gold, copper, aluminium, iron ore and
+# both coals are all priced above 1,000.
+check("[1d] a thousands-separated price ('4,321.50') is stripped to one number",
+      driver_engine._strip_thousands_commas("Gold at $4,321.50 today.") == "Gold at $4321.50 today.")
+check("[1e] a multi-group thousands separator ('1,234,567') is fully stripped",
+      driver_engine._strip_thousands_commas("Total of 1,234,567 units.") == "Total of 1234567 units.")
+check("[1f] an ordinary sentence comma (not preceded by a digit) is left alone",
+      driver_engine._strip_thousands_commas("Prices rose, demand held.") == "Prices rose, demand held.")
+check("[1g] a 2-digit group after a comma ('1,23') is NOT a thousands separator - left alone",
+      driver_engine._strip_thousands_commas("Code 1,23 is not a price.") == "Code 1,23 is not a price.")
+check("[1h] a 4+ digit group after a comma ('1,2345') is NOT a thousands separator - left alone",
+      driver_engine._strip_thousands_commas("ID 1,2345 is not a price.") == "ID 1,2345 is not a price.")
+
 
 # ======================================================================
 # PART 2: allowed_numbers_from_prompt() - every number literally in
@@ -109,6 +126,75 @@ _ok2, _reason2 = driver_engine.validate_commentary(
 )
 check("[2i] an invented figure (55%, nowhere in the prompt or a year) still FAILS",
       not _ok2 and "55" in (_reason2 or ""))
+
+
+# ======================================================================
+# PART 2B: the Director's own reproduction - a REAL build_refresh_
+# context() (real _SYSTEM_PROMPT, real _user_prompt()) for a
+# commodity priced above 1,000 (gold), proving the thousands-comma
+# fix and the new "6-12 months" system-prompt line together resolve
+# the exact two rejections reported, without reopening the door to a
+# genuinely invented figure.
+# ======================================================================
+print("PART 2B: Director's own repro - gold at $4,321.50")
+
+_weekly_dates = [f"2025-{(i // 4) + 1:02d}-{(i % 4) * 7 + 1:02d}" for i in range(60)]
+_weekly_prices = [4000.0 + i * 5.0 for i in range(60)]
+store.save_prices("gold", "GC=F", False, _weekly_dates, _weekly_prices, "2026-12-18", 4321.5)
+
+with mock.patch.object(ce, "fetch_commodity_headlines", return_value=[
+        {"id": "h1", "title": "Central banks keep adding gold", "date": "2026-12-10",
+         "link": None, "source": "x"},
+        {"id": "h2", "title": "Central banks bought 12,500 tonnes of gold in 2026",
+         "date": "2026-12-08", "link": None, "source": "x"}]):
+    _gold_ctx = ce.build_refresh_context("gold", now=datetime.datetime(2026, 12, 19))
+
+check("[2b-prompt] the real user prompt shows the price thousands-separated ('4,321.50')",
+      "4,321.50" in ce._user_prompt(_gold_ctx))
+check("[2b-sysprompt] the real system prompt states the 6-12 month label horizon",
+      "6-12 months" in ce._SYSTEM_PROMPT)
+
+
+def _gold_output(summary):
+    return {
+        "label": "tailwind", "summary": summary, "what_changed": "Central bank buying continues.",
+        "drivers": [], "removed_drivers": [],
+        "card_tailwind": "Central banks keep buying.", "card_headwind": "Real yields could rise.",
+        "what_would_change": ["A sharp reserve selloff.", "A big real-yield spike."],
+    }
+
+
+def _check_gold(label, summary, expect_ok, expect_bad_num=None):
+    ok, reason = driver_engine.validate_commentary(
+        _gold_output(summary), allowed_numbers=_gold_ctx["allowed_numbers"],
+        allowed_source_ids=_gold_ctx["allowed_source_ids"])
+    if expect_ok:
+        check(label, ok)
+    else:
+        check(label, (not ok) and expect_bad_num in (reason or ""))
+
+
+_check_gold(
+    "[2b1] 'Gold at $4,321.50 sits near the top of its 10-year range.' now PASSES",
+    "Gold at $4,321.50 sits near the top of its 10-year range.", True)
+_check_gold(
+    "[2b2] 'A 6-12 month view.' now PASSES (the label horizon is now in the system prompt)",
+    "A 6-12 month view.", True)
+_check_gold(
+    "[2b3] 'Gold at $4321.50, up 1.1% in a month.' (no comma, real 1-month stat) still PASSES",
+    "Gold at $4321.50, up 1.1% in a month.", True)
+_check_gold(
+    "[2b4] '$4,400' (not within 1% of 4,321.50) still FAILS",
+    "Gold is now trading at $4,400.", False, "4400")
+_check_gold(
+    "[2b5] '$4,330' (within 1% of 4,321.50) PASSES",
+    "Gold is now trading at $4,330.", True)
+_check_gold(
+    "[2b6] a headline number with a comma ('12,500' tonnes, sourced from a headline) PASSES",
+    "Reserves added about 12,500 tonnes this year.", True)
+_check_gold(
+    "[2b7] an invented figure with a comma ('$5,000', nowhere in the prompt) still FAILS",
+    "Some now call for $5,000 gold.", False, "5000")
 
 
 # ======================================================================
