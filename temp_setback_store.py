@@ -1,0 +1,483 @@
+"""
+temp_setback_store.py
+
+Persistence for TASK 108B (Director-directed) - the "Temporary setback"
+tab and card box. Same SQLite file/volume-resolution rule as every other
+*_store.py on this site (one shared stocksdeepdive.db, own tables via
+CREATE TABLE IF NOT EXISTS).
+
+  temp_setback_universe   - one row per ticker: the latest Step 0 "who is
+                             assessed" snapshot (temp_setback_engine.
+                             assessed_universe()'s own result) - company_
+                             name, source_tabs_json (list of tab labels
+                             this ticker appears on today), computed_at.
+                             Fully REBUILT every nightly run (old rows for
+                             tickers no longer assessed are pruned) - a
+                             page view never re-derives this, it only
+                             reads the last saved snapshot.
+  temp_setback_checks     - one row per ticker: the latest Step 1 result
+                             (temporary_setback.check()'s own dict, as
+                             JSON) plus overall/price_source/as_of for
+                             fast filtering without a JSON parse.
+  temp_setback_headlines  - one row per ticker: the most recent successful
+                             Step 2 refresh's own headline set, so a
+                             source id resolves back to a real title/
+                             date/link. Same shape as industries_
+                             headlines.
+  temp_setback_explanations - one row per ticker: the last VALIDATED
+                             Step 2 AI text (cause_type/cause_sentence/
+                             why_temporary/what_would_make_permanent)
+                             plus cost/attempt bookkeeping - same
+                             "public keeps reading last good text"
+                             convention as industries_explanations/
+                             commodities_commentary.
+  temp_setback_batch_state - one in-flight Batches API submission at a
+                             time (same singleton-row convention as
+                             industries_batch_state/commodities_batch_
+                             state).
+  temp_setback_refresh_runs - append-only. One row per AI refresh
+                             attempt (ok/fail, headlines_used, cost_usd,
+                             model, batch_id).
+  temp_setback_yahoo_fallback_log - append-only. One row per nightly
+                             Step 1 Yahoo price fallback call actually
+                             made (ticker, date, reason) - the "capped
+                             and logged" record for a company with no
+                             stored industries_weekly_closes rows.
+
+temp_setback_universe/temp_setback_checks/temp_setback_headlines/
+temp_setback_batch_state/temp_setback_yahoo_fallback_log are REBUILDABLE
+(a fresh nightly run rebuilds each - the fallback log only ever resets
+today's own cap count to 0, never a loss of judgement). temp_setback_
+explanations/temp_setback_refresh_runs hold judgement/history a re-run
+can never reconstruct (the AI's own cause text, the cost/attempt audit
+trail) and belong under db_backup_engine.BACKUP_TABLES["AI"].
+
+Callers never touch SQL directly.
+"""
+import json
+import os
+import sqlite3
+from datetime import datetime, timezone
+
+
+def _data_dir():
+    return os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or os.path.dirname(__file__)
+
+
+DB_PATH = os.path.join(_data_dir(), "stocksdeepdive.db")
+
+
+def _now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _conn():
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_universe (
+            ticker TEXT PRIMARY KEY,
+            company_name TEXT,
+            source_tabs_json TEXT NOT NULL,
+            computed_at TEXT
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_checks (
+            ticker TEXT PRIMARY KEY,
+            as_of TEXT,
+            overall TEXT,
+            price_source TEXT,
+            result_json TEXT NOT NULL,
+            computed_at TEXT
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_headlines (
+            ticker TEXT PRIMARY KEY,
+            headlines_json TEXT NOT NULL,
+            updated_at TEXT
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_explanations (
+            ticker TEXT PRIMARY KEY,
+            cause_type TEXT,
+            cause_sentence TEXT,
+            why_temporary TEXT,
+            what_would_make_permanent TEXT,
+            source_ids_json TEXT,
+            cost_usd REAL,
+            last_good_at TEXT,
+            last_attempt_at TEXT,
+            last_attempt_ok INTEGER,
+            last_attempt_error TEXT
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_batch_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            batch_id TEXT NOT NULL,
+            contexts_json TEXT NOT NULL,
+            submitted_at TEXT NOT NULL
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_refresh_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticker TEXT NOT NULL,
+            at TEXT NOT NULL,
+            ok INTEGER NOT NULL,
+            error TEXT,
+            headlines_used INTEGER,
+            cost_usd REAL,
+            model TEXT,
+            batch_id TEXT
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_yahoo_fallback_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticker TEXT NOT NULL,
+            at TEXT NOT NULL,
+            reason TEXT
+        )"""
+    )
+    return conn
+
+
+# ----------------------------------------------------------------------
+# Step 0 - the assessed universe.
+# ----------------------------------------------------------------------
+
+def save_universe(entries):
+    """entries: [{"ticker", "company_name", "source_tabs": [str, ...]}, ...]
+    - fully replaces the previous snapshot (deletes every row not in this
+    update, then upserts each one) - "today's" assessed list only, never
+    an accumulating history. A no-op for an empty list (never wipes the
+    table on a clearly-broken call - the caller's own try/except around
+    the whole nightly job is the real guard, this is belt-and-braces)."""
+    if not entries:
+        return
+    now = _now_iso()
+    rows = [(e["ticker"], e.get("company_name"), json.dumps(sorted(e["source_tabs"])), now)
+            for e in entries]
+    tickers = [r[0] for r in rows]
+    conn = _conn()
+    try:
+        placeholders = ",".join("?" for _ in tickers)
+        conn.execute(f"DELETE FROM temp_setback_universe WHERE ticker NOT IN ({placeholders})", tickers)
+        conn.executemany(
+            "INSERT INTO temp_setback_universe (ticker, company_name, source_tabs_json, computed_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(ticker) DO UPDATE SET "
+            "company_name = excluded.company_name, source_tabs_json = excluded.source_tabs_json, "
+            "computed_at = excluded.computed_at",
+            rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_universe():
+    """{ticker: {"company_name", "source_tabs": [str, ...], "computed_at"}}
+    - the full current assessed list, or {} if the nightly job has never
+    saved one yet."""
+    conn = _conn()
+    try:
+        cur = conn.execute("SELECT ticker, company_name, source_tabs_json, computed_at FROM temp_setback_universe")
+        return {
+            ticker: {"company_name": company_name, "source_tabs": json.loads(tabs_json), "computed_at": at}
+            for ticker, company_name, tabs_json, at in cur.fetchall()
+        }
+    finally:
+        conn.close()
+
+
+# ----------------------------------------------------------------------
+# Step 1 - the six checks.
+# ----------------------------------------------------------------------
+
+def save_check_result(ticker, result):
+    """`result`: temporary_setback.check()'s own return dict (already
+    carries "ticker"/"as_of"). Upserts one row - always the LATEST
+    result for this ticker, never a history."""
+    now = _now_iso()
+    checks = result.get("checks") or {}
+    price_source = (checks.get("price_fall") or {}).get("price_source")
+    conn = _conn()
+    try:
+        conn.execute(
+            "INSERT INTO temp_setback_checks (ticker, as_of, overall, price_source, result_json, computed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(ticker) DO UPDATE SET "
+            "as_of = excluded.as_of, overall = excluded.overall, price_source = excluded.price_source, "
+            "result_json = excluded.result_json, computed_at = excluded.computed_at",
+            (ticker, result.get("as_of"), result.get("overall"), price_source, json.dumps(result), now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_check_result(ticker):
+    """The last-saved temporary_setback.check() result for `ticker`, or
+    None if never saved."""
+    conn = _conn()
+    try:
+        cur = conn.execute("SELECT result_json FROM temp_setback_checks WHERE ticker = ?", (ticker,))
+        row = cur.fetchone()
+        return json.loads(row[0]) if row else None
+    finally:
+        conn.close()
+
+
+def get_check_results_many(tickers):
+    """{ticker: result_dict} for every ticker in `tickers` that has a
+    saved Step 1 result; a ticker with none is simply absent."""
+    tickers = [t for t in (tickers or []) if t]
+    if not tickers:
+        return {}
+    conn = _conn()
+    try:
+        placeholders = ",".join("?" for _ in tickers)
+        cur = conn.execute(
+            f"SELECT ticker, result_json FROM temp_setback_checks WHERE ticker IN ({placeholders})", tickers)
+        return {ticker: json.loads(result_json) for ticker, result_json in cur.fetchall()}
+    finally:
+        conn.close()
+
+
+def passed_step1_tickers():
+    """[ticker, ...] - every ticker whose last-saved Step 1 result is
+    overall == "pass" (applicable and every one of the six checks
+    passed). Step 2's own candidate list."""
+    conn = _conn()
+    try:
+        cur = conn.execute("SELECT ticker FROM temp_setback_checks WHERE overall = 'pass'")
+        return [r[0] for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def prune_checks_not_in(tickers):
+    """Deletes every temp_setback_checks row whose ticker is no longer in
+    `tickers` (the current assessed universe) - a company dropped from
+    every Top 200 page tab is never assessed again, per the task's own
+    rule, and its stale Step 1 result shouldn't linger either. A no-op
+    for an empty list (belt-and-braces, same reasoning as save_universe())."""
+    if not tickers:
+        return
+    conn = _conn()
+    try:
+        placeholders = ",".join("?" for _ in tickers)
+        conn.execute(f"DELETE FROM temp_setback_checks WHERE ticker NOT IN ({placeholders})", tickers)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# ----------------------------------------------------------------------
+# Step 2 - the AI cause explanation.
+# ----------------------------------------------------------------------
+
+def save_headlines(ticker, headlines):
+    conn = _conn()
+    try:
+        conn.execute(
+            "INSERT INTO temp_setback_headlines (ticker, headlines_json, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(ticker) DO UPDATE SET headlines_json = excluded.headlines_json, "
+            "updated_at = excluded.updated_at",
+            (ticker, json.dumps(headlines), _now_iso()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_headlines(ticker):
+    conn = _conn()
+    try:
+        cur = conn.execute("SELECT headlines_json FROM temp_setback_headlines WHERE ticker = ?", (ticker,))
+        row = cur.fetchone()
+        return json.loads(row[0]) if row else []
+    finally:
+        conn.close()
+
+
+def save_explanation_attempt(ticker, ok, good_fields=None, error=None):
+    """Same convention as industries_store.save_explanation_attempt():
+    a successful attempt overwrites the good fields AND last_good_at; a
+    failed attempt touches only last_attempt_at/last_attempt_ok/last_
+    attempt_error, leaving the last good text (if any) exactly as it
+    was - "the public keeps reading the last good text" rule."""
+    now = _now_iso()
+    conn = _conn()
+    try:
+        if ok:
+            gf = good_fields or {}
+            conn.execute(
+                "INSERT INTO temp_setback_explanations "
+                "(ticker, cause_type, cause_sentence, why_temporary, what_would_make_permanent, "
+                "source_ids_json, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL) "
+                "ON CONFLICT(ticker) DO UPDATE SET "
+                "cause_type = excluded.cause_type, cause_sentence = excluded.cause_sentence, "
+                "why_temporary = excluded.why_temporary, "
+                "what_would_make_permanent = excluded.what_would_make_permanent, "
+                "source_ids_json = excluded.source_ids_json, cost_usd = excluded.cost_usd, "
+                "last_good_at = excluded.last_good_at, last_attempt_at = excluded.last_attempt_at, "
+                "last_attempt_ok = 1, last_attempt_error = NULL",
+                (ticker, gf.get("cause_type"), gf.get("cause_sentence"), gf.get("why_temporary"),
+                 gf.get("what_would_make_permanent"), json.dumps(gf.get("source_ids") or []),
+                 gf.get("cost_usd"), now, now),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO temp_setback_explanations "
+                "(ticker, last_attempt_at, last_attempt_ok, last_attempt_error) VALUES (?, ?, 0, ?) "
+                "ON CONFLICT(ticker) DO UPDATE SET last_attempt_at = excluded.last_attempt_at, "
+                "last_attempt_ok = 0, last_attempt_error = excluded.last_attempt_error",
+                (ticker, now, error),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_explanation(ticker):
+    """{"cause_type", "cause_sentence", "why_temporary", "what_would_make_
+    permanent", "source_ids", "cost_usd", "last_good_at", "last_attempt_at",
+    "last_attempt_ok", "last_attempt_error"} or None if never attempted."""
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT cause_type, cause_sentence, why_temporary, what_would_make_permanent, "
+            "source_ids_json, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error "
+            "FROM temp_setback_explanations WHERE ticker = ?", (ticker,))
+        row = cur.fetchone()
+        if not row:
+            return None
+        (cause_type, cause_sentence, why_temporary, what_would_make_permanent,
+         source_ids_json, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error) = row
+        return {
+            "cause_type": cause_type, "cause_sentence": cause_sentence, "why_temporary": why_temporary,
+            "what_would_make_permanent": what_would_make_permanent,
+            "source_ids": json.loads(source_ids_json) if source_ids_json else [],
+            "cost_usd": cost_usd, "last_good_at": last_good_at, "last_attempt_at": last_attempt_at,
+            "last_attempt_ok": bool(last_attempt_ok), "last_attempt_error": last_attempt_error,
+        }
+    finally:
+        conn.close()
+
+
+def get_explanations_many(tickers):
+    """{ticker: explanation_dict} for every ticker in `tickers` with a
+    saved row; a ticker with none is simply absent."""
+    tickers = [t for t in (tickers or []) if t]
+    if not tickers:
+        return {}
+    return {t: e for t in tickers if (e := get_explanation(t)) is not None}
+
+
+def passed_step2_tickers():
+    """[ticker, ...] - every ticker with a last-GOOD (ever-validated)
+    Step 2 explanation on file. The tab's own "passed both steps" list
+    is passed_step1_tickers() intersected with this."""
+    conn = _conn()
+    try:
+        cur = conn.execute("SELECT ticker FROM temp_setback_explanations WHERE last_good_at IS NOT NULL")
+        return [r[0] for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def record_refresh_run(ticker, ok, error=None, headlines_used=None, cost_usd=None, model=None, batch_id=None):
+    conn = _conn()
+    try:
+        conn.execute(
+            "INSERT INTO temp_setback_refresh_runs (ticker, at, ok, error, headlines_used, cost_usd, model, batch_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (ticker, _now_iso(), 1 if ok else 0, error, headlines_used, cost_usd, model, batch_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def ingest_cost_last_n_days(days=30):
+    """Total cost_usd recorded in temp_setback_refresh_runs over the
+    trailing `days` days - the monthly-cap check's own spend figure,
+    same convention as top100_store.ingest_cost_last_n_days()."""
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT COALESCE(SUM(cost_usd), 0) FROM temp_setback_refresh_runs "
+            "WHERE at >= datetime('now', ?)", (f"-{int(days)} days",))
+        return float(cur.fetchone()[0] or 0.0)
+    finally:
+        conn.close()
+
+
+# ----------------------------------------------------------------------
+# Batches API in-flight state (singleton row).
+# ----------------------------------------------------------------------
+
+def save_batch_state(batch_id, contexts_by_ticker):
+    conn = _conn()
+    try:
+        conn.execute("DELETE FROM temp_setback_batch_state")
+        conn.execute(
+            "INSERT INTO temp_setback_batch_state (id, batch_id, contexts_json, submitted_at) VALUES (1, ?, ?, ?)",
+            (batch_id, json.dumps(contexts_by_ticker), _now_iso()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_batch_state():
+    conn = _conn()
+    try:
+        cur = conn.execute("SELECT batch_id, contexts_json, submitted_at FROM temp_setback_batch_state WHERE id = 1")
+        row = cur.fetchone()
+        if not row:
+            return None
+        batch_id, contexts_json, submitted_at = row
+        return {"batch_id": batch_id, "contexts": json.loads(contexts_json), "submitted_at": submitted_at}
+    finally:
+        conn.close()
+
+
+def clear_batch_state():
+    conn = _conn()
+    try:
+        conn.execute("DELETE FROM temp_setback_batch_state")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# ----------------------------------------------------------------------
+# Nightly Yahoo price fallback - capped+logged record.
+# ----------------------------------------------------------------------
+
+def log_yahoo_fallback(ticker, reason):
+    conn = _conn()
+    try:
+        conn.execute(
+            "INSERT INTO temp_setback_yahoo_fallback_log (ticker, at, reason) VALUES (?, ?, ?)",
+            (ticker, _now_iso(), reason),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def yahoo_fallback_count_today():
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT COUNT(*) FROM temp_setback_yahoo_fallback_log WHERE at >= datetime('now', '-1 day')")
+        return int(cur.fetchone()[0] or 0)
+    finally:
+        conn.close()

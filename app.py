@@ -90,6 +90,7 @@ import commodities_store
 import industries_config
 import industries_render
 import industries_store
+import temp_setback_render
 import currency_risk_render
 import currency_risk_engine
 import currency_view_engine
@@ -4109,6 +4110,11 @@ def _render_app_nav_items(lang, current=None, key_prefix="nav", layout="row"):
     # visibility gate shape as COMMODITIES_PUBLIC just above.
     if industries_render.INDUSTRIES_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
         _primary_items.append(("industries", i18n.t("nav.industries", lang), PG_INDUSTRIES))
+    # TASK 108B (Director-directed) - Temporary setback, main tab
+    # directly after Industries, same TEMP_SETBACK_PUBLIC/owner
+    # visibility gate shape as INDUSTRIES_PUBLIC just above.
+    if temp_setback_render.TEMP_SETBACK_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
+        _primary_items.append(("temporary_setback", i18n.t("nav.temporary_setback", lang), PG_TEMPORARY_SETBACK))
     _primary_items += [
         ("comparison", i18n.t("nav.comparison", lang), PG_COMPARISON),
         ("portfolio", i18n.t("nav.portfolio", lang), PG_PORTFOLIO),
@@ -4423,6 +4429,14 @@ def _render_mobile_bottom_nav(lang, current=None):
         _sheet_items.append(
             ("industries", "\U0001F3ED", i18n.t("nav.industries", lang),
              i18n.t("nav.more_industries_desc", lang), "/industries")
+        )
+    # TASK 108B (Director-directed) - same TEMP_SETBACK_PUBLIC/owner
+    # gate as the desktop tab, placed right after Industries' own
+    # sheet entry.
+    if temp_setback_render.TEMP_SETBACK_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
+        _sheet_items.append(
+            ("temporary_setback", "\u231b", i18n.t("nav.temporary_setback", lang),
+             i18n.t("nav.more_temporary_setback_desc", lang), "/temporary-setback")
         )
     # Sheet contents after Top 100 (if shown): Research/Compare/Blog
     # (desktop's own primary tabs, in the same order _primary_items
@@ -27047,6 +27061,29 @@ def page_industries():
         industries_render.render_cards_view(lang=_industries_lang)
 
 
+def page_temporary_setback():
+    """TASK 108B (Director-directed) - the Temporary setback tab, right
+    after Industries. Same "*_render.py owns markup, app.py owns the
+    page function/owner gate/sign-in wall" split, and the SAME
+    TEMP_SETBACK_PUBLIC gate shape as page_industries()'s own
+    INDUSTRIES_PUBLIC check."""
+    _content_page_shell("\u231b Temporary setback", current="temporary_setback")
+    _bump_page_view("temporary_setback")
+
+    if not temp_setback_render.TEMP_SETBACK_PUBLIC:
+        _owner_ok = ai_gate.is_owner(paywall_engine.current_user_email())
+        if not _owner_ok:
+            st.error("This page isn't available.")
+            return
+
+    _ts_lang = st.session_state.get("lang", "en")
+    if _signin_wall_blocked("temporary_setback"):
+        _render_signin_wall_prompt(_ts_lang, "temporary_setback")
+        return
+
+    temp_setback_render.render_tab(lang=_ts_lang)
+
+
 def _resolve_ticker_mos_currency_live(ticker):
     """Fix (Director, 6 Oct 2026, PART A of instruction_portfolio_
     scoring_and_currency_table.md - STEP A1, then amended by the
@@ -35095,6 +35132,196 @@ def _render_temporary_setback_admin_test_panel():
         st.code(_temporary_setback_admin_summary_text(_ts_result), language=None)
 
 
+_TEMP_SETBACK_108B_DEFAULT_TICKERS = _TEMPORARY_SETBACK_ADMIN_DEFAULT_TICKERS
+
+
+def _temp_setback_108b_run(tickers, log=None):
+    """TASK 108B admin test: runs BOTH steps for `tickers` - Step 1 via
+    temp_setback_engine's own price-source priority (industries_store's
+    stored weekly closes first, same as the real nightly job - see that
+    module's own run_step1_nightly() docstring), Step 2 (a REAL,
+    synchronous AI call, billed at full price - same cost class as
+    industries_ai_engine.run_industry_refresh()'s own admin path) only
+    for a ticker whose Step 1 passed. Saves every result through the
+    SAME temp_setback_store writes the real nightly job uses - this is
+    a real run against real data, never a dry-run/preview copy. Never
+    touches the 108A panel above, and never the existing Top 200 AI
+    scoring call. Returns {"rows": [...], "run_at_utc": str}, one row
+    per ticker: {"ticker", "company_name", "source_tabs", "step1",
+    "step2"}."""
+    import temp_setback_ai_engine
+    import temp_setback_engine
+    import temp_setback_store
+    import temporary_setback
+    import industries_store
+
+    log = log or (lambda *a, **k: None)
+    universe = temp_setback_engine.assessed_universe(log=log)
+    weekly_closes = industries_store.get_weekly_closes_many(tickers)
+    rows = []
+    for ticker in tickers:
+        entry = universe.get(ticker) or {}
+        weekly = weekly_closes.get(ticker)
+        price_rows = temp_setback_engine._weekly_closes_as_price_rows(weekly) if weekly else None
+        try:
+            step1 = temporary_setback.check(ticker, log=log, price_rows=price_rows)
+        except Exception as e:
+            step1 = {"ticker": ticker, "applicable": None, "overall": None, "checks": {},
+                      "notes": [f"error: {e}"]}
+        temp_setback_store.save_check_result(ticker, step1)
+        step2 = None
+        if step1.get("overall") == "pass":
+            step2 = temp_setback_ai_engine.run_company_refresh(ticker, log=log)
+        rows.append({
+            "ticker": ticker, "company_name": entry.get("company_name") or ticker,
+            "source_tabs": entry.get("source_tabs") or [], "step1": step1, "step2": step2,
+        })
+    return {"rows": rows, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+
+
+def _temp_setback_108b_csv(rows):
+    import csv as _csv
+    import io as _io
+    import temp_setback_store
+    import temporary_setback
+
+    buf = _io.StringIO()
+    writer = _csv.writer(buf)
+    writer.writerow(["Ticker", "Source tab(s)", "Step 1 overall"] + list(temporary_setback.CHECK_ORDER)
+                     + ["Step 2 ok", "Cause type", "Cost USD"])
+    for r in rows:
+        checks = (r["step1"].get("checks") or {})
+        step2 = r.get("step2")
+        explanation = temp_setback_store.get_explanation(r["ticker"]) if step2 else None
+        cause_type = explanation.get("cause_type") if (step2 and step2.get("ok")
+                                                         and not step2.get("judged_lasting")
+                                                         and explanation) else ""
+        cost_usd = explanation.get("cost_usd") if explanation else None
+        writer.writerow(
+            [r["ticker"], "; ".join(sorted(r["source_tabs"])), r["step1"].get("overall")]
+            + [checks.get(c, {}).get("pass") for c in temporary_setback.CHECK_ORDER]
+            + [step2.get("ok") if step2 else "", cause_type, cost_usd]
+        )
+    return buf.getvalue()
+
+
+def _temp_setback_108b_summary_text(result):
+    import temp_setback_store
+    import temporary_setback
+
+    lines = [f"Temporary Setback (108B) admin run - {result['run_at_utc']} UTC",
+             f"{len(result['rows'])} ticker(s) checked"]
+    lines.append("")
+    for r in result["rows"]:
+        step1 = r["step1"]
+        lines.append(f"{r['ticker']} ({', '.join(sorted(r['source_tabs'])) or 'no source tab'}):")
+        lines.append(f"  Step 1: {step1.get('overall')}")
+        if step1.get("overall") == "fail":
+            failed = [c for c in temporary_setback.CHECK_ORDER
+                      if not (step1.get("checks") or {}).get(c, {}).get("pass")]
+            lines.append(f"    failed: {', '.join(failed)}")
+        step2 = r.get("step2")
+        if step2 is None:
+            lines.append("  Step 2: not run (Step 1 did not pass)")
+        elif not step2.get("ok"):
+            lines.append(f"  Step 2: rejected - {step2.get('error')}")
+        elif step2.get("judged_lasting"):
+            lines.append("  Step 2: judged lasting - left out")
+        else:
+            explanation = temp_setback_store.get_explanation(r["ticker"]) or {}
+            lines.append(f"  Step 2: {explanation.get('cause_type')} - {explanation.get('cause_sentence')}")
+            lines.append(f"    cost: ${explanation.get('cost_usd') or 0:.4f}")
+    return "\n".join(lines)
+
+
+def _render_temp_setback_108b_admin_test_panel():
+    """Owner-only "Temporary setback - both steps" admin section (TASK
+    108B, Director-directed): runs Step 1 AND Step 2 for chosen
+    tickers, or for the FULL combined list (every company shown on any
+    Top 200 page tab - see temp_setback_engine.assessed_universe()'s
+    own docstring), showing each check, the AI answer, the source
+    tab(s) and the cost. Never changes the 108A panel above (that
+    stays Step 1 only, "as of" unchanged) - this is purely additive."""
+    if not _is_owner_for_temporary_setback_admin():
+        return
+    import temp_setback_ai_engine
+    import temp_setback_engine
+    import temp_setback_store
+
+    st.markdown("### Temporary setback - both steps (TASK 108B)")
+    st.caption(
+        "Owner-only, on demand - runs the real Step 1 checks (prices from support_levels_job's "
+        "own stored weekly closes first, never a forced Yahoo call) and, for anything that passes, "
+        "a REAL Step 2 AI call (full price, counted against the $"
+        f"{temp_setback_ai_engine.TEMP_SETBACK_MONTHLY_CAP_USD:.2f}/month cap - this month so far: "
+        f"${temp_setback_ai_engine.cost_this_month_usd():.4f}). Saves results exactly like the nightly "
+        "job. Refuses while a nightly scan lock is held."
+    )
+    _ts2_reason = _temporary_setback_admin_refusal_reason()
+    if _ts2_reason:
+        st.info(_ts2_reason)
+
+    _ts2_tickers_raw = st.text_input(
+        "Tickers (comma-separated)", value=_TEMP_SETBACK_108B_DEFAULT_TICKERS,
+        key="admin_ts2_tickers_input",
+    )
+
+    if st.button("Run both steps for these tickers", key="admin_ts2_run_btn", disabled=bool(_ts2_reason)):
+        if not _is_owner_for_temporary_setback_admin():
+            st.error("This action isn't available.")
+        elif _temporary_setback_admin_refusal_reason():
+            st.warning(_temporary_setback_admin_refusal_reason())
+        else:
+            _tickers = [t.strip() for t in _ts2_tickers_raw.split(",") if t.strip()]
+            with st.spinner(f"Running both steps for {len(_tickers)} ticker(s)..."):
+                st.session_state["_ts2_admin_result"] = _temp_setback_108b_run(_tickers)
+
+    if st.button("Run both steps for the FULL combined list", key="admin_ts2_full_btn",
+                 disabled=bool(_ts2_reason)):
+        if not _is_owner_for_temporary_setback_admin():
+            st.error("This action isn't available.")
+        elif _temporary_setback_admin_refusal_reason():
+            st.warning(_temporary_setback_admin_refusal_reason())
+        else:
+            _full_universe = temp_setback_engine.assessed_universe()
+            _full_tickers = sorted(_full_universe.keys())
+            with st.spinner(f"Running both steps for the full combined list "
+                             f"({len(_full_tickers)} companies across every Top 200 page tab)..."):
+                st.session_state["_ts2_admin_result"] = _temp_setback_108b_run(_full_tickers)
+
+    _ts2_result = st.session_state.get("_ts2_admin_result")
+    if _ts2_result:
+        st.caption(f"Last run: {_ts2_result['run_at_utc']} UTC - {len(_ts2_result['rows'])} ticker(s)")
+        _ts2_rows_html = []
+        for r in _ts2_result["rows"]:
+            step1 = r["step1"]
+            step2 = r.get("step2")
+            if step2 is None:
+                step2_cell = "-"
+            elif not step2.get("ok"):
+                step2_cell = f"rejected: {step2.get('error')}"
+            elif step2.get("judged_lasting"):
+                step2_cell = "judged lasting - left out"
+            else:
+                explanation = temp_setback_store.get_explanation(r["ticker"]) or {}
+                step2_cell = f"{explanation.get('cause_type')}: {explanation.get('cause_sentence')}"
+            _ts2_rows_html.append(
+                f"<tr><td>{r['ticker']}</td><td>{html.escape(', '.join(sorted(r['source_tabs'])))}</td>"
+                f"<td>{step1.get('overall')}</td><td>{html.escape(str(step2_cell))}</td></tr>"
+            )
+        st.markdown(_sdd_table(
+            ["Ticker", "Source tab(s)", "Step 1", "Step 2 (cause)"], _ts2_rows_html, max_height=500,
+        ), unsafe_allow_html=True)
+
+        st.download_button(
+            "Download CSV", data=_temp_setback_108b_csv(_ts2_result["rows"]),
+            file_name="temp_setback_108b_admin.csv", mime="text/csv",
+            key="admin_ts2_csv_btn",
+        )
+        st.caption("Copyable summary for the Director:")
+        st.code(_temp_setback_108b_summary_text(_ts2_result), language=None)
+
+
 def _render_resubmit_pause_panel():
     """Resubmission pause toggle (3 Oct 2026, owner-directed) - owner-
     only. Flips top100_engine.set_resubmit_paused(), which holds back
@@ -38496,6 +38723,12 @@ def page_admin_dashboard():
     # docstring. Admin-only by design - no public-facing version exists.
     _render_temporary_setback_admin_test_panel()
 
+    # --- TEMPORARY SETBACK - BOTH STEPS admin test (TASK 108B,
+    # Director-directed) - see _render_temp_setback_108b_admin_test_
+    # panel()'s own docstring. Purely additive next to the 108A panel
+    # above, which it never touches.
+    _render_temp_setback_108b_admin_test_panel()
+
     # --- A6: MARKET-CAP DISCOUNT-RATE TIERS, BULK ACROSS SAVED UNIVERSES
     # (27 Sep 2026, owner-directed, FINAL SPEC). DESIGN + DRY RUN ONLY -
     # answers the spec's "how many tickers across the saved universes
@@ -40134,6 +40367,11 @@ PG_COMMODITIES = st.Page(page_commodities, title="Commodities", url_path="commod
 # above - page_industries() carries its own owner-only check, unless
 # INDUSTRIES_PUBLIC is set.
 PG_INDUSTRIES = st.Page(page_industries, title="Industries", url_path="industries")
+# Temporary setback tab (TASK 108B, Director-directed): registered like
+# Industries above - page_temporary_setback() carries its own owner-only
+# check, unless TEMP_SETBACK_PUBLIC is set.
+PG_TEMPORARY_SETBACK = st.Page(page_temporary_setback, title="Temporary setback",
+                               url_path="temporary-setback")
 # Currency Risk (25 Sep 2026, owner-approved mock): registered like Top
 # 100 above - a real, directly-linkable page, public (no sign-in, no
 # owner gate - page_currency_risk() itself carries no such check).
@@ -40159,7 +40397,8 @@ PG_ADMIN_DASHBOARD = st.Page(page_admin_dashboard, title="Admin dashboard",
 
 _nav = st.navigation(
     [PG_HOME, PG_DEEP_DIVE, PG_COMPARISON, PG_RESEARCH, PG_SCANNER,
-     PG_RESULTS_CALENDAR, PG_PORTFOLIO, PG_TOOLS, PG_TOP100, PG_COMMODITIES, PG_INDUSTRIES, PG_CURRENCY_RISK,
+     PG_RESULTS_CALENDAR, PG_PORTFOLIO, PG_TOOLS, PG_TOP100, PG_COMMODITIES, PG_INDUSTRIES,
+     PG_TEMPORARY_SETBACK, PG_CURRENCY_RISK,
      PG_METHODOLOGY,
      PG_ABOUT, PG_MODEL_HISTORY, PG_PRIVACY, PG_HOW_AI_IS_USED, PG_BLOG_ADMIN,
      PG_ADMIN_DASHBOARD],

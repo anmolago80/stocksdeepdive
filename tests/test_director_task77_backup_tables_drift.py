@@ -96,6 +96,7 @@ _SCHEMA_MODULES = [
     ("score_history", "_conn"), ("screen_import_store", "_conn"),
     ("sector_cache_store", "_conn"), ("share_link_store", "_conn"),
     ("snapshot_store", "_conn"), ("stress_engine", "_conn"),
+    ("temp_setback_store", "_conn"),
     ("tools_store", "_conn"), ("top100_store", "_conn"),
     ("trend_score_store", "_conn"),
     ("watchlist_store", "_conn"),
@@ -203,13 +204,15 @@ _HISTORY_EXPECTED = {
 check("BACKUP_TABLES['HISTORY'] is exactly the Director's named set",
       set(dbe.BACKUP_TABLES["HISTORY"]) == _HISTORY_EXPECTED)
 check("BACKUP_TABLES['AI'] contains top100_scores plus TASK 105's own commodities "
-      "driver/label/commentary/log tables and TASK 107's own industries label/driver/"
-      "explanation/refresh-run tables",
+      "driver/label/commentary/log tables, TASK 107's own industries label/driver/"
+      "explanation/refresh-run tables, and TASK 108B's own temp_setback explanation/"
+      "refresh-run tables",
       set(dbe.BACKUP_TABLES["AI"]) == {
           "top100_scores", "commodities_drivers", "commodities_label_state",
           "commodities_commentary", "commodities_change_log", "commodities_refresh_runs",
           "industries_current", "industries_label_log",
           "industries_drivers", "industries_explanations", "industries_refresh_runs",
+          "temp_setback_explanations", "temp_setback_refresh_runs",
       })
 
 _ANALYTICS_EXPECTED = {

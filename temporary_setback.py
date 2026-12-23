@@ -241,8 +241,22 @@ def _daily_closes_for_check(ticker, as_of_date, log=print):
     return _yahoo_daily_closes(ticker, as_of_date, log=log), "yahoo"
 
 
-def _check_price_fall(ticker, as_of_date, log=print):
-    rows, source = _daily_closes_for_check(ticker, as_of_date, log=log)
+def _check_price_fall(ticker, as_of_date, log=print, price_rows=None):
+    """TASK 108B (Director-directed): `price_rows` (optional, ascending
+    [(day_str, price), ...]) lets a caller supply its own already-fetched
+    price series instead of this function's own score_history/Yahoo
+    lookup - the nightly Temporary Setback job passes support_levels_
+    job's own 5-year weekly closes (saved for Industries, read via its
+    own getter) here instead of making a per-ticker Yahoo call, per the
+    Director's own "use the 5-year weekly closes... not per-ticker
+    Yahoo calls" instruction. `None` (every TASK 108A caller - the admin
+    test panel's own "as of" check, unchanged) keeps the exact original
+    score_history-then-Yahoo-fallback behaviour via _daily_closes_for_
+    check() below."""
+    if price_rows is not None:
+        rows, source = price_rows, "industries_weekly"
+    else:
+        rows, source = _daily_closes_for_check(ticker, as_of_date, log=log)
     if not rows:
         return {
             "pass": False, "no_data": True, "price_source": source,
@@ -493,7 +507,7 @@ CHECK_ORDER = (
 )
 
 
-def check(ticker, as_of=None, log=print):
+def check(ticker, as_of=None, log=print, price_rows=None):
     """Run all 6 temporary-setback checks for `ticker` as of `as_of`
     (a datetime.date; defaults to today). Returns:
 
@@ -504,7 +518,12 @@ def check(ticker, as_of=None, log=print):
 
     Never raises on a missing/thin bundle - a check with insufficient
     data simply reads "pass": False with its own "detail" saying why,
-    same as every other state here."""
+    same as every other state here.
+
+    `price_rows` (TASK 108B, optional) - forwarded straight to _check_
+    price_fall()'s own same-named parameter; see that function's own
+    docstring. `None` (every TASK 108A caller) is byte-identical to
+    before this parameter existed."""
     as_of_date = as_of or _today()
     if isinstance(as_of_date, datetime.datetime):
         as_of_date = as_of_date.date()
@@ -524,7 +543,7 @@ def check(ticker, as_of=None, log=print):
     eligible_years = _eligible_fy_count(as_of_bundle)
 
     checks = {
-        "price_fall": _check_price_fall(ticker, as_of_date, log=log),
+        "price_fall": _check_price_fall(ticker, as_of_date, log=log, price_rows=price_rows),
         "still_profitable": _check_still_profitable(as_of_bundle),
         "good_growth": _check_good_growth(as_of_bundle),
         "margins_intact": _check_margins_intact(as_of_bundle),

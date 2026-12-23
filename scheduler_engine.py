@@ -2355,6 +2355,103 @@ def _run_industries_ai_job_if_due(state, now, log, log_error=None):
         _release_job_lock("industries_ai")
 
 
+_TEMP_SETBACK_HOUR = 3
+_TEMP_SETBACK_MINUTE = 0
+
+
+def _temp_setback_trigger_due(state, now, hour=_TEMP_SETBACK_HOUR, minute=_TEMP_SETBACK_MINUTE):
+    """TASK 108B Step 1 - True on the first tick each UTC calendar day
+    at/after hour:minute, if today's run hasn't already happened. Same
+    daily wall-clock shape as _commodities_trigger_due()/_industries_
+    ai_trigger_due() - 03:00 UTC is after Top 100's own 23:00 UTC slot,
+    Rising Stars' own ~00:15-01:15 UTC window, Commodities' 02:00 UTC
+    and Industries AI's 02:30 UTC, satisfying the Director's own "after
+    the Top 200 and Rising Stars lists are saved" instruction by wall-
+    clock ordering rather than a cross-job dependency flag."""
+    today = now.strftime("%Y-%m-%d")
+    if state.get("last_temp_setback_date") == today:
+        return False
+    gate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return now >= gate
+
+
+def _run_temp_setback_job_if_due(state, now, log, log_error=None):
+    """TASK 108B Step 1 - runs temp_setback_engine.run_step1_nightly()
+    (builds the assessed universe from every Top 200 page tab's own
+    saved data, runs temporary_setback.check() for each, using support_
+    levels_job's own stored weekly closes for price wherever available
+    - see that function's own docstring). Own lock ("temp_setback"),
+    never colliding with any other job above."""
+    log_error = log_error or log
+    if not _temp_setback_trigger_due(state, now):
+        return
+    today = now.strftime("%Y-%m-%d")
+    if not _acquire_job_lock("temp_setback", log):
+        log("[scheduler] Temporary Setback job skipped - another process already holds the lock")
+        return
+    try:
+        import temp_setback_engine
+        log(f"[scheduler] Temporary Setback Step 1 job due for {today}")
+        _record_job("temp_setback", log,
+                    lambda lg: temp_setback_engine.run_step1_nightly(now=now, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_temp_setback_date"] = today
+        _save_state(state)
+    except Exception as e:
+        log_error(f"[scheduler] Temporary Setback Step 1 job failed: {e}")
+    finally:
+        _release_job_lock("temp_setback")
+
+
+_TEMP_SETBACK_AI_HOUR = 3
+_TEMP_SETBACK_AI_MINUTE = 30
+
+
+def _temp_setback_ai_trigger_due(state, now, hour=_TEMP_SETBACK_AI_HOUR, minute=_TEMP_SETBACK_AI_MINUTE):
+    """TASK 108B Step 2 - True on the first tick each UTC calendar day
+    at/after hour:minute, if today's run hasn't already happened - 30
+    minutes after Step 1's own 03:00 UTC slot, same "daily poll/submit
+    tick, independent of the weekly AI cadence itself" shape as
+    _industries_ai_trigger_due(). temp_setback_ai_engine.refresh_due()'s
+    own per-company weekly cadence is what actually gates how often any
+    one company is SUBMITTED, independent of how often this trigger
+    fires."""
+    today = now.strftime("%Y-%m-%d")
+    if state.get("last_temp_setback_ai_date") == today:
+        return False
+    gate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return now >= gate
+
+
+def _run_temp_setback_ai_job_if_due(state, now, log, log_error=None):
+    """Polls/submits the Temporary Setback Step 2 cause-explanation
+    Batches API job (temp_setback_ai_engine.run_nightly_ai_job() - see
+    that module's own docstring; it isolates every per-company failure
+    internally). Own lock ("temp_setback_ai"), never colliding with the
+    Step 1 job above or any other job."""
+    log_error = log_error or log
+    if not _temp_setback_ai_trigger_due(state, now):
+        return
+    today = now.strftime("%Y-%m-%d")
+    if not _acquire_job_lock("temp_setback_ai", log):
+        log("[scheduler] Temporary Setback AI job skipped - another process already holds the lock")
+        return
+    try:
+        import temp_setback_ai_engine
+        log(f"[scheduler] Temporary Setback Step 2 (AI) job due for {today}")
+        _record_job("temp_setback_ai", log,
+                    lambda lg: temp_setback_ai_engine.run_nightly_ai_job(now=now, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_temp_setback_ai_date"] = today
+        _save_state(state)
+    except Exception as e:
+        log_error(f"[scheduler] Temporary Setback AI job failed: {e}")
+    finally:
+        _release_job_lock("temp_setback_ai")
+
+
 def _industries_trigger_due(state, now):
     """TASK 107 (Industries, 19 Dec 2026): True on the first tick
     at/after the most recent Saturday 23:00 UTC checkpoint, if this
@@ -5158,6 +5255,15 @@ def _loop(log):
                 # checkpoint above) - see _run_industries_ai_job_
                 # if_due()'s own docstring.
                 _run_industries_ai_job_if_due(state, now, log, log_error=_log_error)
+
+                # TASK 108B (Director-directed) - the Temporary Setback
+                # tab/card box's own Step 1 (six checks, nightly, after
+                # the Top 200/Rising Stars lists are saved) and Step 2
+                # (weekly AI cause-explanation Batches API poll/submit,
+                # own daily tick) - see _run_temp_setback_job_if_due()'s
+                # and _run_temp_setback_ai_job_if_due()'s own docstrings.
+                _run_temp_setback_job_if_due(state, now, log, log_error=_log_error)
+                _run_temp_setback_ai_job_if_due(state, now, log, log_error=_log_error)
 
                 # Top 100 Commit 2 (25 Sep 2026, owner-reported): hourly
                 # poll for a pending AI-scoring batch, independent of

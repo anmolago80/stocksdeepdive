@@ -176,11 +176,18 @@ _dashboard_src = inspect.getsource(_app.page_admin_dashboard)
 check("[4b] the call site genuinely lives inside page_admin_dashboard() itself",
       "_render_temporary_setback_admin_test_panel()" in _dashboard_src)
 
-check("[4c] no new PG_* st.Page, nav tab, or sitemap entry was added for this task "
-      "(admin-only - grep for a 'temporary_setback' or 'setback' url_path/nav key)",
-      'url_path="temporary-setback"' not in _app_src and 'url_path="setback"' not in _app_src
-      and '"temporary_setback"' not in _app_src.replace("import temporary_setback", "")
-                                              .replace("_temporary_setback_admin", ""))
+# NOTE: TASK 108B (a separate, later, Director-authorized task) DOES add
+# its own public "Temporary setback" tab (url_path="temporary-setback",
+# page_temporary_setback()) - this is expected and correct, not a
+# regression of 108A. What this task (108A) itself still guarantees is
+# narrower: its own admin test panel stays admin-only, called only from
+# page_admin_dashboard(), never promoted into its own st.Page/nav tab.
+check("[4c] TASK 108A's OWN admin test panel is still never its own st.Page/nav tab - "
+      "page_temporary_setback (108B's separate public tab) is a different function "
+      "from page_admin_dashboard, and the 108A panel is still only called from the latter",
+      "def page_admin_dashboard" in _app_src
+      and "_render_temporary_setback_admin_test_panel()" not in
+          (inspect.getsource(_app.page_temporary_setback) if hasattr(_app, "page_temporary_setback") else ""))
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
