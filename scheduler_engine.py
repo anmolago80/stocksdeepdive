@@ -2304,6 +2304,113 @@ def _run_commodities_job_if_due(state, now, log, log_error=None):
         _release_job_lock("commodities")
 
 
+_INDUSTRIES_AI_HOUR = 2
+_INDUSTRIES_AI_MINUTE = 30
+
+
+def _industries_ai_trigger_due(state, now, hour=_INDUSTRIES_AI_HOUR, minute=_INDUSTRIES_AI_MINUTE):
+    """TASK 107 sections 4/5 (19 Dec 2026): True on the first tick each
+    UTC calendar day at/after hour:minute, if today's run hasn't
+    already happened - the SAME daily wall-clock shape as _commodities_
+    trigger_due() (02:30 UTC, just after commodities' own 02:00 UTC
+    slot, before Top 100/Rising Stars). The AI explanation pipeline
+    needs a DAILY tick of its own (never the weekly label checkpoint
+    below) so an in-flight Batches API submission is never left
+    un-polled for up to a week - refresh_due()'s own per-industry
+    rules (14-day staleness / direction change / at-most-weekly) are
+    what actually gate how often any one industry is SUBMITTED,
+    independent of how often this trigger itself fires."""
+    today = now.strftime("%Y-%m-%d")
+    if state.get("last_industries_ai_date") == today:
+        return False
+    gate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return now >= gate
+
+
+def _run_industries_ai_job_if_due(state, now, log, log_error=None):
+    """Polls/submits the Industries AI explanation Batches API job
+    (industries_ai_engine.run_nightly_ai_job() - see that module's own
+    docstring; it isolates every per-industry failure internally). Own
+    lock ("industries_ai"), never colliding with the weekly label job
+    above or any other job."""
+    log_error = log_error or log
+    if not _industries_ai_trigger_due(state, now):
+        return
+    today = now.strftime("%Y-%m-%d")
+    if not _acquire_job_lock("industries_ai", log):
+        log("[scheduler] Industries AI job skipped - another process already holds the lock")
+        return
+    try:
+        import industries_ai_engine
+        log(f"[scheduler] Industries AI job due for {today}")
+        _record_job("industries_ai", log,
+                    lambda lg: industries_ai_engine.run_nightly_ai_job(now=now, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_industries_ai_date"] = today
+        _save_state(state)
+    except Exception as e:
+        log_error(f"[scheduler] Industries AI job failed: {e}")
+    finally:
+        _release_job_lock("industries_ai")
+
+
+def _industries_trigger_due(state, now):
+    """TASK 107 (Industries, 19 Dec 2026): True on the first tick
+    at/after the most recent Saturday 23:00 UTC checkpoint, if this
+    week's run hasn't already happened. SAME checkpoint shape as
+    commodities_engine._most_recent_saturday_2300_utc() (reused
+    directly, not re-derived here) - but this is a genuinely WEEKLY
+    job (the label calc itself needs only once-a-week data, unlike
+    commodities' own daily price fetch), so it's gated purely by
+    "has this week's checkpoint already run", never a daily flag.
+    No dependency on the main nightly scan or support_levels_job
+    completing first - industries_weekly_closes is filled continuously,
+    every night, by support_levels_job's own hook, independent of when
+    this job itself ticks."""
+    import commodities_engine
+
+    checkpoint = commodities_engine._most_recent_saturday_2300_utc(now)
+    last = state.get("last_industries_checkpoint")
+    if last == checkpoint.isoformat():
+        return False
+    return now >= checkpoint
+
+
+def _run_industries_job_if_due(state, now, log, log_error=None):
+    """Classifies every scanned company and computes/saves every
+    industry/universe's own fixed-rule bull/bear label, then runs the
+    USA fund cross-check (industries_job.run_nightly_job() - see that
+    module's own docstring; it isolates every per-cell/per-fund
+    failure internally). Own lock ("industries"), never colliding with
+    top100/rising_stars/commodities/backup/volume_check above - a
+    failure here can never affect any other job, and a page visit
+    never reaches any of this (industries_render.py only ever reads
+    industries_store.py)."""
+    log_error = log_error or log
+    if not _industries_trigger_due(state, now):
+        return
+    import commodities_engine
+
+    checkpoint = commodities_engine._most_recent_saturday_2300_utc(now)
+    if not _acquire_job_lock("industries", log):
+        log("[scheduler] Industries job skipped - another process already holds the lock")
+        return
+    try:
+        import industries_job
+        log(f"[scheduler] Industries job due for checkpoint {checkpoint.isoformat()}")
+        _record_job("industries", log,
+                    lambda lg: industries_job.run_nightly_job(now=now, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_industries_checkpoint"] = checkpoint.isoformat()
+        _save_state(state)
+    except Exception as e:
+        log_error(f"[scheduler] Industries job failed: {e}")
+    finally:
+        _release_job_lock("industries")
+
+
 def _run_rising_stars_job_if_due(state, now, cfg, log, log_error=None):
     """Extracted so it's directly testable, same "extract so it's
     testable" pattern _run_top100_job_if_due() above already
@@ -5037,6 +5144,20 @@ def _loop(log):
                 # dependency on the main scan - see _run_commodities_
                 # job_if_due()'s own docstring.
                 _run_commodities_job_if_due(state, now, log, log_error=_log_error)
+
+                # TASK 107 (Director-directed, 19 Dec 2026) - the
+                # Industries tab's own weekly fixed-rule label job +
+                # USA fund cross-check: own lock, own Saturday 23:00
+                # UTC checkpoint, no dependency on the main scan - see
+                # _run_industries_job_if_due()'s own docstring.
+                _run_industries_job_if_due(state, now, log, log_error=_log_error)
+
+                # TASK 107 sections 4/5 (Director-directed, 19 Dec
+                # 2026) - the Industries AI explanation pipeline's own
+                # DAILY poll/submit tick (never the weekly label
+                # checkpoint above) - see _run_industries_ai_job_
+                # if_due()'s own docstring.
+                _run_industries_ai_job_if_due(state, now, log, log_error=_log_error)
 
                 # Top 100 Commit 2 (25 Sep 2026, owner-reported): hourly
                 # poll for a pending AI-scoring batch, independent of

@@ -85,6 +85,7 @@ _SCHEMA_MODULES = [
     ("compare_notes_store", "_conn"), ("email_auth", "_conn"),
     ("etf_insights", "_conn"), ("explain_cache_store", "_conn"),
     ("follow_store", "_conn"), ("fx_decision_store", "_conn"),
+    ("industries_store", "_conn"), ("industry_store", "_conn"),
     ("insider_store", "_conn"),
     ("insurance_engine", "_conn"), ("metrics_store", "_conn"),
     ("newsletter_store", "_conn"), ("portfolio_news_engine", "_conn"),
@@ -202,10 +203,13 @@ _HISTORY_EXPECTED = {
 check("BACKUP_TABLES['HISTORY'] is exactly the Director's named set",
       set(dbe.BACKUP_TABLES["HISTORY"]) == _HISTORY_EXPECTED)
 check("BACKUP_TABLES['AI'] contains top100_scores plus TASK 105's own commodities "
-      "driver/label/commentary/log tables",
+      "driver/label/commentary/log tables and TASK 107's own industries label/driver/"
+      "explanation/refresh-run tables",
       set(dbe.BACKUP_TABLES["AI"]) == {
           "top100_scores", "commodities_drivers", "commodities_label_state",
           "commodities_commentary", "commodities_change_log", "commodities_refresh_runs",
+          "industries_current", "industries_label_log",
+          "industries_drivers", "industries_explanations", "industries_refresh_runs",
       })
 
 _ANALYTICS_EXPECTED = {

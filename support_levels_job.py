@@ -45,6 +45,7 @@ import yfinance as yf
 import drop_chip_engine
 import drop_chip_store
 import fundamentals_data
+import industries_store
 import support_levels_engine
 import support_levels_store
 import top100_engine
@@ -261,6 +262,18 @@ def compute_and_store_support_levels_for_pool(log=print):
                 # chip too - no second download, no second resample.
                 drop_result = drop_chip_engine.compute_peak_and_drop(dates, closes, ticker=t)
                 drop_chip_store.save(t, drop_result, currency=by_ticker[t]["currency"])
+                # TASK 107 (Industries, 19 Dec 2026): the SAME weekly
+                # closes already resampled above, captured in-memory
+                # with no second download, persisted into industries_
+                # store.py's own table. Its own try/except so a
+                # failure here can NEVER affect support levels or drop
+                # chips (the spec's own explicit instruction) - this
+                # ticker's own computed/failed counters above are
+                # untouched either way.
+                try:
+                    industries_store.save_weekly_closes(t, list(zip(dates, closes)))
+                except Exception as e:
+                    log(f"[industries] {t}: weekly-closes capture failed (support levels/drop chip unaffected): {e}")
                 computed += 1
             except Exception as e:
                 log(f"[support_levels] {t}: {e}")

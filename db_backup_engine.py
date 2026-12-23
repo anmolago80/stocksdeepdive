@@ -259,6 +259,22 @@ BACKUP_TABLES = {
         "top100_scores",
         "commodities_drivers", "commodities_label_state", "commodities_commentary",
         "commodities_change_log", "commodities_refresh_runs",
+        # TASK 107 (Industries, 19 Dec 2026) - industries_current holds
+        # the CURRENT fixed-rule label per industry/universe, and
+        # industries_label_log the permanent, append-only record of
+        # every phase start/end - neither is reconstructable from a
+        # re-scan once a phase has aged out of support_levels_job's
+        # own 5-year rolling download window (unlike industries_
+        # weekly_closes/industries_line_history, both REBUILDABLE -
+        # see below).
+        "industries_current", "industries_label_log",
+        # TASK 107 sections 4/5 (Industries AI drivers/explanation,
+        # 19 Dec 2026) - same shape as commodities_drivers/
+        # commodities_commentary/commodities_refresh_runs above:
+        # industries_drivers holds the CURRENT driver list, industries_
+        # explanations the last-good AI text, industries_refresh_runs
+        # the permanent, append-only attempt history.
+        "industries_drivers", "industries_explanations", "industries_refresh_runs",
     ],
     # Page-view/visitor-hash/signin-count aggregates - real, but lower-
     # stakes than USER/HISTORY/AI, and the single biggest contributor
@@ -302,6 +318,27 @@ REBUILDABLE_TABLES = [
     # "losing this just means recompute/resubmit" shape as top100_
     # batch_state, which is also rebuildable).
     "commodities_batch_state",
+    # TASK 107 (Industries, 19 Dec 2026) - industries_weekly_closes is
+    # fully replaced every night by support_levels_job's own 5-year
+    # download (same "a fresh download replaces it" shape as
+    # commodities_prices); industries_line_history is a pure
+    # recompute of it via industries_engine.py's own pure functions -
+    # losing either just means the next nightly/weekly job rebuilds
+    # them, never a loss of judgement (unlike industries_current/
+    # industries_label_log in BACKUP_TABLES["AI"] above).
+    "industries_weekly_closes", "industries_line_history", "industries_membership",
+    # TASK 107 sections 4/5 (19 Dec 2026) - industries_headlines is
+    # the latest refresh's own headline set (same "next successful
+    # refresh overwrites it regardless" shape as commodities_
+    # headlines); industries_batch_state is in-flight Batches API
+    # submission state only (same "next run reconciles against the
+    # real batch_id regardless" shape as commodities_batch_state).
+    "industries_headlines", "industries_batch_state",
+    # industries_fund_check: the USA fund cross-check's own last
+    # result - a fresh weekly fund download + the current label
+    # rebuilds it; it is never a label of its own and holds no
+    # judgement that can't be recomputed.
+    "industries_fund_check",
     "earnings_watch",
     "etf_fund_facts",
     "explain_cache", "explain_cache_meta",
@@ -320,6 +357,11 @@ REBUILDABLE_TABLES = [
     "rising_stars_info_failure_nights", "rising_stars_membership_history",
     "rising_stars_rescore_queue", "rising_stars_saved_run", "rising_stars_snapshot",
     "sector_cache",
+    # TASK 107 (Industries, 19 Dec 2026) - industry_store.py's own
+    # Yahoo info["industry"] learn-once cache, same "blanks never
+    # overwrite, a live scan naturally rebuilds" shape as sector_cache
+    # just above.
+    "industry_cache",
     "snapshots",
     "stress_long_history_v4", "stress_result_cache_v10",
     "top100_batch_state", "top100_ingest_log", "top100_oneoff_queue",
