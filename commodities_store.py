@@ -577,6 +577,24 @@ def last_refresh_run_by_kind(key, kind):
     }
 
 
+def refresh_attempt_count_since(key, kind, since_iso):
+    """Count of commodities_refresh_runs rows for this key/kind at or
+    after since_iso (ok or not) - commodities_engine.refresh_kind_
+    due()'s own retry cap (TASK 105B item 4: "1 original + up to 2
+    retries per commodity per week") counts every attempt of a kind
+    since the checkpoint, not just failed ones, so the cap is a hard
+    ceiling on total attempts regardless of why earlier ones failed."""
+    conn = _conn()
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM commodities_refresh_runs WHERE key = ? AND kind = ? AND at >= ?",
+            (key, kind, since_iso),
+        ).fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else 0
+
+
 def refresh_runs_since(since_iso):
     """Every refresh run at or after `since_iso` (an ISO timestamp) -
     used to sum this calendar month's cost without needing a second,

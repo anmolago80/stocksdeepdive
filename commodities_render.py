@@ -26,16 +26,20 @@ Switches (same {"1","true","yes","on"} truthy convention, same
                           (which specifically needed live re-evaluation
                           because build_sections() caches for 24h per
                           ticker; nothing here is cached that way).
-  COMMODITIES_AI_LIVE   - unset/false: no scheduled AI commentary calls
-                          run (commodities_engine.should_refresh_now()
-                          doesn't gate on this - the OWNER still sees
-                          commentary immediately after review). Also
-                          decides whether the PUBLIC page shows the
-                          tailwind/headwind/summary text at all - with
-                          it off, the public sees prices and charts
-                          with NO empty boxes where that text would go
-                          (see _render_commentary_block()'s own
-                          handling of ai_live=False)."""
+  COMMODITIES_AI_LIVE   - unset/false: no scheduled or early AI
+                          commentary calls run at all (TASK 105B
+                          Director fix, urgent: commodities_engine.
+                          submit_commodities_batch() reads this SAME
+                          env var itself, live at call time, via its
+                          own ai_live() - the OWNER's Admin Dashboard
+                          "Run commentary test" button is a separate,
+                          explicit action and stays live regardless).
+                          Also decides whether the PUBLIC page shows
+                          the tailwind/headwind/summary text at all -
+                          with it off, the public sees prices and
+                          charts with NO empty boxes where that text
+                          would go (see _render_commentary_block()'s
+                          own handling of ai_live=False)."""
 import os
 
 import commodities_config as cc

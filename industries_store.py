@@ -809,6 +809,24 @@ def last_refresh_run(industry_key):
     }
 
 
+def refresh_attempt_count_since(industry_key, since_iso):
+    """TASK 107 final round (Director-directed): how many refresh
+    ATTEMPTS (ok or not) this industry has made at or after
+    `since_iso` - industries_ai_engine._retries_exhausted()'s own
+    trailing-7-day retry cap, same shape as commodities_store.
+    refresh_attempt_count_since()."""
+    conn = _conn()
+    try:
+        row = conn.execute(
+            """SELECT COUNT(*) FROM industries_refresh_runs
+               WHERE industry_key = ? AND at >= ?""",
+            (industry_key, since_iso),
+        ).fetchone()
+    finally:
+        conn.close()
+    return int(row[0]) if row else 0
+
+
 def refresh_runs_since(since_iso):
     """Every refresh run at or after `since_iso` - used by the admin
     panel's own per-run detail (ai_usage_store.usage_by_feature_this_
