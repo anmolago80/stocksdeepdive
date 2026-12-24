@@ -96,22 +96,6 @@ COMMODITIES = [
         "search_words": ["thermal coal price", "Newcastle coal", "coal power demand"],
     },
     {
-        # TASK 105B (Director-directed, urgent): coking/metallurgical
-        # coal (steelmaking), distinct from thermal_coal (power-station
-        # coal) above. HCC=F (CME Hard Coking Coal futures) is the
-        # candidate Yahoo ticker - same "no company-share proxy"
-        # convention as iron_ore/thermal_coal: if it has no good data
-        # on Railway, this commodity shows "Price not available" via
-        # fetch_commodity_prices()'s existing graceful fallback, never
-        # falls back to any single producer's own share price. Owner:
-        # verify HCC=F live via the Admin Dashboard's own "Check
-        # prices" test after this deploys.
-        "key": "met_coal", "name": "Met coal", "group": "energy",
-        "unit": "US$ per tonne", "yahoo_ticker": "HCC=F",
-        "proxy_ticker": None, "proxy_name": None,
-        "search_words": ["metallurgical coal price", "coking coal steelmaking", "coking coal supply"],
-    },
-    {
         "key": "uranium", "name": "Uranium", "group": "battery_nuclear",
         "unit": "US$ per pound", "yahoo_ticker": None,
         "proxy_ticker": "URA", "proxy_name": "Global X Uranium ETF",
@@ -248,22 +232,6 @@ EXPOSURE = {
         ],
         "hurts": [],
     },
-    "met_coal": {
-        "helps": [
-            {"ticker": "BHP.AX", "name": "BHP",
-             "reason": "A major Australian coking coal producer through its Queensland joint-venture mines."},
-            {"ticker": "WHC.AX", "name": "Whitehaven Coal",
-             "reason": "Mostly thermal coal, but also mines and develops metallurgical coal."},
-            {"ticker": "CRN.AX", "name": "Coronado Global Resources",
-             "reason": "A pure-play Australian and US metallurgical (coking) coal producer."},
-            {"ticker": "SMR.AX", "name": "Stanmore Resources",
-             "reason": "A pure-play Australian metallurgical (coking) coal producer."},
-        ],
-        "hurts": [
-            {"ticker": "BSL.AX", "name": "BlueScope Steel",
-             "reason": "Coking coal is a major, direct input cost for its steelmaking operations."},
-        ],
-    },
     "uranium": {
         "helps": [
             {"ticker": "PDN.AX", "name": "Paladin Energy",
@@ -337,10 +305,6 @@ STARTING_NOTES = {
     "thermal_coal": {
         "tailwind": "Few new mines are being financed.",
         "headwind": "Renewables and gas are replacing it in power.",
-    },
-    "met_coal": {
-        "tailwind": "Steel demand in India and Asia; limited new mine supply.",
-        "headwind": "Weak Chinese steel output; steelmakers shifting to electric furnaces.",
     },
     "uranium": {
         "tailwind": "Reactor restarts and life extensions lift demand.",
