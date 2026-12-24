@@ -162,8 +162,12 @@ def _what_changed_html(lang, now=None):
 def _commodity_price_line_html(key, lang):
     stats = ce.price_stats(key)
     if not stats["available"]:
+        text = (
+            _t("price_not_available_stale", lang, date=stats["last_price_date"])
+            if stats.get("reason") == "stale" else _t("price_not_available", lang)
+        )
         return (
-            f"<span style='font-size:16px;color:#9db0c6'>{_t('price_not_available', lang)}</span>", None
+            f"<span style='font-size:16px;color:#9db0c6'>{text}</span>", None
         )
     price_html = (
         f"<span style='font-size:22px;font-weight:700'>{_fmt_price(stats['latest_price'])}</span>"
@@ -403,7 +407,21 @@ def render_full_view(key, lang="en"):
 
     stats = ce.price_stats(key)
     if not stats["available"]:
-        st.warning(_t("price_not_available", lang))
+        # TASK 105C (Director-directed, 24 Dec 2026): a stale price (real
+        # data on file, just too old) still shows the chart below - its
+        # own line already stops at the real last-fetched date, never
+        # fabricated further, which is exactly the honest signal that
+        # caught this bug in the first place (see the owner's own live-
+        # evidence screenshot: the chart line's gap, not the numbers,
+        # is what showed something was wrong). Only the numeric tiles
+        # (price/1-month/1-year/range) are suppressed - those would be
+        # comparing a months-old price against itself, not a real move.
+        text = (
+            _t("price_not_available_stale", lang, date=stats["last_price_date"])
+            if stats.get("reason") == "stale" else _t("price_not_available", lang)
+        )
+        st.warning(text)
+        _render_price_chart(key, commodity, lang)
     else:
         aud = ce.aud_price(stats["latest_price"])
         tiles = [

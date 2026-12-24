@@ -34540,6 +34540,7 @@ def _run_commodities_admin_price_check():
     docstring) must say so plainly here too, not just on the public
     page - with the underlying raw detail kept alongside for
     diagnosis. Returns {"rows": [...], "run_at_utc": "..."}."""
+    import commodities_engine
     rows = []
     for commodity in commodities_config.COMMODITIES:
         key = commodity["key"]
@@ -34548,15 +34549,31 @@ def _run_commodities_admin_price_check():
             rows.append({
                 "key": key, "name": commodity["name"], "ticker_used": None,
                 "is_proxy": False, "latest_date": None, "latest_price": None,
-                "gap": "Never fetched yet.",
+                "gap": "Never fetched yet.", "stale": False,
             })
             continue
         detail = row.get("error") or (None if row.get("latest_daily_price") is not None else "no price value on file")
-        gap = f"Price not available ({detail})" if detail else None
+        # TASK 105C (Director-directed, 24 Dec 2026): same staleness
+        # threshold commodities_engine.price_stats() itself uses (the
+        # one place that decides "stale") - a real price on file that's
+        # too old to trust is flagged here too, not just on the public
+        # page, so "Check prices" never shows a date without saying
+        # whether it's actually too old to be live.
+        age_days = commodities_engine.price_age_days(row.get("latest_daily_date"))
+        stale = (
+            detail is None and age_days is not None
+            and age_days > commodities_engine.COMMODITIES_STALE_PRICE_DAYS
+        )
+        if stale:
+            gap = f"Price not available (last price {row.get('latest_daily_date')}, {age_days}d old)"
+        elif detail:
+            gap = f"Price not available ({detail})"
+        else:
+            gap = None
         rows.append({
             "key": key, "name": commodity["name"], "ticker_used": row.get("ticker_used"),
             "is_proxy": row.get("is_proxy"), "latest_date": row.get("latest_daily_date"),
-            "latest_price": row.get("latest_daily_price"), "gap": gap,
+            "latest_price": row.get("latest_daily_price"), "gap": gap, "stale": stale,
         })
     return {"rows": rows, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
 
@@ -34605,10 +34622,11 @@ def _commodities_admin_price_csv(rows):
     import io as _io
     buf = _io.StringIO()
     writer = _csv.writer(buf)
-    writer.writerow(["Key", "Name", "Ticker used", "Is proxy", "Latest date", "Latest price", "Gap"])
+    writer.writerow(["Key", "Name", "Ticker used", "Is proxy", "Latest date", "Latest price", "Stale", "Gap"])
     for r in rows:
         writer.writerow([r["key"], r["name"], r.get("ticker_used") or "", r.get("is_proxy"),
-                          r.get("latest_date") or "", r.get("latest_price"), r.get("gap") or ""])
+                          r.get("latest_date") or "", r.get("latest_price"), r.get("stale", False),
+                          r.get("gap") or ""])
     return buf.getvalue()
 
 
@@ -34673,12 +34691,13 @@ def _render_commodities_admin_test_panel():
             f"<td>{r['name']}</td><td>{r.get('ticker_used') or '-'}</td>"
             f"<td>{'Proxy' if r.get('is_proxy') else 'Direct'}</td>"
             f"<td>{r.get('latest_date') or '-'}</td><td>{r.get('latest_price') if r.get('latest_price') is not None else '-'}</td>"
+            f"<td>{'STALE' if r.get('stale') else 'fresh' if r.get('latest_date') else '-'}</td>"
             f"<td>{r.get('gap') or 'OK'}</td>"
             "</tr>"
             for r in _price_result["rows"]
         ]
         st.markdown(_sdd_table(
-            ["Commodity", "Ticker used", "Direct/proxy", "Latest date", "Latest price", "Gap"], _rows_html,
+            ["Commodity", "Ticker used", "Direct/proxy", "Latest date", "Latest price", "Stale", "Gap"], _rows_html,
         ), unsafe_allow_html=True)
 
     if st.button("Run commentary test (Gold, Copper, Brent oil)",
@@ -38686,6 +38705,27 @@ def page_admin_dashboard():
     st.markdown("---")
     _render_screen_import_admin()
 
+    # --- INTERRUPTED JOBS BANNER (TASK 110, Director-directed, urgent,
+    # 24 Dec 2026) - see scheduler_engine.interrupted_jobs_banner_items()'s
+    # own docstring. Only ever shows a job that's genuinely stuck (started,
+    # not cleared, lock not live) - a job that's actively running right
+    # now never appears here, and this whole block renders nothing on a
+    # normal night. -----------------------------------------------------
+    try:
+        import scheduler_engine
+        _interrupted_jobs = scheduler_engine.interrupted_jobs_banner_items()
+    except Exception:
+        _interrupted_jobs = []
+    if _interrupted_jobs:
+        st.markdown("---")
+        st.markdown("### Interrupted jobs")
+        for _ij in _interrupted_jobs:
+            st.warning(
+                f"**{_ADMIN_JOB_LABELS.get(_ij['job'], _ij['job'])}** started at "
+                f"{_admin_fmt_dt(_ij['started_at']) or _ij['started_at']} UTC and never "
+                f"finished - {_ij['what_is_left']}."
+            )
+
     # --- NIGHTLY JOBS - LAST RUN --------------------------------------
     st.markdown("---")
     st.markdown("### Nightly jobs - last run")
@@ -38725,6 +38765,36 @@ def page_admin_dashboard():
                 f":red[**Scheduler may be stuck**] - last tick {_hb_age / 60:.0f} "
                 "min ago (expected every few minutes). A redeploy restarts it."
             )
+
+        # TASK 110 (Director-directed, urgent, 24 Dec 2026): owner-only
+        # "Run Top 200 job now" - queues Top 100 (then Rising Stars +
+        # support levels as normal, via the EXISTING trigger chain) for
+        # the latest completed scan, without waiting for tonight's own
+        # 23:00 UTC trigger. Same two-step confirm pattern as TASK 108B's
+        # own admin cost-confirm flow above (_ts2_full_estimate_tickers)
+        # - see scheduler_engine.queue_top100_job_now()'s own docstring
+        # for exactly what it refuses on (a live lock, an abandoned
+        # worker, or a latest scan that isn't fully saved yet).
+        if st.button("Run Top 200 job now", key="admin_queue_top100_btn"):
+            st.session_state["_admin_queue_top100_pending"] = True
+        if st.session_state.get("_admin_queue_top100_pending"):
+            st.warning(
+                "Queues the Top 200 selection job for the latest completed scan "
+                "(then Rising Stars and support levels run as normal). Refused "
+                "while a scan or the Top 200 job is currently running."
+            )
+            if st.button("Confirm and queue", key="admin_queue_top100_confirm_btn"):
+                if not ai_gate.is_owner(paywall_engine.current_user_email()):
+                    st.error("This action isn't available.")
+                else:
+                    import scheduler_engine as _se_queue
+                    _queued_ok, _queued_detail = _se_queue.queue_top100_job_now(_se_queue._cfg())
+                    if _queued_ok:
+                        st.success(f"Top 200 job queued for {_queued_detail} - it will "
+                                   "run on the scheduler's next tick.")
+                    else:
+                        st.warning(f"Not queued: {_queued_detail}")
+                del st.session_state["_admin_queue_top100_pending"]
 
     # --- TOP 100 SCORING COST (honest cost accounting, 1 Oct 2026,
     # owner-directed) - last-7-days cost from top100_ingest_log, the

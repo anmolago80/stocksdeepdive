@@ -33,6 +33,15 @@ COMMODITIES_MONTHLY_CAP_USD = 2.00
 MAX_HEADLINES_PER_REFRESH = 30
 HEADLINE_WINDOW_DAYS = 30
 WEEKLY_MOVE_EARLY_REFRESH_PCT = 0.10
+# TASK 105C (Director-directed, 24 Dec 2026, live evidence: Thermal coal's
+# futures ticker (MTF=F) stopped updating - the page kept showing its last
+# known price/1m/1y figures as if current, with the chart line itself
+# the only honest signal anything was wrong). A commodity's latest saved
+# price older than this many days is treated as not available at all,
+# everywhere price_stats() is read from (public cards/full view, the AI
+# refresh context, the admin price check) - a single threshold, checked
+# in one place.
+COMMODITIES_STALE_PRICE_DAYS = 10
 
 
 def _now():
@@ -130,17 +139,44 @@ def aud_price(usd_price):
         return None
 
 
-def price_stats(key):
+def price_age_days(latest_daily_date, now=None):
+    """Whole days between `latest_daily_date` (a "YYYY-MM-DD" string)
+    and `now` (defaults to the real current UTC time) - the single
+    staleness calculation price_stats()/the admin price check both use,
+    so there is exactly one place that ever decides what "stale" means.
+    None if `latest_daily_date` is falsy/unparsable."""
+    if not latest_daily_date:
+        return None
+    try:
+        latest = datetime.datetime.strptime(latest_daily_date, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+    now = now or _now()
+    return (now.date() - latest).days
+
+
+def price_stats(key, now=None):
     """{"available": True, "latest_price", "latest_date", "ticker_used",
     "is_proxy", "proxy_name", "m1_pct", "y1_pct", "range_position_pct",
     "range_low", "range_high"} or {"available": False, "reason": "Price
-    not available"} - the ONE shape every caller (overview cards, full
-    view, admin panel) reads instead of touching commodities_store
-    directly."""
+    not available"} (no row/a saved error/no price value at all) or
+    {"available": False, "reason": "stale", "last_price_date": "..."}
+    (TASK 105C, Director-directed, 24 Dec 2026: a real price IS on file,
+    but it's more than COMMODITIES_STALE_PRICE_DAYS old - the futures/
+    proxy ticker stopped updating, same live-evidence incident as this
+    task's own module comment above) - the ONE shape every caller
+    (overview cards, full view, the AI refresh context, admin panel)
+    reads instead of touching commodities_store directly. A stale
+    result never computes m1/y1/range - those would be comparing a
+    months-old price against itself, not a real move."""
     commodity = cc.COMMODITIES_BY_KEY.get(key)
     row = store.get_prices(key)
     if not row or row.get("error") or row.get("latest_daily_price") is None:
         return {"available": False, "reason": "Price not available"}
+
+    age_days = price_age_days(row.get("latest_daily_date"), now=now)
+    if age_days is not None and age_days > COMMODITIES_STALE_PRICE_DAYS:
+        return {"available": False, "reason": "stale", "last_price_date": row["latest_daily_date"]}
 
     weekly_prices = row["weekly_prices"] or []
     if len(weekly_prices) < 2:

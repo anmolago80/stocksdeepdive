@@ -278,6 +278,63 @@ def _save_state(state):
         pass
 
 
+def _mark_job_started(job_name, key, now, **extra):
+    """TASK 110 (Director-directed, urgent, 24 Dec 2026): records that
+    `job_name`'s current attempt, for `key` (a scan_day or checkpoint
+    string - whatever that job's own completion marker is keyed by),
+    began at `now` - cleared only by _clear_job_started() once the job
+    actually finishes without raising. A process killed mid-job leaves
+    this set with nothing to clear it, which is exactly the signal
+    interrupted_jobs_banner_items() and (for "nightly" specifically)
+    _nightly_tail_due() read back to detect an interrupted run that
+    hasn't been resumed yet."""
+    state = _load_state()
+    started = state.get("job_started_at") or {}
+    started[job_name] = {"key": key, "at": now.isoformat(), **extra}
+    state["job_started_at"] = started
+    _save_state(state)
+
+
+def _clear_job_started(job_name):
+    """Pairs with _mark_job_started() - called once a job's own
+    completion marker is persisted (the same success-only moment every
+    _run_*_job_if_due() already marks last_X_date/X_pending_for), so a
+    job that actually finished never shows as 'interrupted'."""
+    state = _load_state()
+    started = state.get("job_started_at") or {}
+    if job_name in started:
+        started.pop(job_name, None)
+        state["job_started_at"] = started
+        _save_state(state)
+
+
+def _job_lock_is_live(job_name):
+    """True if `job_name`'s lock is currently held by a holder whose
+    heartbeat is still fresh (i.e. a job that's genuinely running right
+    now) - the SAME staleness rule _acquire_job_lock() itself uses, but
+    read-only: never creates, reclaims, or deletes the lock file. Used
+    by interrupted_jobs_banner_items() and queue_top100_job_now() to
+    tell "actively running" apart from "stuck" without any side effect
+    on the lock itself."""
+    path = _lock_path(job_name)
+    if not os.path.exists(path):
+        return False
+    payload = _read_lock_payload(path)
+    if payload is None:
+        try:
+            mtime_age = time.time() - os.path.getmtime(path)
+        except OSError:
+            return False
+        return mtime_age <= _JOB_LOCK_HEARTBEAT_STALE_SECONDS
+    age = time.time() - float(payload["heartbeat"])
+    holder_boot_id = payload.get("boot_id")
+    if age > _JOB_LOCK_HEARTBEAT_STALE_SECONDS:
+        return False
+    if holder_boot_id != _BOOT_ID and age > _JOB_LOCK_FOREIGN_BOOT_STALE_SECONDS:
+        return False
+    return True
+
+
 # URGENT Commit 1 (27 Sep 2026, owner-reported): the rate-limit circuit
 # breaker's own cool-down (see nightly_scan.RateLimitCircuitBreaker's
 # own docstring for what trips it, and _run_nightly()'s per-universe
@@ -1359,7 +1416,17 @@ def _run_quality_v2_refresh_tick(log, abandoned_status=None, abandoned_info=None
             _save_state(done_state)
 
 
-def _run_nightly(cfg, log, run_night=None, cancel_event=None):
+def _run_nightly(cfg, log, run_night=None, cancel_event=None, skip_full_scan_for=None):
+    """`skip_full_scan_for` (TASK 110, Director-directed, urgent, 24 Dec
+    2026): optional set of universe names already fully scanned and
+    saved tonight (via an earlier, interrupted attempt for this same
+    run_night) - the per-universe loop below skips the real scan call
+    for these and reads their already-saved rows back instead, so
+    _nightly_tail_due()'s own resume call can finish the reprice pass
+    and post-scan steps without re-scanning anything or risking a
+    duplicate alert notification for a universe whose alerts already
+    fired in the original attempt. None (every caller before this
+    existed) is byte-identical to before - nothing is ever skipped."""
     import nightly_scan
     import scanner_engine
 
@@ -1508,6 +1575,27 @@ def _run_nightly(cfg, log, run_night=None, cancel_event=None):
         if cancel_event is not None and cancel_event.is_set():
             log(f"[scheduler] cancelled before {universe} (abandoned worker asked to stop)")
             break
+        # TASK 110 (Director-directed, urgent, 24 Dec 2026): resuming an
+        # interrupted run (see _nightly_tail_due()) - this universe was
+        # already fully scanned and saved for tonight, so skip the real
+        # scan call and feed its already-saved rows into the sector
+        # top-up pool instead. Its snapshot/alert/insider-refresh steps
+        # already ran in the original attempt - never repeated here, so
+        # an alert never fires twice for the same hit.
+        if skip_full_scan_for and universe in skip_full_scan_for:
+            log(f"[scheduler] {universe}: already saved for {run_night} "
+                f"(resuming an interrupted run) - skipping re-scan")
+            try:
+                import scan_store
+                _saved = scan_store.load_scan(universe, allow_private=True)
+            except Exception:
+                _saved = None
+            if _saved and _saved.get("rows"):
+                _tickers_scanned_tonight.extend(
+                    r.get("Ticker") for r in _saved["rows"] if r.get("Ticker"))
+                if _saved.get("attention_lite"):
+                    _lite_universes_scanned_tonight.append(universe)
+            continue
         _scan_started_at = time.time()
         try:
             if universe == nightly_scan.IMPORTED_UNIVERSE:
@@ -2286,18 +2374,36 @@ def _run_commodities_job_if_due(state, now, log, log_error=None):
     if not _commodities_trigger_due(state, now):
         return
     today = now.strftime("%Y-%m-%d")
+    # TASK 110 (Director-directed, urgent, 24 Dec 2026): same attempts-
+    # cap shape _run_rising_stars_job_if_due() already uses - a run that
+    # dies mid-job leaves last_commodities_date unset, so its own lock's
+    # stale-heartbeat self-heal would otherwise let it retry unboundedly
+    # many times across one day; this caps it at _DAILY_JOB_RETRY_CAP,
+    # same as every other once-a-night job.
+    _commodities_attempts = state.get("commodities_attempts", {})
+    _n_commodities_today = _commodities_attempts.get(today, 0)
+    if _n_commodities_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Commodities for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
     if not _acquire_job_lock("commodities", log):
         log("[scheduler] Commodities job skipped - another process already holds the lock")
         return
     try:
+        state = _load_state()
+        state["commodities_attempts"] = {today: _n_commodities_today + 1}
+        _save_state(state)
+        _mark_job_started("commodities", today, datetime.now(timezone.utc))
         import commodities_engine
-        log(f"[scheduler] Commodities job due for {today}")
+        log(f"[scheduler] Commodities job due for {today} "
+            f"[attempt {_n_commodities_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
         _record_job("commodities", log,
                     lambda lg: commodities_engine.run_nightly_job(now=now, log=lg),
                     log_error=log_error)
         state = _load_state()
         state["last_commodities_date"] = today
         _save_state(state)
+        _clear_job_started("commodities")
     except Exception as e:
         log_error(f"[scheduler] Commodities job failed: {e}")
     finally:
@@ -2337,18 +2443,32 @@ def _run_industries_ai_job_if_due(state, now, log, log_error=None):
     if not _industries_ai_trigger_due(state, now):
         return
     today = now.strftime("%Y-%m-%d")
+    # TASK 110 (Director-directed, urgent, 24 Dec 2026): same attempts-
+    # cap shape as every other once-a-night job.
+    _industries_ai_attempts = state.get("industries_ai_attempts", {})
+    _n_industries_ai_today = _industries_ai_attempts.get(today, 0)
+    if _n_industries_ai_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Industries AI for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
     if not _acquire_job_lock("industries_ai", log):
         log("[scheduler] Industries AI job skipped - another process already holds the lock")
         return
     try:
+        state = _load_state()
+        state["industries_ai_attempts"] = {today: _n_industries_ai_today + 1}
+        _save_state(state)
+        _mark_job_started("industries_ai", today, datetime.now(timezone.utc))
         import industries_ai_engine
-        log(f"[scheduler] Industries AI job due for {today}")
+        log(f"[scheduler] Industries AI job due for {today} "
+            f"[attempt {_n_industries_ai_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
         _record_job("industries_ai", log,
                     lambda lg: industries_ai_engine.run_nightly_ai_job(now=now, log=lg),
                     log_error=log_error)
         state = _load_state()
         state["last_industries_ai_date"] = today
         _save_state(state)
+        _clear_job_started("industries_ai")
     except Exception as e:
         log_error(f"[scheduler] Industries AI job failed: {e}")
     finally:
@@ -2386,18 +2506,32 @@ def _run_temp_setback_job_if_due(state, now, log, log_error=None):
     if not _temp_setback_trigger_due(state, now):
         return
     today = now.strftime("%Y-%m-%d")
+    # TASK 110 (Director-directed, urgent, 24 Dec 2026): same attempts-
+    # cap shape as every other once-a-night job.
+    _temp_setback_attempts = state.get("temp_setback_attempts", {})
+    _n_temp_setback_today = _temp_setback_attempts.get(today, 0)
+    if _n_temp_setback_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Temporary Setback Step 1 for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
     if not _acquire_job_lock("temp_setback", log):
         log("[scheduler] Temporary Setback job skipped - another process already holds the lock")
         return
     try:
+        state = _load_state()
+        state["temp_setback_attempts"] = {today: _n_temp_setback_today + 1}
+        _save_state(state)
+        _mark_job_started("temp_setback", today, datetime.now(timezone.utc))
         import temp_setback_engine
-        log(f"[scheduler] Temporary Setback Step 1 job due for {today}")
+        log(f"[scheduler] Temporary Setback Step 1 job due for {today} "
+            f"[attempt {_n_temp_setback_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
         _record_job("temp_setback", log,
                     lambda lg: temp_setback_engine.run_step1_nightly(now=now, log=lg),
                     log_error=log_error)
         state = _load_state()
         state["last_temp_setback_date"] = today
         _save_state(state)
+        _clear_job_started("temp_setback")
     except Exception as e:
         log_error(f"[scheduler] Temporary Setback Step 1 job failed: {e}")
     finally:
@@ -2434,18 +2568,32 @@ def _run_temp_setback_ai_job_if_due(state, now, log, log_error=None):
     if not _temp_setback_ai_trigger_due(state, now):
         return
     today = now.strftime("%Y-%m-%d")
+    # TASK 110 (Director-directed, urgent, 24 Dec 2026): same attempts-
+    # cap shape as every other once-a-night job.
+    _temp_setback_ai_attempts = state.get("temp_setback_ai_attempts", {})
+    _n_temp_setback_ai_today = _temp_setback_ai_attempts.get(today, 0)
+    if _n_temp_setback_ai_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Temporary Setback AI for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
     if not _acquire_job_lock("temp_setback_ai", log):
         log("[scheduler] Temporary Setback AI job skipped - another process already holds the lock")
         return
     try:
+        state = _load_state()
+        state["temp_setback_ai_attempts"] = {today: _n_temp_setback_ai_today + 1}
+        _save_state(state)
+        _mark_job_started("temp_setback_ai", today, datetime.now(timezone.utc))
         import temp_setback_ai_engine
-        log(f"[scheduler] Temporary Setback Step 2 (AI) job due for {today}")
+        log(f"[scheduler] Temporary Setback Step 2 (AI) job due for {today} "
+            f"[attempt {_n_temp_setback_ai_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
         _record_job("temp_setback_ai", log,
                     lambda lg: temp_setback_ai_engine.run_nightly_ai_job(now=now, log=lg),
                     log_error=log_error)
         state = _load_state()
         state["last_temp_setback_ai_date"] = today
         _save_state(state)
+        _clear_job_started("temp_setback_ai")
     except Exception as e:
         log_error(f"[scheduler] Temporary Setback AI job failed: {e}")
     finally:
@@ -2490,18 +2638,36 @@ def _run_industries_job_if_due(state, now, log, log_error=None):
     import commodities_engine
 
     checkpoint = commodities_engine._most_recent_saturday_2300_utc(now)
+    _cp_key = checkpoint.isoformat()
+    # TASK 110 (Director-directed, urgent, 24 Dec 2026): same attempts-
+    # cap shape as every other once-a-night job - keyed by the weekly
+    # checkpoint itself (same key last_industries_checkpoint already
+    # uses), not by wall-clock day, since this job's own due-ness is
+    # weekly, not daily.
+    _industries_attempts = state.get("industries_attempts", {})
+    _n_industries_today = _industries_attempts.get(_cp_key, 0)
+    if _n_industries_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Industries for checkpoint {_cp_key} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
     if not _acquire_job_lock("industries", log):
         log("[scheduler] Industries job skipped - another process already holds the lock")
         return
     try:
+        state = _load_state()
+        state["industries_attempts"] = {_cp_key: _n_industries_today + 1}
+        _save_state(state)
+        _mark_job_started("industries", _cp_key, datetime.now(timezone.utc))
         import industries_job
-        log(f"[scheduler] Industries job due for checkpoint {checkpoint.isoformat()}")
+        log(f"[scheduler] Industries job due for checkpoint {checkpoint.isoformat()} "
+            f"[attempt {_n_industries_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
         _record_job("industries", log,
                     lambda lg: industries_job.run_nightly_job(now=now, log=lg),
                     log_error=log_error)
         state = _load_state()
         state["last_industries_checkpoint"] = checkpoint.isoformat()
         _save_state(state)
+        _clear_job_started("industries")
     except Exception as e:
         log_error(f"[scheduler] Industries job failed: {e}")
     finally:
@@ -2549,6 +2715,10 @@ def _run_rising_stars_job_if_due(state, now, cfg, log, log_error=None):
         state = _load_state()
         state["rising_stars_attempts"] = {_rs_scan_day: _n_rs_today + 1}
         _save_state(state)
+        # TASK 110 (Director-directed, urgent, 24 Dec 2026): this job
+        # already has the correct attempts-cap/safe-marking-order shape -
+        # only the started/cleared banner tracking is new here.
+        _mark_job_started("rising_stars", _rs_scan_day, datetime.now(timezone.utc))
         log(f"[scheduler] Rising Stars due for {_rs_scan_day} "
             f"[attempt {_n_rs_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
         import nightly_scan
@@ -2558,6 +2728,7 @@ def _run_rising_stars_job_if_due(state, now, cfg, log, log_error=None):
         state = _load_state()
         state["last_rising_stars_date"] = _rs_scan_day
         _save_state(state)
+        _clear_job_started("rising_stars")
     except Exception as e:
         log_error(f"[scheduler] Rising Stars job failed: {e}")
     finally:
@@ -3072,6 +3243,119 @@ def _universes_missing_today(cfg, ref_day):
             missing.append(u)
     missing.sort(key=lambda u: _scan_priority_key(u, cfg["universe_cadence"]))
     return missing
+
+
+def _nightly_tail_due(state, now, cfg):
+    """TASK 110 (Director-directed, urgent, 24 Dec 2026): (scan_day,
+    universes) if a nightly run for `scan_day` was started (_mark_job_
+    started("nightly", ...)) but never completed (_clear_job_started
+    never ran), AND every universe it was asked to cover is already
+    saved (_universes_missing_today returns nothing) - the 24 Dec
+    incident: all 10 due universes saved, but the process died later,
+    mid-reprice-pass, so neither _mark_top100_pending() nor _clear_job_
+    started() ever ran, and the EXISTING catch-up block above has
+    nothing missing to notice.
+
+    None whenever anything is still missing - the existing catch-up
+    block (unchanged) is already correctly retrying those, and will
+    itself call _mark_top100_pending()/_clear_job_started() once it
+    succeeds; this function deliberately does not fire in that case,
+    so the two mechanisms never double up on the same scan_day in the
+    same tick. None also when there's simply nothing started (the
+    normal case, every night)."""
+    rec = (state.get("job_started_at") or {}).get("nightly")
+    if not rec:
+        return None
+    scan_day = rec.get("key")
+    universes = rec.get("universes") or []
+    if not scan_day or not universes:
+        return None
+    if _universes_missing_today(cfg, scan_day):
+        return None
+    return scan_day, universes
+
+
+_INTERRUPTIBLE_JOB_NAMES = (
+    "nightly", "top100", "rising_stars", "commodities", "industries",
+    "industries_ai", "temp_setback", "temp_setback_ai",
+)
+
+_INTERRUPTED_JOB_WHAT_IS_LEFT = {
+    "nightly": "resuming remaining universes and/or the reprice pass",
+}
+_INTERRUPTED_JOB_WHAT_IS_LEFT_DEFAULT = "will retry automatically on the next scheduler tick"
+
+
+def interrupted_jobs_banner_items(state=None, now=None):
+    """TASK 110 (Director-directed, urgent, 24 Dec 2026): Admin Dashboard
+    banner data - one item per job that _mark_job_started() marked
+    started but _clear_job_started() never cleared, AND whose own lock
+    is NOT currently live (i.e. genuinely stuck - a job that's actively
+    running right now, with a fresh heartbeat, is just busy, not
+    interrupted). Returns [] when nothing is stuck, same shape whether
+    that's because every job finished normally or because this process
+    just booted with an empty state file.
+
+    `state`/`now` (test seams): default to _load_state()/the real
+    current UTC time for every real caller (the Admin Dashboard page
+    itself)."""
+    state = state if state is not None else _load_state()
+    started = state.get("job_started_at") or {}
+    items = []
+    for job_name in _INTERRUPTIBLE_JOB_NAMES:
+        rec = started.get(job_name)
+        if not rec:
+            continue
+        if _job_lock_is_live(job_name):
+            continue
+        items.append({
+            "job": job_name,
+            "started_at": rec.get("at"),
+            "what_is_left": _INTERRUPTED_JOB_WHAT_IS_LEFT.get(
+                job_name, _INTERRUPTED_JOB_WHAT_IS_LEFT_DEFAULT),
+        })
+    return items
+
+
+def queue_top100_job_now(cfg, log=print):
+    """TASK 110 (Director-directed, urgent, 24 Dec 2026): the Admin
+    Dashboard's owner-only "Run Top 200 job now" button - queues the
+    Top 100 job (which itself then triggers Rising Stars/support
+    levels, exactly as a normal nightly completion does) for the
+    latest scan, WITHOUT waiting for tonight's own 23:00 UTC due-scan
+    trigger. Returns (True, scan_day) once queued, or (False, reason)
+    if refused:
+      - an abandoned nightly worker is still alive (same check the
+        due-scan/catch-up blocks use before ever starting a new
+        attempt);
+      - the "nightly" or "top100" lock is currently live (a scan or
+        Top 100 run is genuinely in progress right now - this button
+        is for queueing one, not interrupting one);
+      - the latest scan (state["last_scan_date"]) still has universes
+        missing per _universes_missing_today() - queueing Top 100
+        against an incomplete scan would just reproduce the exact
+        24 Dec incident this task fixes, so this button refuses rather
+        than silently selecting from a partial pool.
+    Never touches scan_attempts/job_started_at itself - the resulting
+    top100_pending_for is picked up by the EXISTING _top100_trigger_
+    due()/_run_top100_job_if_due() machinery (own lock, own attempts
+    cap, own started/cleared tracking) on the very next scheduler
+    tick, same as any other way Top 100 becomes due."""
+    if _abandoned_worker_status("nightly")[0] == "alive":
+        return False, "a nightly scan worker is still finishing - try again shortly"
+    if _job_lock_is_live("nightly"):
+        return False, "a nightly scan is currently running - try again once it finishes"
+    if _job_lock_is_live("top100"):
+        return False, "the Top 100 job is currently running - try again once it finishes"
+    state = _load_state()
+    scan_day = state.get("last_scan_date")
+    if not scan_day:
+        return False, "no scan has been recorded yet - nothing to queue Top 100 from"
+    if _universes_missing_today(cfg, scan_day):
+        return False, f"the latest scan ({scan_day}) isn't fully saved yet - nothing to queue"
+    _mark_top100_pending(scan_day, datetime.now(timezone.utc), "manual")
+    log(f"[scheduler] Top 100 for {scan_day} queued manually via the Admin Dashboard")
+    return True, scan_day
 
 
 _PINNED_MISSED_PIN_SAFETY_NET_DAYS = 9
@@ -4342,6 +4626,10 @@ def _run_top100_job_if_due(state, now, cfg, log, log_error=None):
         state = _load_state()
         state["top100_attempts"] = {_t100_scan_day: _n_t100_today + 1}
         _save_state(state)
+        # TASK 110 (Director-directed, urgent, 24 Dec 2026): this job
+        # already has the correct attempts-cap/safe-marking-order shape -
+        # only the started/cleared banner tracking is new here.
+        _mark_job_started("top100", _t100_scan_day, datetime.now(timezone.utc))
         log(f"[scheduler] Top 100 due for {_t100_scan_day} (nightly finished "
             f"{_t100_finished_at} UTC, hour gate {cfg['top100_hour']}) "
             f"[attempt {_n_t100_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
@@ -4365,6 +4653,7 @@ def _run_top100_job_if_due(state, now, cfg, log, log_error=None):
         # only the latest" convention top100_pending_for itself uses).
         state["rising_stars_pending_for"] = _t100_scan_day
         _save_state(state)
+        _clear_job_started("top100")
     except Exception as e:
         log_error(f"[scheduler] Top 100 job failed: {e}")
     finally:
@@ -4547,6 +4836,19 @@ def _loop(log):
                                 state["scan_attempts"] = {today: n_today + 1}
                                 state["last_scan_date"] = today
                                 _save_state(state)
+                                # TASK 110 (Director-directed, urgent, 24
+                                # Dec 2026): records this attempt as
+                                # "started" BEFORE _run_nightly() runs -
+                                # _nightly_tail_due() reads this back on a
+                                # later tick if the process dies before
+                                # _clear_job_started() below ever runs,
+                                # e.g. mid-reprice-pass after every due
+                                # universe already saved (the 24 Dec
+                                # incident this task fixes - the EXISTING
+                                # catch-up block below has nothing missing
+                                # to resume in that case, so nothing else
+                                # would ever notice).
+                                _mark_job_started("nightly", today, datetime.now(timezone.utc), universes=due)
                                 log(f"[scheduler] starting nightly scans ({', '.join(due)}) "
                                     f"[attempt {n_today + 1}/3 today]")
                                 _record_job(
@@ -4563,6 +4865,7 @@ def _loop(log):
                                 # same tick, a moment apart) - see
                                 # _mark_top100_pending()'s own docstring.
                                 _mark_top100_pending(today, datetime.now(timezone.utc), "completed")
+                                _clear_job_started("nightly")
                             except TimeoutError:
                                 # Audit fixes Commit 3: the lock is
                                 # deliberately NOT released below on a
@@ -4716,6 +5019,26 @@ def _loop(log):
                                         state["scan_attempts"] = {today: n_today + 1}
                                     state["last_scan_date"] = today
                                     _save_state(state)
+                                    # TASK 110 (Director-directed, urgent,
+                                    # 24 Dec 2026): the ORIGINAL due-scan
+                                    # for ref_night (whenever it ran) already
+                                    # recorded the FULL due-universe list for
+                                    # that night via its own _mark_job_
+                                    # started() call - preserve that list
+                                    # rather than shrinking it to just
+                                    # `eligible` (this catch-up's own subset),
+                                    # since _nightly_tail_due()'s own resume
+                                    # call needs the FULL list to compute the
+                                    # reprice pass's exclusion set correctly.
+                                    # Only falls back to `eligible` alone if
+                                    # no such record exists at all (e.g. a
+                                    # catch-up for a night whose own due-scan
+                                    # attempt predates this feature).
+                                    _existing_started = (_load_state().get("job_started_at") or {}).get("nightly")
+                                    if not (_existing_started and _existing_started.get("key") == ref_night
+                                            and _existing_started.get("universes")):
+                                        _mark_job_started("nightly", ref_night, datetime.now(timezone.utc),
+                                                           universes=eligible)
                                     attempt_note = (
                                         f"[attempt {n_today + 1}/3 today]" if counts_against_cap
                                         else "[nothing servable - uncapped]"
@@ -4744,6 +5067,7 @@ def _loop(log):
                                     # see _mark_top100_pending()'s own
                                     # docstring.
                                     _mark_top100_pending(ref_night, datetime.now(timezone.utc), "completed")
+                                    _clear_job_started("nightly")
                                 except TimeoutError:
                                     # Audit fixes Commit 3: same reasoning
                                     # as the due-scan block above - keep
@@ -4761,6 +5085,62 @@ def _loop(log):
                             else:
                                 log("[scheduler] catch-up scan skipped - another "
                                     "process already holds the lock")
+
+                # TASK 110 (Director-directed, urgent, 24 Dec 2026):
+                # resume an interrupted nightly run whose tail (reprice
+                # pass, post-scan steps, _mark_top100_pending()) never
+                # ran - see _nightly_tail_due()'s own docstring for
+                # exactly why the catch-up block above can't notice this
+                # case (nothing missing, so it never fires). Shares the
+                # SAME "nightly" lock and scan_attempts budget as the
+                # due-scan/catch-up blocks above - together still capped
+                # at 3 real nightly-scan attempts per UTC day.
+                _tail = _nightly_tail_due(state, now, cfg) if _abandoned_status != "alive" else None
+                if _tail is not None:
+                    _tail_scan_day, _tail_universes = _tail
+                    _tail_attempts = state.get("scan_attempts", {})
+                    _n_tail_today = _tail_attempts.get(today, 0)
+                    if _n_tail_today < 3:
+                        if _acquire_job_lock("nightly", log):
+                            _tail_cancel_event = threading.Event()
+                            _tail_timed_out = False
+                            try:
+                                state["scan_attempts"] = {today: _n_tail_today + 1}
+                                _save_state(state)
+                                log(f"[scheduler] resuming interrupted nightly run for "
+                                    f"{_tail_scan_day} [attempt {_n_tail_today + 1}/3 today] - "
+                                    f"every due universe already saved, finishing the reprice "
+                                    f"pass and post-scan steps")
+                                _record_job(
+                                    "nightly", log,
+                                    lambda lg: _run_nightly(
+                                        {**cfg, "universes": _tail_universes}, lg,
+                                        run_night=_tail_scan_day, cancel_event=_tail_cancel_event,
+                                        skip_full_scan_for=set(_tail_universes)),
+                                    cancel_event=_tail_cancel_event, log_error=_log_error,
+                                )
+                                # Point 2 of the Director's fix: even
+                                # though nothing was missing, the ORIGINAL
+                                # attempt never reached _mark_top100_
+                                # pending() - this resume's own successful
+                                # completion queues Top 100 (and, via its
+                                # own trigger, Rising Stars/support levels)
+                                # exactly as a normal completion would,
+                                # with a distinct "interrupted" reason so
+                                # the Admin Dashboard/logs can tell this
+                                # apart from an ordinary finish.
+                                _mark_top100_pending(_tail_scan_day, datetime.now(timezone.utc), "interrupted")
+                                _clear_job_started("nightly")
+                            except TimeoutError:
+                                _tail_timed_out = True
+                                _mark_top100_pending(_tail_scan_day, datetime.now(timezone.utc), "timeout")
+                                raise
+                            finally:
+                                if not _tail_timed_out:
+                                    _release_job_lock("nightly")
+                        else:
+                            log("[scheduler] interrupted nightly run resume skipped - "
+                                "another process already holds the lock")
 
                 # Audit fixes Commit 3 (30 Sep 2026, owner-directed): queued
                 # Rescan-now - see _run_queued_rescan_tick()'s own docstring
