@@ -34580,6 +34580,26 @@ def _run_commodities_admin_commentary_test():
     return {"results": results, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
 
 
+def _run_commodities_admin_refresh_all():
+    """TASK 109 (Director-directed, 24 Dec 2026) - "Refresh all
+    commodities now": the SAME commodities_engine.run_commodity_
+    refresh() the existing 3-key commentary test already uses, just
+    for every configured commodity. Still enforced by under_monthly_
+    cap() per call (unchanged), still works whether or not
+    COMMODITIES_AI_LIVE is set (run_commodity_refresh() never checks
+    it - only the scheduled/batch path does). Returns {"results":
+    {key: run_commodity_refresh()'s own return}, "run_at_utc": "..."}."""
+    import commodities_engine
+    results = {}
+    for commodity in commodities_config.COMMODITIES:
+        key = commodity["key"]
+        try:
+            results[key] = commodities_engine.run_commodity_refresh(key)
+        except Exception as e:
+            results[key] = {"ok": False, "error": str(e)}
+    return {"results": results, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+
+
 def _commodities_admin_price_csv(rows):
     import csv as _csv
     import io as _io
@@ -34625,6 +34645,7 @@ def _render_commodities_admin_test_panel():
     result first. Refuses while a nightly scan lock is held."""
     if not _is_owner_for_commodities_admin():
         return
+    import commodities_engine
     st.markdown("### Commodities")
     st.caption(
         "Owner-only, on demand - never runs automatically beyond the nightly/weekly "
@@ -34681,6 +34702,45 @@ def _render_commodities_admin_test_panel():
             else:
                 st.error(f"{key}: {res.get('error')}")
 
+    # TASK 109 (Director-directed, 24 Dec 2026) - "Refresh all
+    # commodities now": same two-step "show estimated cost, then a
+    # separate confirm click" pattern as TASK 108B's own "full
+    # combined list" AI button.
+    if st.button("Show cost estimate for refreshing all commodities now",
+                 key="admin_commodities_refresh_all_estimate_btn", disabled=bool(_comm_reason)):
+        st.session_state["_commodities_refresh_all_pending"] = True
+
+    if st.session_state.get("_commodities_refresh_all_pending"):
+        _refresh_all_count = len(commodities_config.COMMODITIES)
+        _refresh_all_est_cost = commodities_engine.estimate_admin_refresh_all_cost_usd(_refresh_all_count)
+        st.warning(
+            f"{_refresh_all_count} commodities - worst-case cost estimate: ${_refresh_all_est_cost:.2f} "
+            f"(the run still stops at the ${commodities_engine.COMMODITIES_MONTHLY_CAP_USD:.2f}/month cap "
+            f"regardless - this month so far: ${commodities_engine.cost_this_month_usd():.4f}). Confirm to "
+            "actually refresh every commodity."
+        )
+        if st.button("Confirm and refresh all commodities now", key="admin_commodities_refresh_all_confirm_btn",
+                     disabled=bool(_comm_reason)):
+            if not _is_owner_for_commodities_admin():
+                st.error("This action isn't available.")
+            elif _commodities_admin_refusal_reason():
+                st.warning(_commodities_admin_refusal_reason())
+            else:
+                with st.spinner(f"Refreshing all {_refresh_all_count} commodities..."):
+                    st.session_state["_commodities_admin_refresh_all_result"] = _run_commodities_admin_refresh_all()
+                del st.session_state["_commodities_refresh_all_pending"]
+
+    _refresh_all_result = st.session_state.get("_commodities_admin_refresh_all_result")
+    if _refresh_all_result:
+        st.caption(f"Last 'refresh all' run: {_refresh_all_result['run_at_utc']} UTC")
+        for key, res in _refresh_all_result["results"].items():
+            if res.get("ok"):
+                st.success(f"{key}: OK")
+                for line in res.get("driver_log", []) + res.get("label_log", []):
+                    st.caption(f"- {line}")
+            else:
+                st.error(f"{key}: {res.get('error')}")
+
     if _price_result:
         st.download_button(
             "Download CSV", data=_commodities_admin_price_csv(_price_result["rows"]),
@@ -34724,6 +34784,84 @@ def _industries_admin_refusal_reason():
     return None
 
 
+def _industries_admin_gap_rows():
+    """[{"yahoo_industry", "total", "by_universe", "flagged_universes"}]
+    from industries_job.gap_report(), sorted biggest-first - the exact
+    "unmapped Yahoo industries" shape _run_industries_admin_calculate_
+    labels() already builds, factored out (TASK 109, 24 Dec 2026) so
+    the new "Fill industry names now" result can show the identical
+    table without a second copy of this loop."""
+    import industries_job
+    gap_rows = []
+    for yahoo_industry, by_universe in industries_job.gap_report().items():
+        total = sum(by_universe.values())
+        flagged = [u for u, n in by_universe.items() if n >= 5]
+        gap_rows.append({
+            "yahoo_industry": yahoo_industry, "total": total,
+            "by_universe": by_universe, "flagged_universes": flagged,
+        })
+    gap_rows.sort(key=lambda r: -r["total"])
+    return gap_rows
+
+
+def _industries_admin_gap_rows_html(gap_rows):
+    return [
+        "<tr>"
+        f"<td>{r['yahoo_industry'] or '(none)'}</td><td>{r['total']}</td>"
+        f"<td>{', '.join(r['flagged_universes']) or '-'}</td>"
+        "</tr>"
+        for r in gap_rows[:30]
+    ]
+
+
+def _run_industries_admin_fill_names_from_disk():
+    """TASK 109 (Director-directed, 24 Dec 2026) - "Fill industry names
+    now", step 1: industries_job.fill_industry_names_from_disk() (zero
+    Yahoo calls), plus the same coverage/gap-rows shape "Calculate
+    labels now" already shows, so the owner sees the real before/after
+    straight away. Returns {"fill_result", "gap_rows", "run_at_utc"}."""
+    import industries_job
+    fill_result = industries_job.fill_industry_names_from_disk()
+    return {
+        "fill_result": fill_result, "gap_rows": _industries_admin_gap_rows(),
+        "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _run_industries_admin_fill_names_from_yahoo(cap=300):
+    """TASK 109 (Director-directed, 24 Dec 2026) - "Fill industry names
+    now", step 2 (the capped, Yahoo-calling continuation): industries_
+    job.fill_industry_names_from_yahoo(), same result shape as step 1
+    above so the page can show either/both the same way."""
+    import industries_job
+    fill_result = industries_job.fill_industry_names_from_yahoo(cap=cap)
+    return {
+        "fill_result": fill_result, "gap_rows": _industries_admin_gap_rows(),
+        "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _run_industries_admin_refresh_all_explanations():
+    """TASK 109 (Director-directed, 24 Dec 2026) - "Refresh explanations
+    now": the SAME industries_ai_engine.run_industry_refresh() the
+    existing 5-key explanation test already uses, for every industry
+    with a label in at least one universe (industries_ai_engine.has_
+    label_anywhere() - the exact same test refresh_due() itself checks
+    first). Still enforced by under_monthly_cap() per call. Returns
+    {"results": {key: run_industry_refresh()'s own return}, "run_at_utc":
+    "..."}."""
+    import industries_ai_engine
+    results = {}
+    for key in industries_config.INDUSTRIES_BY_KEY:
+        if not industries_ai_engine.has_label_anywhere(key):
+            continue
+        try:
+            results[key] = industries_ai_engine.run_industry_refresh(key)
+        except Exception as e:
+            results[key] = {"ok": False, "error": str(e)}
+    return {"results": results, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+
+
 def _run_industries_admin_calculate_labels():
     """TASK 107 (Director-directed, 19 Dec 2026) - "Calculate labels
     now": runs the SAME weekly label job + USA fund cross-check the
@@ -34746,15 +34884,7 @@ def _run_industries_admin_calculate_labels():
         key, universe = info["industry_key"], info["universe"]
         counts_by_universe[universe][key] = counts_by_universe[universe].get(key, 0) + 1
 
-    gap_rows = []
-    for yahoo_industry, by_universe in industries_job.gap_report().items():
-        total = sum(by_universe.values())
-        flagged = [u for u, n in by_universe.items() if n >= 5]
-        gap_rows.append({
-            "yahoo_industry": yahoo_industry, "total": total,
-            "by_universe": by_universe, "flagged_universes": flagged,
-        })
-    gap_rows.sort(key=lambda r: -r["total"])
+    gap_rows = _industries_admin_gap_rows()
 
     fund_rows = []
     for key, industry in industries_config.INDUSTRIES_BY_KEY.items():
@@ -34836,6 +34966,8 @@ def _render_industries_admin_test_panel():
     ever sees. Refuses while a nightly scan lock is held."""
     if not _is_owner_for_industries_admin():
         return
+    import industries_ai_engine
+    import industries_job
     st.markdown("### Industries")
     st.caption(
         "Owner-only, on demand. 'Calculate labels now' runs the real weekly label job "
@@ -34862,14 +34994,8 @@ def _render_industries_admin_test_panel():
         st.caption(f"Last run: {_calc_result['run_at_utc']} UTC - {_calc_result['job_result']}")
         if _calc_result["gap_rows"]:
             st.markdown("**Unmapped Yahoo industries** (bold = 5+ companies in one universe)")
-            _gap_rows_html = [
-                "<tr>"
-                f"<td>{r['yahoo_industry'] or '(none)'}</td><td>{r['total']}</td>"
-                f"<td>{', '.join(r['flagged_universes']) or '-'}</td>"
-                "</tr>"
-                for r in _calc_result["gap_rows"][:30]
-            ]
-            st.markdown(_sdd_table(["Yahoo industry", "Companies", "Flagged (>=5)"], _gap_rows_html),
+            st.markdown(_sdd_table(["Yahoo industry", "Companies", "Flagged (>=5)"],
+                                    _industries_admin_gap_rows_html(_calc_result["gap_rows"])),
                         unsafe_allow_html=True)
         if _calc_result["fund_rows"]:
             st.markdown("**USA fund cross-check**")
@@ -34881,6 +35007,59 @@ def _render_industries_admin_test_panel():
                 for r in _calc_result["fund_rows"]
             ]
             st.markdown(_sdd_table(["Industry", "Fund", "Fund label/reason", "Agrees"], _fund_rows_html),
+                        unsafe_allow_html=True)
+
+    # TASK 109 (Director-directed, 24 Dec 2026) - "Fill industry names
+    # now": step 1 is always free (disk only, no Yahoo call) and runs
+    # immediately; step 2 (capped Yahoo lookups) is a separate button so
+    # the owner decides whether to spend the live calls, and a second
+    # press simply continues (the function only ever looks at tickers
+    # still missing an entry).
+    st.markdown("**Fill industry names now**")
+    st.caption(
+        "Step 1 (always free): fills industry_cache from cached fundamentals bundles "
+        "already on disk - zero Yahoo calls. Step 2 (capped at 300 calls per press): "
+        "a real Yahoo .info lookup for whatever's still missing after step 1 - press "
+        "again to continue past the cap. 'Calculate labels now' above then uses "
+        "whatever names are filled, with no change to any score/ranking/gate."
+    )
+    if st.button("Fill from disk now (zero Yahoo calls)", key="admin_industries_fill_disk_btn",
+                 disabled=bool(_ind_reason)):
+        if not _is_owner_for_industries_admin():
+            st.error("This action isn't available.")
+        elif _industries_admin_refusal_reason():
+            st.warning(_industries_admin_refusal_reason())
+        else:
+            with st.spinner("Filling industry names from cached fundamentals bundles..."):
+                st.session_state["_industries_admin_fill_result"] = _run_industries_admin_fill_names_from_disk()
+
+    if st.button("Continue with Yahoo lookups (up to 300)", key="admin_industries_fill_yahoo_btn",
+                 disabled=bool(_ind_reason)):
+        if not _is_owner_for_industries_admin():
+            st.error("This action isn't available.")
+        elif _industries_admin_refusal_reason():
+            st.warning(_industries_admin_refusal_reason())
+        else:
+            _fill_progress = st.progress(0.0)
+            with st.spinner("Looking up up to 300 companies' industries on Yahoo..."):
+                st.session_state["_industries_admin_fill_result"] = _run_industries_admin_fill_names_from_yahoo()
+            _fill_progress.progress(1.0)
+
+    _fill_result = st.session_state.get("_industries_admin_fill_result")
+    if _fill_result:
+        st.caption(f"Last run: {_fill_result['run_at_utc']} UTC - {_fill_result['fill_result']}")
+        _coverage = industries_job.industry_name_coverage()
+        _coverage_rows_html = [
+            f"<tr><td>{industries_config.UNIVERSE_LABELS.get(u, u)}</td>"
+            f"<td>{c['known']}/{c['total']}</td></tr>"
+            for u, c in _coverage.items()
+        ]
+        st.markdown("**Coverage per universe** (known / total)")
+        st.markdown(_sdd_table(["Universe", "Known / total"], _coverage_rows_html), unsafe_allow_html=True)
+        if _fill_result["gap_rows"]:
+            st.markdown("**Unmapped Yahoo industries** (bold = 5+ companies in one universe)")
+            st.markdown(_sdd_table(["Yahoo industry", "Companies", "Flagged (>=5)"],
+                                    _industries_admin_gap_rows_html(_fill_result["gap_rows"])),
                         unsafe_allow_html=True)
 
     if st.button("Run explanation test (Banks, Semiconductors, Construction and engineering, "
@@ -34897,6 +35076,50 @@ def _render_industries_admin_test_panel():
     if _explanation_result:
         st.caption(f"Last run: {_explanation_result['run_at_utc']} UTC")
         for key, res in _explanation_result["results"].items():
+            if res.get("ok"):
+                st.success(f"{key}: OK")
+                for line in res.get("driver_log", []):
+                    st.caption(f"- {line}")
+            else:
+                st.error(f"{key}: {res.get('error')}")
+
+    # TASK 109 (Director-directed, 24 Dec 2026) - "Refresh explanations
+    # now": every industry with a label in at least one universe, same
+    # two-step "show estimated cost, then confirm" pattern as
+    # Commodities' own new "Refresh all" button above.
+    if st.button("Show cost estimate for refreshing all explanations now",
+                 key="admin_industries_refresh_all_estimate_btn", disabled=bool(_ind_reason)):
+        st.session_state["_industries_refresh_all_pending"] = True
+
+    if st.session_state.get("_industries_refresh_all_pending"):
+        _ind_refresh_count = sum(
+            1 for key in industries_config.INDUSTRIES_BY_KEY if industries_ai_engine.has_label_anywhere(key)
+        )
+        _ind_refresh_est_cost = industries_ai_engine.estimate_admin_refresh_all_cost_usd(_ind_refresh_count)
+        st.warning(
+            f"{_ind_refresh_count} industries with a label in at least one universe - worst-case "
+            f"cost estimate: ${_ind_refresh_est_cost:.2f} (the run still stops at the "
+            f"${industries_ai_engine.INDUSTRIES_MONTHLY_CAP_USD:.2f}/month cap regardless - this month "
+            f"so far: ${industries_ai_engine.cost_this_month_usd():.4f}). Confirm to actually refresh "
+            "every one of them."
+        )
+        if st.button("Confirm and refresh all explanations now", key="admin_industries_refresh_all_confirm_btn",
+                     disabled=bool(_ind_reason)):
+            if not _is_owner_for_industries_admin():
+                st.error("This action isn't available.")
+            elif _industries_admin_refusal_reason():
+                st.warning(_industries_admin_refusal_reason())
+            else:
+                with st.spinner(f"Refreshing explanations for {_ind_refresh_count} industries..."):
+                    st.session_state["_industries_admin_refresh_all_result"] = (
+                        _run_industries_admin_refresh_all_explanations()
+                    )
+                del st.session_state["_industries_refresh_all_pending"]
+
+    _ind_refresh_all_result = st.session_state.get("_industries_admin_refresh_all_result")
+    if _ind_refresh_all_result:
+        st.caption(f"Last 'refresh all' run: {_ind_refresh_all_result['run_at_utc']} UTC")
+        for key, res in _ind_refresh_all_result["results"].items():
             if res.get("ok"):
                 st.success(f"{key}: OK")
                 for line in res.get("driver_log", []):
