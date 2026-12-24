@@ -476,6 +476,30 @@ def under_monthly_cap(extra_cost_usd=0.0):
     return (cost_this_month_usd() + extra_cost_usd) <= COMMODITIES_MONTHLY_CAP_USD
 
 
+# TASK 109 (Director-directed, 24 Dec 2026) - a worst-case per-commodity
+# estimate for the Admin Dashboard's "Refresh all commodities now" confirm
+# step, same shape as temp_setback_ai_engine.estimate_admin_run_cost_usd():
+# run_commodity_refresh()'s own max_tokens=3000 as the output ceiling, a
+# representative MAX_HEADLINES_PER_REFRESH (30)-sized prompt as the input
+# ceiling, both at COMMODITIES_MODEL's own FULL (non-batch) synchronous
+# price - the price run_commodity_refresh() actually pays.
+ESTIMATED_MAX_INPUT_TOKENS_PER_CALL = 2000
+ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL = 3000
+
+
+def estimate_admin_refresh_all_cost_usd(num_commodities):
+    """Worst-case total $ for running run_commodity_refresh() on this
+    many commodities via the Admin Dashboard's synchronous path - an
+    upper bound (every call assumed to use the full max_tokens=3000
+    output), never an average, so the owner is never surprised by a
+    higher real cost than what was shown before clicking confirm."""
+    per_call = ai_client.estimate_cost_usd(
+        ai_client.COMMODITIES_MODEL, ESTIMATED_MAX_INPUT_TOKENS_PER_CALL,
+        ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL, batch=False,
+    )
+    return per_call * max(0, int(num_commodities or 0))
+
+
 def ai_live():
     """TASK 105B (Director-directed, urgent, item 5): read live at
     call time, same convention top100_engine.py's own TOP200_*_LIVE

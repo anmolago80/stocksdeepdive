@@ -101,6 +101,39 @@ def under_monthly_cap(extra_cost_usd=0.0):
     return (cost_this_month_usd() + extra_cost_usd) <= INDUSTRIES_MONTHLY_CAP_USD
 
 
+# TASK 109 (Director-directed, 24 Dec 2026) - same worst-case per-call
+# estimate shape as commodities_engine.estimate_admin_refresh_all_cost_
+# usd()/temp_setback_ai_engine.estimate_admin_run_cost_usd(): run_
+# industry_refresh()'s own max_tokens=3000 as the output ceiling, a
+# representative MAX_HEADLINES_PER_REFRESH (30)-sized prompt as the
+# input ceiling, both at INDUSTRIES_MODEL's own FULL (non-batch)
+# synchronous price - the price run_industry_refresh() actually pays.
+ESTIMATED_MAX_INPUT_TOKENS_PER_CALL = 2000
+ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL = 3000
+
+
+def estimate_admin_refresh_all_cost_usd(num_industries):
+    """Worst-case total $ for running run_industry_refresh() on this
+    many industries via the Admin Dashboard's synchronous path - an
+    upper bound, never an average, so the owner is never surprised by
+    a higher real cost than what was shown before clicking confirm."""
+    per_call = ai_client.estimate_cost_usd(
+        ai_client.INDUSTRIES_MODEL, ESTIMATED_MAX_INPUT_TOKENS_PER_CALL,
+        ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL, batch=False,
+    )
+    return per_call * max(0, int(num_industries or 0))
+
+
+def has_label_anywhere(industry_key):
+    """True iff this industry has a real label in at least one universe
+    right now - the Admin Dashboard's own "every industry with a label
+    in at least one universe" criterion for "Refresh explanations now",
+    factored out of refresh_due()'s own first check below so both read
+    the exact same test rather than two copies of it."""
+    current_by_universe = {u: industries_store.get_industry_result(industry_key, u) for u in ic.UNIVERSES}
+    return any(r and r.get("label") for r in current_by_universe.values())
+
+
 # ----------------------------------------------------------------------
 # Headlines (section 4: "reuse TASK 105's news code + commodity-style
 # filter; per industry: one global search + one each for USA/

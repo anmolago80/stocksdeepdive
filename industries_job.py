@@ -133,6 +133,153 @@ def gap_report():
 
 
 # ----------------------------------------------------------------------
+# TASK 109 (Director-directed, 24 Dec 2026) - on-demand industry-name
+# fill for the Admin Dashboard's "Fill industry names now" button, so
+# industry_store doesn't have to wait for the nightly scan's own ~week-
+# long cadence (see that module's own docstring) to fill in. Two passes,
+# disk-only first (zero Yahoo calls), then a capped Yahoo pass for
+# whatever's still missing - same "free data first, paid/live calls only
+# for what's left" shape every other on-demand admin action here follows.
+# ----------------------------------------------------------------------
+
+def _every_company_ticker():
+    """set() of every ticker that resolves to a real Industries universe
+    across every saved scan - the SAME population classified_companies()/
+    gap_report() already iterate, except industry_key is deliberately
+    NOT required here (unlike those two) - a ticker Yahoo hasn't been
+    classified into one of the 37 industries yet is exactly what this
+    whole feature exists to fill in, so classify_industry() never
+    filters it out the way it does there."""
+    foreign = _foreign_us_listed_tickers()
+    out = set()
+    for universe_name in scan_store.list_saved_universes(include_private=True):
+        payload = scan_store.load_scan_raw(universe_name, allow_private=True)
+        if not payload:
+            continue
+        for row in payload.get("rows") or []:
+            t = (row.get("Ticker") or "").strip().upper()
+            if not t or row.get("Is Fund"):
+                continue
+            if ie.classify_universe(t, is_foreign_us_listed_member=t in foreign) is None:
+                continue
+            out.add(t)
+    return out
+
+
+def industry_name_coverage():
+    """{universe: {"known": int, "total": int}} - how many companies in
+    each Industries universe already have a real industry_store entry,
+    right now, with no fetch of any kind. Counts raw scanned rows, not
+    deduped tickers (same "by universe means by universe" convention
+    gap_report() already uses) - a company scanned under more than one
+    universe is counted once per universe it actually appears in."""
+    foreign = _foreign_us_listed_tickers()
+    out = {u: {"known": 0, "total": 0} for u in ic.UNIVERSES}
+    for universe_name in scan_store.list_saved_universes(include_private=True):
+        payload = scan_store.load_scan_raw(universe_name, allow_private=True)
+        if not payload:
+            continue
+        for row in payload.get("rows") or []:
+            t = (row.get("Ticker") or "").strip().upper()
+            if not t or row.get("Is Fund"):
+                continue
+            universe = ie.classify_universe(t, is_foreign_us_listed_member=t in foreign)
+            if universe is None:
+                continue
+            out[universe]["total"] += 1
+            if industry_store.get(t):
+                out[universe]["known"] += 1
+    return out
+
+
+def fill_industry_names_from_disk(log=print):
+    """Fills industry_store for every ticker across every Industries
+    universe that doesn't already have an entry, using ONLY data
+    already on disk - zero Yahoo calls. Source: the ticker's own cached
+    fundamentals bundle (fundamentals_data.peek_cached_bundle(ticker)
+    ["info"]["industry"] - the same raw Yahoo .info field nightly_
+    scan.py's own per-ticker fetch already reads this from, just off
+    whatever bundle Deep Dive/Compounder/the producers-basket chart/etc.
+    already cached, never a fresh fetch of its own). snapshot_store.py's
+    own saved per-ticker rows were checked and carry no industry/info
+    field at all - confirmed by reading that module, not assumed - so
+    this pass has exactly the one real disk source right now.
+    industry_store.learn() is the one place that refuses a blank/None
+    value or ever overwrites a known one; this function never bypasses
+    that, it only ever calls learn() with a real resolved string.
+
+    Returns {"checked": int, "filled": int, "coverage_before": {...},
+    "coverage_after": {...}} (industry_name_coverage()'s own shape, read
+    before and after so the caller can show the real before/after
+    delta)."""
+    import fundamentals_data
+
+    coverage_before = industry_name_coverage()
+    tickers = sorted(_every_company_ticker())
+    checked = 0
+    filled = 0
+    for t in tickers:
+        if industry_store.get(t):
+            continue
+        checked += 1
+        try:
+            bundle = fundamentals_data.peek_cached_bundle(t)
+        except Exception:
+            bundle = None
+        industry = ((bundle or {}).get("info") or {}).get("industry")
+        if isinstance(industry, str) and industry.strip():
+            industry_store.learn(t, industry)
+            filled += 1
+    coverage_after = industry_name_coverage()
+    log(f"{LOG_PREFIX} fill-from-disk: {filled}/{checked} tickers with no prior "
+        f"entry filled from cached bundles")
+    return {"checked": checked, "filled": filled,
+            "coverage_before": coverage_before, "coverage_after": coverage_after}
+
+
+def fill_industry_names_from_yahoo(cap=300, log=print):
+    """Continues where fill_industry_names_from_disk() leaves off: for
+    tickers STILL missing an industry_store entry, makes up to `cap`
+    real Yahoo .info calls (yf.Ticker(t).info - the same per-ticker
+    .info fetch nightly_scan.py's own analyze_ticker_lite() already
+    makes for this exact field, just on demand instead of waiting for
+    that ticker's own once-a-week scan slot). One call per missing
+    ticker, stops at `cap` - pressing the button again picks up
+    wherever this run left off, since it only ever looks at tickers
+    STILL missing an entry. A failed/blocked Yahoo call for one ticker
+    is logged and skipped, never raises, never blocks the rest.
+
+    The caller owns checking the nightly-scan lock BEFORE calling this
+    (same convention as every other on-demand admin action in this
+    codebase - app.py's own refusal-reason helpers already do this
+    check) - this function makes no lock check of its own.
+
+    Returns {"attempted": int, "filled": int, "remaining": int}."""
+    import yfinance as yf
+
+    tickers = sorted(_every_company_ticker())
+    missing = [t for t in tickers if not industry_store.get(t)]
+    attempted = 0
+    filled = 0
+    for t in missing[:max(0, int(cap or 0))]:
+        attempted += 1
+        try:
+            info = yf.Ticker(t).info
+        except Exception as e:
+            log(f"{LOG_PREFIX} {t}: Yahoo info fetch failed: {e}")
+            continue
+        industry = (info or {}).get("industry")
+        if isinstance(industry, str) and industry.strip():
+            industry_store.learn(t, industry)
+            filled += 1
+        else:
+            log(f"{LOG_PREFIX} {t}: Yahoo info has no industry field")
+    remaining = sum(1 for t in tickers if not industry_store.get(t))
+    log(f"{LOG_PREFIX} fill-from-yahoo: {filled}/{attempted} filled, {remaining} still unmapped")
+    return {"attempted": attempted, "filled": filled, "remaining": remaining}
+
+
+# ----------------------------------------------------------------------
 # The weekly fixed-rule label job (section 3).
 # ----------------------------------------------------------------------
 
