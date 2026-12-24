@@ -331,33 +331,32 @@ check("[6e] run_commodity_refresh() (the owner's manual admin-test path) never c
 
 
 # ======================================================================
-# PART 7: Met coal - config, exposure, starting notes, and every
-# config-driven view (admin price check, overview grid, group filter).
+# PART 7: Met coal removed (TASK 105D, Director-directed, 24 Dec 2026) -
+# the 105B-era "Met coal added next to Thermal coal" fixtures above are
+# superseded; this part now confirms a full, clean removal from every
+# config dict and every config-driven view, while Thermal coal stays.
 # ======================================================================
-print("PART 7: Met coal added next to Thermal coal")
+print("PART 7: Met coal removed, Thermal coal unaffected")
 
-check("[7a] met_coal is configured, in the energy group, right after thermal_coal in COMMODITIES",
-      cc.COMMODITIES_BY_KEY["met_coal"]["group"] == "energy"
-      and [c["key"] for c in cc.COMMODITIES].index("met_coal")
-          == [c["key"] for c in cc.COMMODITIES].index("thermal_coal") + 1)
-check("[7b] met_coal has a Yahoo futures ticker configured, no company-share proxy",
-      cc.COMMODITIES_BY_KEY["met_coal"]["yahoo_ticker"] and not cc.COMMODITIES_BY_KEY["met_coal"]["proxy_ticker"])
-check("[7c] met_coal's helps list proposes from BHP.AX, WHC.AX, CRN.AX, SMR.AX",
-      {h["ticker"] for h in cc.EXPOSURE["met_coal"]["helps"]} == {"BHP.AX", "WHC.AX", "CRN.AX", "SMR.AX"})
-check("[7d] met_coal's hurts list is BSL.AX, one sentence",
-      [h["ticker"] for h in cc.EXPOSURE["met_coal"]["hurts"]] == ["BSL.AX"]
-      and len(cc.EXPOSURE["met_coal"]["hurts"][0]["reason"].split(".")) <= 2)
-check("[7e] met_coal has starting tailwind/headwind notes",
-      "India" in cc.STARTING_NOTES["met_coal"]["tailwind"]
-      and "Chinese" in cc.STARTING_NOTES["met_coal"]["headwind"])
-check("[7f] a dead met_coal ticker falls back to 'Price not available', never a company's own share price "
-      "(same convention as iron_ore/thermal_coal - no proxy_ticker configured at all)",
-      cc.COMMODITIES_BY_KEY["met_coal"]["proxy_ticker"] is None)
-check("[7g] met_coal appears in the admin 'Check prices' panel's own iteration (COMMODITIES, dynamic)",
-      "met_coal" in [c["key"] for c in cc.COMMODITIES])
-check("[7h] met_coal appears in the public overview grid's own iteration (same COMMODITIES list, "
+check("[7a] met_coal is gone from COMMODITIES",
+      "met_coal" not in [c["key"] for c in cc.COMMODITIES])
+check("[7b] met_coal is gone from COMMODITIES_BY_KEY",
+      "met_coal" not in cc.COMMODITIES_BY_KEY)
+check("[7c] met_coal is gone from EXPOSURE",
+      "met_coal" not in cc.EXPOSURE)
+check("[7d] met_coal is gone from STARTING_NOTES",
+      "met_coal" not in cc.STARTING_NOTES)
+check("[7e] thermal_coal is still configured, in the energy group, Yahoo ticker MTF=F, no proxy",
+      cc.COMMODITIES_BY_KEY["thermal_coal"]["group"] == "energy"
+      and cc.COMMODITIES_BY_KEY["thermal_coal"]["yahoo_ticker"] == "MTF=F"
+      and cc.COMMODITIES_BY_KEY["thermal_coal"]["proxy_ticker"] is None)
+check("[7f] exactly 12 commodities configured (13 minus Met coal)",
+      len(cc.COMMODITIES) == 12)
+check("[7g] met_coal is absent from the admin 'Check prices' panel's own iteration (COMMODITIES, dynamic)",
+      "met_coal" not in [c["key"] for c in cc.COMMODITIES])
+check("[7h] met_coal is absent from the public overview grid's own iteration (same COMMODITIES list, "
       "commodities_render.py's grid/group-filter both iterate cc.COMMODITIES directly)",
-      any(c["key"] == "met_coal" for c in cc.COMMODITIES))
+      not any(c["key"] == "met_coal" for c in cc.COMMODITIES))
 
 
 # ======================================================================

@@ -92,14 +92,33 @@ def fetch_commodity_prices(key, log=print):
                            error="No price history returned")
         return False, "no price history returned"
 
-    weekly_dates = [d.strftime("%Y-%m-%d") for d in weekly_hist.index]
-    weekly_prices = [float(v) for v in weekly_hist["Close"].tolist()]
+    # TASK 105D (Director-directed, 24 Dec 2026): Yahoo sometimes returns a
+    # row with no real Close (NaN) for the most recent bar - drop those rows
+    # from both weekly and daily history BEFORE use (plain Python filtering,
+    # not a pandas-only op, since a NaN never equals itself), so "latest
+    # price/date" is always the last row with a real Close, never a NaN
+    # echoed as a live figure.
+    _all_weekly_dates = [d.strftime("%Y-%m-%d") for d in weekly_hist.index]
+    _all_weekly_prices = [float(v) for v in weekly_hist["Close"].tolist()]
+    weekly_dates, weekly_prices = [], []
+    for d, p in zip(_all_weekly_dates, _all_weekly_prices):
+        if p == p:  # false for NaN
+            weekly_dates.append(d)
+            weekly_prices.append(p)
+
+    if not weekly_dates:
+        store.save_prices(key, ticker, is_proxy, [], [], None, None,
+                           error="No price history returned")
+        return False, "no price history returned"
 
     latest_date, latest_price = None, None
     if daily_hist is not None and not daily_hist.empty and "Close" in daily_hist.columns:
-        latest_date = daily_hist.index[-1].strftime("%Y-%m-%d")
-        latest_price = float(daily_hist["Close"].iloc[-1])
-    else:
+        _all_daily_dates = [d.strftime("%Y-%m-%d") for d in daily_hist.index]
+        _all_daily_prices = [float(v) for v in daily_hist["Close"].tolist()]
+        for d, p in zip(_all_daily_dates, _all_daily_prices):
+            if p == p:  # false for NaN
+                latest_date, latest_price = d, p
+    if latest_date is None:
         latest_date, latest_price = weekly_dates[-1], weekly_prices[-1]
 
     store.save_prices(key, ticker, is_proxy, weekly_dates, weekly_prices,
