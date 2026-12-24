@@ -2475,24 +2475,52 @@ def _run_industries_ai_job_if_due(state, now, log, log_error=None):
         _release_job_lock("industries_ai")
 
 
-_TEMP_SETBACK_HOUR = 3
-_TEMP_SETBACK_MINUTE = 0
+_TEMP_SETBACK_HOUR = 1
+_TEMP_SETBACK_MINUTE = 30
+
+
+def _rising_stars_completed_for_pending_scan_day(state):
+    """TASK 108C (Director-directed, 24 Dec 2026): True iff a Top 100
+    scan_day is currently owed its own Rising Stars run
+    (state["rising_stars_pending_for"] is set - see _rising_stars_
+    trigger_due()'s own docstring for how it gets set) AND that same
+    scan_day's Rising Stars run has actually finished (state[
+    "last_rising_stars_date"] - set ONLY on success, by _run_rising_
+    stars_job_if_due(), never cleared - equals it). False with no
+    pending scan_day at all (nothing to wait for - the normal "the
+    whole pipeline hasn't started tonight" case, not an error), and
+    False while pending_for is set but last_rising_stars_date is still
+    an older day (still running, failed, or not yet attempted) -
+    never a stale/yesterday's completion."""
+    pending_for = state.get("rising_stars_pending_for")
+    if not pending_for:
+        return False
+    return state.get("last_rising_stars_date") == pending_for
 
 
 def _temp_setback_trigger_due(state, now, hour=_TEMP_SETBACK_HOUR, minute=_TEMP_SETBACK_MINUTE):
-    """TASK 108B Step 1 - True on the first tick each UTC calendar day
-    at/after hour:minute, if today's run hasn't already happened. Same
-    daily wall-clock shape as _commodities_trigger_due()/_industries_
-    ai_trigger_due() - 03:00 UTC is after Top 100's own 23:00 UTC slot,
-    Rising Stars' own ~00:15-01:15 UTC window, Commodities' 02:00 UTC
-    and Industries AI's 02:30 UTC, satisfying the Director's own "after
-    the Top 200 and Rising Stars lists are saved" instruction by wall-
-    clock ordering rather than a cross-job dependency flag."""
+    """TASK 108C (Director-directed, 24 Dec 2026): True on the first
+    tick each UTC calendar day at/after hour:minute, if today's run
+    hasn't already happened AND that night's Rising Stars job has
+    actually completed (_rising_stars_completed_for_pending_scan_day()
+    above) - moved from 03:00 UTC to 01:30 UTC (11:30 Brisbane), early
+    enough that it can no longer simply assume Top 100/Rising Stars
+    already finished by wall-clock ordering alone (the old 03:00 UTC
+    reasoning), so it now waits on Rising Stars' own completion
+    directly. Returning False here when Rising Stars hasn't finished
+    yet is indistinguishable, from the caller's own side, from "not
+    due yet" - _run_temp_setback_job_if_due() never sees this tick at
+    all, so it can't increment temp_setback's own attempts counter for
+    it; the job is simply retried on a later tick once this condition
+    (or the time gate) is satisfied, same as any other day it isn't
+    due yet, never burning one of its own daily attempts waiting."""
     today = now.strftime("%Y-%m-%d")
     if state.get("last_temp_setback_date") == today:
         return False
     gate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    return now >= gate
+    if now < gate:
+        return False
+    return _rising_stars_completed_for_pending_scan_day(state)
 
 
 def _run_temp_setback_job_if_due(state, now, log, log_error=None):
@@ -2538,19 +2566,22 @@ def _run_temp_setback_job_if_due(state, now, log, log_error=None):
         _release_job_lock("temp_setback")
 
 
-_TEMP_SETBACK_AI_HOUR = 3
-_TEMP_SETBACK_AI_MINUTE = 30
+_TEMP_SETBACK_AI_HOUR = 1
+_TEMP_SETBACK_AI_MINUTE = 45
 
 
 def _temp_setback_ai_trigger_due(state, now, hour=_TEMP_SETBACK_AI_HOUR, minute=_TEMP_SETBACK_AI_MINUTE):
-    """TASK 108B Step 2 - True on the first tick each UTC calendar day
-    at/after hour:minute, if today's run hasn't already happened - 30
-    minutes after Step 1's own 03:00 UTC slot, same "daily poll/submit
-    tick, independent of the weekly AI cadence itself" shape as
-    _industries_ai_trigger_due(). temp_setback_ai_engine.refresh_due()'s
-    own per-company weekly cadence is what actually gates how often any
-    one company is SUBMITTED, independent of how often this trigger
-    fires."""
+    """TASK 108C (Director-directed, 24 Dec 2026): True on the first
+    tick each UTC calendar day at/after hour:minute, if today's run
+    hasn't already happened - moved from 03:30 to 01:45 UTC, 15
+    minutes after Step 1's own new 01:30 UTC slot (same gap as before),
+    same "daily poll/submit tick, independent of the weekly AI cadence
+    itself" shape as _industries_ai_trigger_due(). No Rising-Stars
+    dependency of its own - it only reads what Step 1 already saved,
+    same as the Director's own spec. temp_setback_ai_engine.refresh_
+    due()'s own per-company weekly cadence is what actually gates how
+    often any one company is SUBMITTED, independent of how often this
+    trigger fires."""
     today = now.strftime("%Y-%m-%d")
     if state.get("last_temp_setback_ai_date") == today:
         return False

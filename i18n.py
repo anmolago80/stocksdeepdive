@@ -4358,6 +4358,9 @@ EN = {
     # spending. Owner-only until TOP200_RISING_STARS_LIVE is on
     # (rising_stars_engine.top200_rising_stars_live()).
     "top100.tab_rising_stars": "Top 20 Rising Stars",
+    # TASK 108C (Director-directed, 24 Dec 2026): the new tab inside
+    # the Top 200 page, right after Rising Stars.
+    "top100.tab_temporary_setback": "Temporary setback",
     "top100.rising_stars_caption": (
         "Growth companies - higher risk than the Top 200. Not a recommendation."
     ),
@@ -8680,6 +8683,7 @@ ES = {
     "top100.risk_reward_reason_not_rated": "No evaluada (sin puntuaciones por dimensión)",
     "top100.risk_reward_capped_suffix": "(real {pct}%, mostrado limitado a 200%)",
     "top100.tab_rising_stars": "Top 20 Estrellas en Ascenso",
+    "top100.tab_temporary_setback": "Contratiempo temporal",
     "top100.rising_stars_caption": (
         "Empresas en crecimiento - más riesgo que el Top 200. No es una recomendación."
     ),
