@@ -4848,6 +4848,11 @@ def render_top100_page(lang="en"):
     _show_near_cutoff_tab = top100_engine.top200_sticky_buffer_live() or _is_owner_for_refresh()
     _show_risk_reward_tab = top100_engine.top200_risk_reward_live() or _is_owner_for_refresh()
     _show_rising_stars_tab = rising_stars_engine.top200_rising_stars_live() or _is_owner_for_refresh()
+    # TASK 108C (Director-directed, 24 Dec 2026): Temporary setback is
+    # now a tab inside this page (right after Rising Stars) rather than
+    # its own standalone page/nav entry - same TEMP_SETBACK_PUBLIC/
+    # owner visibility rule as before, just relocated.
+    _show_temp_setback_tab = temp_setback_render.TEMP_SETBACK_PUBLIC or _is_owner_for_refresh()
     # TASK 99c (Director/owner-directed, 12 Dec 2026): ONE box with a
     # radio selector (Top 200/Quality on sale/Rising Stars), replacing
     # TASK 99/99b's tab-following mechanism entirely - see _render_
@@ -5109,8 +5114,55 @@ def render_top100_page(lang="en"):
             lambda: _render_rising_stars_tab(enriched, lang),
         ))
 
+    if _show_temp_setback_tab:
+        # TASK 108C - no Excel export for this tab either; render_tab()
+        # already renders its own complete body (filters, list, empty
+        # state) standalone.
+        _tab_specs.append((
+            _t("tab_temporary_setback", lang),
+            lambda: None,
+            lambda: temp_setback_render.render_tab(lang),
+        ))
+
     tabs = st.tabs([label for label, _export_fn, _render_fn in _tab_specs])
     for tab, (_label, export_fn, render_fn) in zip(tabs, _tab_specs):
         with tab:
             export_fn()
             render_fn()
+
+    # TASK 108C (Director-directed, 24 Dec 2026): an old /temporary-
+    # setback link (page_temporary_setback() in app.py) sets this flag
+    # then switches here - st.tabs() has no Python-level "default
+    # selected" argument, so this one-shot script clicks the matching
+    # tab button by its own visible text right after this render. Popped
+    # (not just read) so it fires exactly once, never on a later normal
+    # visit to this page. A no-op if the tab isn't present for this
+    # viewer (e.g. gated off) or the button text doesn't match for any
+    # reason - this must never raise or block the rest of the page.
+    if st.session_state.pop("_top100_jump_to_tab", None) == "temporary_setback":
+        import streamlit.components.v1 as _components
+        _target_label = json.dumps(_t("tab_temporary_setback", lang))
+        _components.html(
+            f"""<script>
+            (function() {{
+                var h = window;
+                try {{ if (window.parent && window.parent !== window && window.parent.document) {{ h = window.parent; }} }} catch (e) {{}}
+                var doc = h.document;
+                var target = {_target_label};
+                var tries = 0;
+                var timer = setInterval(function() {{
+                    tries += 1;
+                    var buttons = doc.querySelectorAll('[data-testid="stTabs"] button[role="tab"]');
+                    for (var i = 0; i < buttons.length; i++) {{
+                        if (buttons[i].textContent.trim() === target) {{
+                            buttons[i].click();
+                            clearInterval(timer);
+                            return;
+                        }}
+                    }}
+                    if (tries > 20) {{ clearInterval(timer); }}
+                }}, 100);
+            }})();
+            </script>""",
+            height=0,
+        )

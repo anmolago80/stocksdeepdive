@@ -350,9 +350,14 @@ check("[6b] ...but the OWNER still sees the box even with the switch off ('owner
       box_owner != "")
 
 import app as _app
-_page_fn_src = inspect.getsource(_app.page_temporary_setback)
-check("[6c] page_temporary_setback() gates the whole tab on TEMP_SETBACK_PUBLIC/owner",
-      "temp_setback_render.TEMP_SETBACK_PUBLIC" in _page_fn_src and "ai_gate.is_owner" in _page_fn_src)
+import top100_render as _top100_render
+# TASK 108C (Director-directed, 24 Dec 2026): the gate moved from
+# page_temporary_setback() (now just a redirect, no gate of its own -
+# see test_director_task108c_top200_tab_and_menu.py's own [2f]-[2j])
+# into render_top100_page()'s own _show_temp_setback_tab computation.
+_page_fn_src = inspect.getsource(_top100_render.render_top100_page)
+check("[6c] the Temporary setback tab (now inside Top 200) gates on TEMP_SETBACK_PUBLIC/owner",
+      "temp_setback_render.TEMP_SETBACK_PUBLIC" in _page_fn_src and "_is_owner_for_refresh" in _page_fn_src)
 
 with mock.patch.dict(os.environ, {"TEMP_SETBACK_AI_LIVE": ""}, clear=False):
     _result_off = ai_engine.submit_temp_setback_batch()
@@ -403,12 +408,20 @@ ts.PRICE_FALL_3Y_PCT = _orig_price_fall_3y
 print("PART 8: app.py / server.py wiring")
 
 _nav_src = inspect.getsource(_app._render_app_nav_items)
-check("[8a] desktop nav gates the Temporary setback tab on TEMP_SETBACK_PUBLIC or owner",
-      "temp_setback_render.TEMP_SETBACK_PUBLIC" in _nav_src and '"temporary_setback"' in _nav_src)
+# TASK 108C (Director-directed, 24 Dec 2026): Temporary setback's own
+# standalone nav entry (desktop primary row AND mobile "More" sheet)
+# is gone - it's now a tab inside the Top 200 page itself (see
+# test_director_task108c_top200_tab_and_menu.py's own PART 1/2 for the
+# tab's own gate/wiring checks). This assertion is updated, not
+# removed, so a FUTURE regression that brings the standalone entry
+# back (or a future code change that silently drops the tab without
+# ever reaching the 108C test) still gets caught from this file too.
+check("[8a] desktop nav no longer has a standalone Temporary setback primary-row entry",
+      '"temporary_setback"' not in _nav_src.split("_more_items")[0])
 
 _mobile_src = inspect.getsource(_app._render_mobile_bottom_nav)
-check("[8b] the mobile 'More' sheet ALSO gates its own entry the same way",
-      "temp_setback_render.TEMP_SETBACK_PUBLIC" in _mobile_src and '"temporary_setback"' in _mobile_src)
+check("[8b] the mobile 'More' sheet no longer has a standalone Temporary setback entry either",
+      '"temporary_setback"' not in _mobile_src)
 
 check("[8c] PG_TEMPORARY_SETBACK is a real st.Page (same type as PG_INDUSTRIES)",
       type(_app.PG_TEMPORARY_SETBACK) is type(_app.PG_INDUSTRIES))

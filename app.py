@@ -4099,22 +4099,15 @@ def _render_app_nav_items(lang, current=None, key_prefix="nav", layout="row"):
     # a tab that errors for them.
     if top100_render.TOP100_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
         _primary_items.append(("top100", i18n.t("nav.top100", lang), PG_TOP100))
-    # TASK 105 (Director-directed, 18 Dec 2026) - Commodities, main
-    # tab right after Top 200, same COMMODITIES_PUBLIC/owner visibility
-    # gate shape as TOP100_PUBLIC just above (see page_commodities()'s
-    # own docstring for why).
-    if commodities_render.COMMODITIES_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
-        _primary_items.append(("commodities", i18n.t("nav.commodities", lang), PG_COMMODITIES))
-    # TASK 107 (Director-directed, 19 Dec 2026) - Industries, main tab
-    # directly after Commodities, same INDUSTRIES_PUBLIC/owner
-    # visibility gate shape as COMMODITIES_PUBLIC just above.
-    if industries_render.INDUSTRIES_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
-        _primary_items.append(("industries", i18n.t("nav.industries", lang), PG_INDUSTRIES))
-    # TASK 108B (Director-directed) - Temporary setback, main tab
-    # directly after Industries, same TEMP_SETBACK_PUBLIC/owner
-    # visibility gate shape as INDUSTRIES_PUBLIC just above.
-    if temp_setback_render.TEMP_SETBACK_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
-        _primary_items.append(("temporary_setback", i18n.t("nav.temporary_setback", lang), PG_TEMPORARY_SETBACK))
+    # TASK 108C (Director-directed, 24 Dec 2026): Commodities and
+    # Industries moved OUT of the primary row into the "More" dropdown
+    # below (_more_items) - same pages, same links, same COMMODITIES_
+    # PUBLIC/INDUSTRIES_PUBLIC/owner visibility rules, just relocated
+    # for a tidier top menu. Temporary setback's own standalone page/
+    # nav entry is gone entirely - it is now a tab inside the Top 200
+    # page itself (see top100_render.render_top100_page()'s own
+    # _tab_specs); an old link to it redirects there (page_temporary_
+    # setback() below).
     _primary_items += [
         ("comparison", i18n.t("nav.comparison", lang), PG_COMPARISON),
         ("portfolio", i18n.t("nav.portfolio", lang), PG_PORTFOLIO),
@@ -4141,7 +4134,36 @@ def _render_app_nav_items(lang, current=None, key_prefix="nav", layout="row"):
     # would, so all four items can share one rendering path (and, more
     # importantly, one identical markup shape with blog_render.py's static
     # twin) instead of Track record alone being the odd one out anchor.
-    _more_items = [
+    _more_items = []
+    # TASK 108C (Director-directed, 24 Dec 2026): Commodities/Industries
+    # moved here from the primary row above - same pages/links/
+    # COMMODITIES_PUBLIC/INDUSTRIES_PUBLIC/owner gates, just relocated;
+    # same icon/description i18n keys the mobile sheet already uses for
+    # these two. Placed first (nearest Top 200, their old primary-row
+    # neighbour) ahead of Calendar/Track record/Methodology/About.
+    if commodities_render.COMMODITIES_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
+        _more_items.append(
+            ("commodities", "\U0001FAA8", i18n.t("nav.commodities", lang),
+             i18n.t("nav.more_commodities_desc", lang), "/commodities")
+        )
+    if industries_render.INDUSTRIES_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
+        _more_items.append(
+            ("industries", "\U0001F3ED", i18n.t("nav.industries", lang),
+             i18n.t("nav.more_industries_desc", lang), "/industries")
+        )
+    # 3rd Amendment to Part 5: order is Results Calendar, Track record,
+    # Methodology, About (the amendment's own verbatim order - was
+    # Calendar/Methodology/About with Track record tacked on separately).
+    # All four are now plain same-tab anchors rather than a mix of
+    # st.button+anchor: Calendar/Methodology/About DO have real st.Page
+    # objects (PG_RESULTS_CALENDAR/PG_METHODOLOGY/PG_ABOUT), but a
+    # Streamlit multi-page app serves each Page at a real, directly-
+    # linkable URL (url_path= below) - a plain target="_self" anchor to
+    # that same path loads the identical page a st.switch_page() click
+    # would, so all four items can share one rendering path (and, more
+    # importantly, one identical markup shape with blog_render.py's static
+    # twin) instead of Track record alone being the odd one out anchor.
+    _more_items += [
         ("calendar", "\U0001F4C5", i18n.t("nav.calendar", lang),
          i18n.t("nav.more_calendar_desc", lang), "/results-calendar"),
         ("track_record", "\U0001F4C8", i18n.t("nav.track_record", lang),
@@ -4430,14 +4452,11 @@ def _render_mobile_bottom_nav(lang, current=None):
             ("industries", "\U0001F3ED", i18n.t("nav.industries", lang),
              i18n.t("nav.more_industries_desc", lang), "/industries")
         )
-    # TASK 108B (Director-directed) - same TEMP_SETBACK_PUBLIC/owner
-    # gate as the desktop tab, placed right after Industries' own
-    # sheet entry.
-    if temp_setback_render.TEMP_SETBACK_PUBLIC or ai_gate.is_owner(paywall_engine.current_user_email()):
-        _sheet_items.append(
-            ("temporary_setback", "\u231b", i18n.t("nav.temporary_setback", lang),
-             i18n.t("nav.more_temporary_setback_desc", lang), "/temporary-setback")
-        )
+    # TASK 108C (Director-directed, 24 Dec 2026): Temporary setback's
+    # own standalone sheet entry removed - it is now a tab inside the
+    # Top 200 page, already linked above via the "top100" sheet entry
+    # (and, on mobile too, an old /temporary-setback link still
+    # redirects there - see page_temporary_setback()).
     # Sheet contents after Top 100 (if shown): Research/Compare/Blog
     # (desktop's own primary tabs, in the same order _primary_items
     # lists them), then the same four More-page entries desktop's own
@@ -27062,26 +27081,18 @@ def page_industries():
 
 
 def page_temporary_setback():
-    """TASK 108B (Director-directed) - the Temporary setback tab, right
-    after Industries. Same "*_render.py owns markup, app.py owns the
-    page function/owner gate/sign-in wall" split, and the SAME
-    TEMP_SETBACK_PUBLIC gate shape as page_industries()'s own
-    INDUSTRIES_PUBLIC check."""
-    _content_page_shell("\u231b Temporary setback", current="temporary_setback")
-    _bump_page_view("temporary_setback")
-
-    if not temp_setback_render.TEMP_SETBACK_PUBLIC:
-        _owner_ok = ai_gate.is_owner(paywall_engine.current_user_email())
-        if not _owner_ok:
-            st.error("This page isn't available.")
-            return
-
-    _ts_lang = st.session_state.get("lang", "en")
-    if _signin_wall_blocked("temporary_setback"):
-        _render_signin_wall_prompt(_ts_lang, "temporary_setback")
-        return
-
-    temp_setback_render.render_tab(lang=_ts_lang)
+    """TASK 108C (Director-directed, 24 Dec 2026) - the standalone
+    Temporary setback page/top-menu entry is gone; "Temporary setback"
+    is now a tab inside the Top 200 page (see render_top100_page()'s
+    own _tab_specs assembly in top100_render.py). This st.Page is kept
+    registered at the SAME url_path ("temporary-setback") purely so an
+    old bookmark/link never hits Streamlit's own "page not found" -
+    it does nothing but set the one-shot jump flag render_top100_page()
+    reads (and pops) right after building its tabs, then hands off to
+    the real page via st.switch_page(). Never renders anything of its
+    own."""
+    st.session_state["_top100_jump_to_tab"] = "temporary_setback"
+    st.switch_page(PG_TOP100)
 
 
 def _resolve_ticker_mos_currency_live(ticker):
@@ -40676,9 +40687,12 @@ PG_COMMODITIES = st.Page(page_commodities, title="Commodities", url_path="commod
 # above - page_industries() carries its own owner-only check, unless
 # INDUSTRIES_PUBLIC is set.
 PG_INDUSTRIES = st.Page(page_industries, title="Industries", url_path="industries")
-# Temporary setback tab (TASK 108B, Director-directed): registered like
-# Industries above - page_temporary_setback() carries its own owner-only
-# check, unless TEMP_SETBACK_PUBLIC is set.
+# Temporary setback (TASK 108C, Director-directed, 24 Dec 2026): kept
+# registered at the SAME url_path purely so an old link never 404s -
+# page_temporary_setback() does nothing but redirect into the Top 200
+# page's own "Temporary setback" tab (see that function's own
+# docstring). Not in st.navigation's nav row/popover/sheet any more -
+# only reachable via this direct URL or the redirect itself.
 PG_TEMPORARY_SETBACK = st.Page(page_temporary_setback, title="Temporary setback",
                                url_path="temporary-setback")
 # Currency Risk (25 Sep 2026, owner-approved mock): registered like Top
