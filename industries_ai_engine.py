@@ -39,7 +39,21 @@ import industries_store
 INDUSTRIES_MONTHLY_CAP_USD = 3.00
 MAX_HEADLINES_PER_REFRESH = 30
 HEADLINE_WINDOW_DAYS = 30
-INDUSTRIES_REFRESH_DAYS = 14
+# TASK 105E (Director-directed, 24 Dec 2026, GLOBAL RULE): only
+# INDUSTRIES_REFRESH_DAYS (14, the old independent staleness trigger)
+# is retired - refresh_due()'s own "is a fresh refresh due at all"
+# check now also fires once no refresh has happened since the current
+# monthly checkpoint (commodities_engine._most_recent_month_start_
+# utc()), which subsumes that 14-day rule (an explanation can never be
+# more than ~31 days old on its own once refreshed at least once a
+# month). REFRESH_MIN_DAYS_BETWEEN (7) and MAX_REFRESH_ATTEMPTS_PER_
+# WEEK (3) are UNCHANGED, same values, same rolling (not checkpoint-
+# based) meaning - the Director's own GLOBAL RULE instruction says to
+# keep "the existing early-refresh trigger on a big price/label move
+# (same thresholds and weekly attempt cap)"; this blanket "don't
+# refresh the same industry more than once within a week, regardless
+# of reason" throttle is a general safety cap that was never really
+# "the weekly schedule" itself, so it stays exactly as it was.
 REFRESH_MIN_DAYS_BETWEEN = 7
 # TASK 107 final round (Director-directed): bring in TASK 105B's retry
 # fix - a failed refresh attempt doesn't block retrying (refresh_due()
@@ -217,7 +231,7 @@ def fetch_industry_headlines(industry_key, now=None):
 
 
 # ----------------------------------------------------------------------
-# Refresh cadence (section 5, rules a/b + the weekly/no-label caps).
+# Refresh cadence (section 5, rules a/b + the monthly/no-label caps).
 # ----------------------------------------------------------------------
 
 def refresh_due(industry_key, now=None):
@@ -225,21 +239,41 @@ def refresh_due(industry_key, now=None):
       - no label anywhere ever -> never due (the spec's own "no AI
         call for an industry with no label anywhere");
       - a SUCCESSFUL refresh within the last REFRESH_MIN_DAYS_BETWEEN
-        (7) days -> not due (the "at most once per industry per week"
-        cap, checked BEFORE either rule below - a failed attempt does
-        not count against this cap, so a real error can be retried
-        sooner than a week);
+        (7) days -> not due (a blanket "don't refresh the same
+        industry more than once within a week, regardless of reason"
+        throttle, checked BEFORE either rule below - a failed attempt
+        does not count against this cap, so a real error can be
+        retried sooner than a week). TASK 105E (Director-directed,
+        24 Dec 2026, GLOBAL RULE): this cooldown is UNCHANGED - the
+        Director's own instruction keeps "the existing early-refresh
+        trigger on a big price/label move (same thresholds and weekly
+        attempt cap)", and this general safety throttle was never
+        really "the scheduled cadence" itself, just a pace limit;
       - TASK 107 final round (Director-directed): a FAILED refresh
         retries on the very next daily tick, but only up to
         MAX_REFRESH_ATTEMPTS_PER_WEEK (3) attempts in a trailing 7-day
         window (see _retries_exhausted()) - without this cap a
-        persistently-rejected output would otherwise retry forever at
-        no limit, the same gap TASK 105B closed for Commodities;
-      - (a) missing explanation, or one >= INDUSTRIES_REFRESH_DAYS
-        (14) days old;
+        persistently-rejected output would otherwise retry forever;
+      - (a) TASK 105E (GLOBAL RULE): no refresh at all has happened
+        since the current monthly checkpoint (commodities_engine.
+        _most_recent_month_start_utc(), reused directly - same reuse-
+        not-duplicate convention scheduler_engine.py's own industries-
+        label-job checkpoint already follows for commodities_engine.
+        _most_recent_saturday_2300_utc()) - every industry reaches
+        this together once a month, so submit_industries_batch()
+        still submits ONE combined Batches API call covering every
+        industry each cycle. This single time-based check REPLACES the
+        old independent 14-day explanation-staleness rule (an
+        explanation can never be more than ~31 days old on its own
+        once refreshed at least once a month, subsuming it) - note
+        this is evaluated AFTER the 7-day cooldown above has already
+        cleared, so a refresh that happened less than a week ago is
+        never re-triggered purely because a NEW month has begun in
+        the meantime less than 7 days later;
       - (b) the label's own bull/neutral/bear DIRECTION (never Long
         vs Short) has changed, since the explanation's own saved
-        label_snapshot, in USA or Australia, or in >=2 universes."""
+        label_snapshot, in USA or Australia, or in >=2 universes -
+        the existing "early" trigger, completely unchanged."""
     now = now or _now()
     current_by_universe = {u: industries_store.get_industry_result(industry_key, u) for u in ic.UNIVERSES}
     if not any(r and r.get("label") for r in current_by_universe.values()):
@@ -254,12 +288,13 @@ def refresh_due(industry_key, now=None):
         elif _retries_exhausted(industry_key, now):
             return False
 
+    import commodities_engine
+    checkpoint = commodities_engine._most_recent_month_start_utc(now)
+    if last_run is None or datetime.datetime.fromisoformat(last_run["at"]) < checkpoint:
+        return True  # nothing since the current monthly checkpoint - due
+
     explanation = industries_store.get_explanation(industry_key)
     if explanation is None:
-        return True
-
-    last_good_at = datetime.datetime.fromisoformat(explanation["last_good_at"])
-    if (now - last_good_at).days >= INDUSTRIES_REFRESH_DAYS:
         return True
 
     snapshot = explanation.get("label_snapshot") or {}
@@ -831,12 +866,12 @@ def run_nightly_ai_job(now=None, log=print):
     """The scheduler's own AI entry point: poll before submit, never
     both - same shape as commodities_engine.run_nightly_job()'s own
     AI half. Runs on its own DAILY wall-clock trigger (see scheduler_
-    engine._industries_ai_trigger_due()) rather than the weekly label
-    checkpoint, so an in-flight batch is never left un-polled for up
-    to a week - refresh_due()'s own per-industry rules (14-day/
-    direction-change/at-most-weekly) are what actually gate how often
-    any one industry's explanation is submitted, independent of how
-    often this job itself ticks."""
+    engine._industries_ai_trigger_due()) rather than the (now monthly,
+    TASK 105E) scheduled checkpoint itself, so an in-flight batch is
+    never left un-polled for up to a month - refresh_due()'s own
+    monthly-checkpoint/direction-change rules are what actually gate
+    how often any one industry's explanation is submitted, independent
+    of how often this job itself ticks."""
     poll_result = poll_and_ingest_industries_batch(log=log, now=now)
     submitted_batch_id = None
     if industries_store.get_batch_state() is None:

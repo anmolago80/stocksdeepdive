@@ -350,8 +350,9 @@ check("[7e] thermal_coal is still configured, in the energy group, Yahoo ticker 
       cc.COMMODITIES_BY_KEY["thermal_coal"]["group"] == "energy"
       and cc.COMMODITIES_BY_KEY["thermal_coal"]["yahoo_ticker"] == "MTF=F"
       and cc.COMMODITIES_BY_KEY["thermal_coal"]["proxy_ticker"] is None)
-check("[7f] exactly 12 commodities configured (13 minus Met coal)",
-      len(cc.COMMODITIES) == 12)
+check("[7f] met_coal removed and never recounted (TASK 105E's own later additions are unrelated to "
+      "this count - just confirming met_coal itself never crept back in)",
+      "met_coal" not in [c["key"] for c in cc.COMMODITIES])
 check("[7g] met_coal is absent from the admin 'Check prices' panel's own iteration (COMMODITIES, dynamic)",
       "met_coal" not in [c["key"] for c in cc.COMMODITIES])
 check("[7h] met_coal is absent from the public overview grid's own iteration (same COMMODITIES list, "

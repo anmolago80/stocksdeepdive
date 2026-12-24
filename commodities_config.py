@@ -1,8 +1,10 @@
 """
 commodities_config.py - static configuration for the Commodities tab
-(TASK 105, 18 Dec 2026): the 12 commodities (5 groups), their Yahoo
-futures ticker or a listed-fund proxy, display unit, AI news-search
-words, and the "who a higher price helps / hurts" exposure lists.
+(TASK 105, 18 Dec 2026, extended by TASK 105E, Director-directed,
+24 Dec 2026): every commodity's Yahoo futures ticker (or a listed-fund
+proxy, or a proxy-with-currency-converted-fallback), display unit,
+AI news-search words, and the "who a higher price helps / hurts"
+exposure lists, grouped under 7 overview headings.
 
 DRAFT exposure lists and proxy tickers: started from the Director's
 own mock (commodities_mock.html) and extended with well-known,
@@ -11,38 +13,53 @@ This is data, not logic - safe to correct without touching any other
 module. TASK 105's own report proposes these to the Director for
 review before INCREMENTAL_MARGIN_LIVE-style owner-only switches are
 ever turned on for the public. Nothing here is invented: every
-"hurts" slot left empty below is left empty BECAUSE no company this
-site covers has a confident, direct exposure - never filled with a
-guess.
+"hurts"/"helps" slot left empty below is left empty BECAUSE no company
+this site covers has a confident, direct exposure - never filled with
+a guess.
 
 COMMODITIES[i]["yahoo_ticker"] is None exactly when a direct Yahoo
 futures contract doesn't exist for that commodity; "proxy_ticker" is
 then a listed FUND (one that tracks the commodity itself or a basket
-of its producers - e.g. uranium's URA, lithium's LIT) used as a
-stand-in, shown on the page labelled "Proxy: <proxy_name>" per the
-Director's spec. A single company's own share price is NEVER used as
-a commodity-price proxy (Director fix, 19 Dec 2026, TASK 105 item 3:
-the original draft wrongly used FMG.AX/Fortescue and WHC.AX/
-Whitehaven Coal as iron ore's and thermal coal's own "price" - a
-company's share price reflects far more than one commodity and is not
-that commodity's price). iron_ore and thermal_coal have a configured
-yahoo_ticker (TIO=F, MTF=F) and NO proxy at all - if that futures
-ticker has no good data on Railway, the commodity simply shows "Price
-not available" rather than falling back to any company's shares; the
-AI commentary may still run for it, discussing drivers from headlines
-without any price figure (see commodities_engine.build_refresh_
-context()'s own docstring). Every ticker here - futures and proxy
-alike - is verified LIVE against Yahoo by the Admin Dashboard's own
-"Check prices" test (see app.py's Commodities admin panel), never
-assumed correct from this file alone.
+of its producers - e.g. lithium's LIT) or a physically-backed trust
+(uranium's SRUUF, TASK 105E) used as a stand-in, shown on the page
+labelled "Proxy: <proxy_name>" per the Director's spec. A single
+company's own share price is NEVER used as a commodity-price proxy
+(Director fix, 19 Dec 2026, TASK 105 item 3: the original draft
+wrongly used FMG.AX/Fortescue and WHC.AX/Whitehaven Coal as iron ore's
+and thermal coal's own "price" - a company's share price reflects far
+more than one commodity and is not that commodity's price). iron_ore
+and thermal_coal have a configured yahoo_ticker (TIO=F, MTF=F) and NO
+proxy at all - if that futures ticker has no good data on Railway, the
+commodity simply shows "Price not available" rather than falling back
+to any company's shares; the AI commentary may still run for it,
+discussing drivers from headlines without any price figure (see
+commodities_engine.build_refresh_context()'s own docstring). Every
+ticker here - futures and proxy alike - is verified LIVE against
+Yahoo by the Admin Dashboard's own "Check prices" test (see app.py's
+Commodities admin panel), never assumed correct from this file alone.
+
+TASK 105E (Director-directed, 24 Dec 2026): two new OPTIONAL per-
+commodity fields, "fallback_ticker" and "fallback_currency" (both
+absent/None on every commodity that doesn't need one). When the
+primary ticker/proxy_ticker returns no usable history,
+commodities_engine.fetch_commodity_prices() retries against
+fallback_ticker; if fallback_currency is set (non-"USD"), every
+fetched close is converted to USD via currency_risk_engine.
+historical_fx_rate(fallback_currency, "USD", <that row's own date>) -
+per-date accurate, never a single flat "today's rate" applied across
+a whole historical series. Currently used only by uranium (SRUUF
+primary, US-UN.TO CAD-denominated fallback) - a generic, reusable
+mechanism, not a uranium-only special case.
 """
 
 GROUPS = [
-    ("precious", "Precious"),
+    ("precious", "Precious metals"),
     ("industrial_metals", "Industrial metals"),
     ("energy", "Energy"),
     ("battery_nuclear", "Battery and nuclear"),
-    ("agriculture", "Agriculture"),
+    ("grains", "Grains"),
+    ("softs", "Softs"),
+    ("livestock_dairy", "Livestock and dairy"),
 ]
 GROUP_LABELS = dict(GROUPS)
 
@@ -78,6 +95,15 @@ COMMODITIES = [
         "search_words": ["aluminium price", "aluminium smelter output", "alumina supply"],
     },
     {
+        # TASK 105E (Director-directed, 24 Dec 2026): survives the drop
+        # rule - confident producers Nucor/Steel Dynamics are both
+        # long-standing S&P 500 constituents.
+        "key": "steel_hrc", "name": "US hot-rolled steel", "group": "industrial_metals",
+        "unit": "US$ per short ton", "yahoo_ticker": "HRC=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["hot-rolled steel price", "US steel tariffs", "steel mill capacity utilization"],
+    },
+    {
         "key": "brent_oil", "name": "Brent oil", "group": "energy",
         "unit": "US$ per barrel", "yahoo_ticker": "BZ=F",
         "proxy_ticker": None, "proxy_name": None,
@@ -96,9 +122,43 @@ COMMODITIES = [
         "search_words": ["thermal coal price", "Newcastle coal", "coal power demand"],
     },
     {
+        # TASK 105E (Director-directed, 24 Dec 2026): a confident second
+        # US E&P WTI ticker survives the drop rule (ConocoPhillips/Devon
+        # Energy helps; Delta Air Lines hurts via jet fuel - a DIFFERENT
+        # airline than brent_oil's own Qantas, to avoid double-citing).
+        "key": "wti_oil", "name": "WTI oil", "group": "energy",
+        "unit": "US$ per barrel", "yahoo_ticker": "CL=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["WTI crude oil price", "US shale production", "EIA inventory report"],
+    },
+    {
+        # TASK 105E: a REFINED product - a higher price generally HELPS
+        # a refiner's own crack spread (the opposite of crude oil's own
+        # helps/hurts direction, where a refiner is the BUYER of the
+        # feedstock, not the seller of the refined product).
+        "key": "gasoline", "name": "Gasoline", "group": "energy",
+        "unit": "US cents per gallon", "yahoo_ticker": "RB=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["RBOB gasoline price", "US refinery utilization", "gasoline demand driving season"],
+    },
+    {
+        "key": "heating_oil", "name": "Diesel/heating oil", "group": "energy",
+        "unit": "US cents per gallon", "yahoo_ticker": "HO=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["diesel price", "heating oil price", "distillate inventory"],
+    },
+    {
+        # TASK 105E (Director-directed, 24 Dec 2026): Sprott Physical
+        # Uranium Trust - replaces the old URA (Global X Uranium ETF)
+        # proxy entirely. SRUUF (US-OTC, US$) is tried first; U-UN.TO
+        # (TSX, CAD) is the fallback if SRUUF has no usable data, with
+        # every fetched close converted to USD via the generic
+        # fallback_ticker/fallback_currency mechanism (see this
+        # module's own docstring). EXPOSURE/STARTING_NOTES unchanged.
         "key": "uranium", "name": "Uranium", "group": "battery_nuclear",
         "unit": "US$ per pound", "yahoo_ticker": None,
-        "proxy_ticker": "URA", "proxy_name": "Global X Uranium ETF",
+        "proxy_ticker": "SRUUF", "proxy_name": "Sprott Physical Uranium Trust",
+        "fallback_ticker": "U-UN.TO", "fallback_currency": "CAD",
         "search_words": ["uranium price", "uranium reactor restart", "nuclear fuel contract"],
     },
     {
@@ -108,19 +168,123 @@ COMMODITIES = [
         "search_words": ["lithium price", "lithium carbonate", "battery grade lithium supply"],
     },
     {
-        "key": "wheat", "name": "Wheat", "group": "agriculture",
+        # TASK 105E (Director-directed, 24 Dec 2026): rare earths/
+        # critical minerals - fits battery_nuclear (EV-magnet/battery
+        # supply chain), same as uranium/lithium above. Proxy only, no
+        # direct Yahoo futures contract exists.
+        "key": "rare_earths", "name": "Rare earths", "group": "battery_nuclear",
+        "unit": "US$ per kg", "yahoo_ticker": None,
+        "proxy_ticker": "REMX", "proxy_name": "VanEck Rare Earth/Strategic Metals ETF",
+        "search_words": ["rare earth price", "NdPr oxide", "rare earth export controls"],
+    },
+    {
+        "key": "wheat", "name": "Wheat", "group": "grains",
         "unit": "US cents per bushel", "yahoo_ticker": "ZW=F",
         "proxy_ticker": None, "proxy_name": None,
         "search_words": ["wheat price", "wheat harvest", "Black Sea grain export"],
     },
     {
-        "key": "coffee", "name": "Coffee", "group": "agriculture",
+        "key": "corn", "name": "Corn", "group": "grains",
+        "unit": "US cents per bushel", "yahoo_ticker": "ZC=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["corn price", "US corn harvest", "corn ethanol demand"],
+    },
+    {
+        "key": "soybeans", "name": "Soybeans", "group": "grains",
+        "unit": "US cents per bushel", "yahoo_ticker": "ZS=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["soybean price", "China soybean imports", "US soybean harvest"],
+    },
+    {
+        "key": "soybean_oil", "name": "Soybean oil", "group": "grains",
+        "unit": "US cents per pound", "yahoo_ticker": "ZL=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["soybean oil price", "biodiesel demand soybean oil", "vegetable oil supply"],
+    },
+    {
+        "key": "soybean_meal", "name": "Soybean meal", "group": "grains",
+        "unit": "US$ per short ton", "yahoo_ticker": "ZM=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["soybean meal price", "livestock feed demand", "soybean crush margin"],
+    },
+    {
+        "key": "coffee", "name": "Coffee", "group": "softs",
         "unit": "US cents per pound", "yahoo_ticker": "KC=F",
         "proxy_ticker": None, "proxy_name": None,
         "search_words": ["coffee price", "coffee crop Brazil Vietnam", "arabica robusta supply"],
     },
+    {
+        "key": "cocoa", "name": "Cocoa", "group": "softs",
+        "unit": "US$ per metric ton", "yahoo_ticker": "CC=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["cocoa price", "West Africa cocoa crop", "chocolate demand cocoa shortage"],
+    },
+    {
+        "key": "lumber", "name": "Lumber", "group": "softs",
+        "unit": "US$ per 1,000 board feet", "yahoo_ticker": "LBR=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["lumber price", "US homebuilding starts", "sawmill curtailment"],
+    },
+    {
+        "key": "live_cattle", "name": "Live cattle", "group": "livestock_dairy",
+        "unit": "US cents per pound", "yahoo_ticker": "LE=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["live cattle price", "US cattle herd size", "beef demand"],
+    },
+    {
+        "key": "feeder_cattle", "name": "Feeder cattle", "group": "livestock_dairy",
+        "unit": "US cents per pound", "yahoo_ticker": "GF=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["feeder cattle price", "cattle feedlot placements", "corn feed cost cattle"],
+    },
+    {
+        "key": "lean_hogs", "name": "Lean hogs", "group": "livestock_dairy",
+        "unit": "US cents per pound", "yahoo_ticker": "HE=F",
+        "proxy_ticker": None, "proxy_name": None,
+        "search_words": ["lean hogs price", "US hog herd", "pork export demand"],
+    },
 ]
 COMMODITIES_BY_KEY = {c["key"]: c for c in COMMODITIES}
+
+# TASK 105E (Director-directed, 24 Dec 2026) drop rule: of the 22
+# candidates the Director listed, 8 are DELIBERATELY NOT included above
+# because no confident helps/hurts company exists in this site's own
+# universes (the rule's own second half) - see this module's own
+# module docstring for the "never a guess" policy this follows:
+#   - Platinum (PL=F), Palladium (PA=F): the major global PGM
+#     producers (Anglo American Platinum, Sibanye-Stillwater, Impala
+#     Platinum) are JSE-listed, not in any universe this site covers;
+#     US-listed Stillwater Mining was acquired and delisted years ago.
+#   - Oats (ZO=F): not a confident primary driver of ADM/Bunge's own
+#     trading margins or Tyson's own feed cost the way corn/soybean
+#     meal are - oats is mainly a human-food cereal grain, a weaker,
+#     less direct link than this file's own "one fixed, factual
+#     sentence" standard asks for.
+#   - Rice (ZR=F): no confident major producer OR consumer identified
+#     in this site's covered universes.
+#   - Sugar (SB=F), Cotton (CT=F), Orange juice (OJ=F): their major
+#     producers are mostly emerging-market-listed, outside this site's
+#     covered universes; no confident major US/ASX consumer identified
+#     either.
+#   - Milk, Class III (DC=F): no confident major listed pure-play dairy
+#     processor identified in this site's covered universes.
+# If the owner/Director identifies a real, confident company for any
+# of these later, they can be added the same way every other entry
+# here was - this list is not a permanent exclusion, just this
+# round's own honest result.
+#
+# TASK 105E point 4's OTHER half of the drop rule - "its ticker
+# returns a price within the last 10 days in a real fetch" - could NOT
+# be checked from this development environment (its network policy
+# blocks every Yahoo Finance host outright, confirmed repeatedly this
+# session). Every KEPT ticker above is, to the best of this task's own
+# knowledge, a genuine, currently-listed, actively-traded CME/CBOT/ICE
+# futures contract or ETF - but, per this module's own docstring,
+# "every ticker here... is verified LIVE against Yahoo by the Admin
+# Dashboard's own 'Check prices' test... never assumed correct from
+# this file alone." The owner's own first post-deploy "Check prices"
+# run is this task's real verification step for that half of the
+# rule, exactly like every ticker already in this file before it.
 
 # "Who a higher price helps / hurts" - only tickers in this site's own
 # universes, each with one fixed, factual sentence. See this module's
@@ -197,6 +361,18 @@ EXPOSURE = {
              "reason": "Aluminium is a direct input cost for beverage can packaging."},
         ],
     },
+    "steel_hrc": {
+        "helps": [
+            {"ticker": "NUE", "name": "Nucor",
+             "reason": "The largest US steel producer by volume; profit moves directly with the steel price."},
+            {"ticker": "STLD", "name": "Steel Dynamics",
+             "reason": "A major US steel producer and recycler."},
+        ],
+        "hurts": [
+            {"ticker": "BSL.AX", "name": "BlueScope Steel",
+             "reason": "BlueScope both makes and buys steel inputs; a higher US benchmark price raises its own feedstock cost where it is a buyer, not a producer."},
+        ],
+    },
     "brent_oil": {
         "helps": [
             {"ticker": "WDS.AX", "name": "Woodside Energy",
@@ -232,6 +408,36 @@ EXPOSURE = {
         ],
         "hurts": [],
     },
+    "wti_oil": {
+        "helps": [
+            {"ticker": "COP", "name": "ConocoPhillips",
+             "reason": "A major US oil and gas exploration and production company."},
+            {"ticker": "DVN", "name": "Devon Energy",
+             "reason": "A major US shale oil producer."},
+        ],
+        "hurts": [
+            {"ticker": "DAL", "name": "Delta Air Lines",
+             "reason": "Jet fuel, derived from crude oil, is one of an airline's largest operating costs."},
+        ],
+    },
+    "gasoline": {
+        "helps": [
+            {"ticker": "VLO", "name": "Valero Energy",
+             "reason": "One of the largest US refiners; a higher gasoline price widens its own refining margin."},
+            {"ticker": "MPC", "name": "Marathon Petroleum",
+             "reason": "A major US refiner; sells gasoline as a refined product, not a feedstock buyer of it."},
+        ],
+        "hurts": [],
+    },
+    "heating_oil": {
+        "helps": [
+            {"ticker": "PSX", "name": "Phillips 66",
+             "reason": "A major US refiner producing diesel and heating oil; a higher price widens its own refining margin."},
+            {"ticker": "MPC", "name": "Marathon Petroleum",
+             "reason": "A major US refiner selling diesel and heating oil as refined products."},
+        ],
+        "hurts": [],
+    },
     "uranium": {
         "helps": [
             {"ticker": "PDN.AX", "name": "Paladin Energy",
@@ -250,6 +456,15 @@ EXPOSURE = {
         ],
         "hurts": [],
     },
+    "rare_earths": {
+        "helps": [
+            {"ticker": "MP", "name": "MP Materials",
+             "reason": "The largest rare earth producer in the Western Hemisphere."},
+            {"ticker": "LYC.AX", "name": "Lynas Rare Earths",
+             "reason": "The largest rare earth producer outside China."},
+        ],
+        "hurts": [],
+    },
     "wheat": {
         "helps": [
             {"ticker": "GNC.AX", "name": "GrainCorp",
@@ -258,6 +473,91 @@ EXPOSURE = {
              "reason": "An agricultural inputs retailer; higher wheat prices support farmer spending on inputs - an indirect link."},
         ],
         "hurts": [],
+    },
+    "corn": {
+        "helps": [
+            {"ticker": "ADM", "name": "Archer-Daniels-Midland",
+             "reason": "A major global grain trader and processor whose trading margins benefit from active, well-priced markets."},
+            {"ticker": "BG", "name": "Bunge Global",
+             "reason": "A major global grain trader and processor."},
+        ],
+        "hurts": [
+            {"ticker": "TSN", "name": "Tyson Foods",
+             "reason": "Corn is a major, direct input cost for livestock feed."},
+        ],
+    },
+    "soybeans": {
+        "helps": [
+            {"ticker": "ADM", "name": "Archer-Daniels-Midland",
+             "reason": "A major global soybean trader and processor."},
+            {"ticker": "BG", "name": "Bunge Global",
+             "reason": "A major global soybean trader and processor."},
+        ],
+        "hurts": [
+            {"ticker": "TSN", "name": "Tyson Foods",
+             "reason": "Soybean meal (crushed from soybeans) is a major, direct input cost for livestock feed."},
+        ],
+    },
+    "soybean_oil": {
+        "helps": [
+            {"ticker": "ADM", "name": "Archer-Daniels-Midland",
+             "reason": "A major global soybean crusher selling soybean oil as a refined product."},
+            {"ticker": "BG", "name": "Bunge Global",
+             "reason": "A major global soybean crusher selling soybean oil as a refined product."},
+        ],
+        "hurts": [],
+    },
+    "soybean_meal": {
+        "helps": [
+            {"ticker": "ADM", "name": "Archer-Daniels-Midland",
+             "reason": "A major global soybean crusher selling soybean meal as a refined product."},
+            {"ticker": "BG", "name": "Bunge Global",
+             "reason": "A major global soybean crusher selling soybean meal as a refined product."},
+        ],
+        "hurts": [
+            {"ticker": "TSN", "name": "Tyson Foods",
+             "reason": "Soybean meal is a major, direct input cost for livestock feed."},
+        ],
+    },
+    "cocoa": {
+        "helps": [],
+        "hurts": [
+            {"ticker": "HSY", "name": "The Hershey Company",
+             "reason": "Cocoa is a direct, major input cost for a chocolate maker."},
+        ],
+    },
+    "lumber": {
+        "helps": [
+            {"ticker": "WY", "name": "Weyerhaeuser",
+             "reason": "One of the largest private timber and lumber producers in North America."},
+        ],
+        "hurts": [
+            {"ticker": "DHI", "name": "D.R. Horton",
+             "reason": "Lumber is a major, direct input cost for a homebuilder."},
+            {"ticker": "LEN", "name": "Lennar",
+             "reason": "Lumber is a major, direct input cost for a homebuilder."},
+        ],
+    },
+    "live_cattle": {
+        "helps": [],
+        "hurts": [
+            {"ticker": "TSN", "name": "Tyson Foods",
+             "reason": "Live cattle are a direct, major input cost for a beef processor."},
+        ],
+    },
+    "feeder_cattle": {
+        "helps": [],
+        "hurts": [
+            {"ticker": "TSN", "name": "Tyson Foods",
+             "reason": "Feeder cattle are a direct input cost for a beef processor's own supply chain."},
+        ],
+    },
+    "lean_hogs": {
+        "helps": [],
+        "hurts": [
+            {"ticker": "TSN", "name": "Tyson Foods",
+             "reason": "Live hogs are a direct, major input cost for a pork processor."},
+        ],
     },
     "coffee": {
         "helps": [],
@@ -294,6 +594,10 @@ STARTING_NOTES = {
         "tailwind": "Output limits in China cap supply growth.",
         "headwind": "High power costs and tariffs disrupt trade flows.",
     },
+    "steel_hrc": {
+        "tailwind": "Tariffs on imported steel support domestic mill pricing.",
+        "headwind": "Weak construction and auto demand cap mill utilization.",
+    },
     "brent_oil": {
         "tailwind": "Producer discipline and low spare investment.",
         "headwind": "Supply growing faster than demand.",
@@ -306,6 +610,18 @@ STARTING_NOTES = {
         "tailwind": "Few new mines are being financed.",
         "headwind": "Renewables and gas are replacing it in power.",
     },
+    "wti_oil": {
+        "tailwind": "OPEC+ production discipline tightens supply.",
+        "headwind": "US shale output keeps growing faster than demand.",
+    },
+    "gasoline": {
+        "tailwind": "Peak summer driving season lifts demand.",
+        "headwind": "Refinery capacity additions widen supply.",
+    },
+    "heating_oil": {
+        "tailwind": "A colder-than-usual winter lifts heating demand.",
+        "headwind": "Milder winters and heat-pump adoption cut demand.",
+    },
     "uranium": {
         "tailwind": "Reactor restarts and life extensions lift demand.",
         "headwind": "Utilities can delay contracts when prices spike.",
@@ -314,9 +630,49 @@ STARTING_NOTES = {
         "tailwind": "Energy storage demand is growing quickly.",
         "headwind": "Idle mines can restart as soon as prices rise.",
     },
+    "rare_earths": {
+        "tailwind": "EV motors and wind turbines need more magnet metal.",
+        "headwind": "Export controls can both restrict and oversupply the market depending on policy.",
+    },
     "wheat": {
         "tailwind": "Any Black Sea disruption lifts prices fast.",
         "headwind": "Large harvests and full export pipelines.",
+    },
+    "corn": {
+        "tailwind": "Strong ethanol and export demand draws down stocks.",
+        "headwind": "A record US harvest leaves large carryover stocks.",
+    },
+    "soybeans": {
+        "tailwind": "Strong Chinese import demand supports prices.",
+        "headwind": "A large South American harvest adds to global supply.",
+    },
+    "soybean_oil": {
+        "tailwind": "Biodiesel mandates lift demand for vegetable oil.",
+        "headwind": "Competing vegetable oils (palm, canola) cap prices.",
+    },
+    "soybean_meal": {
+        "tailwind": "Strong livestock herd growth lifts feed demand.",
+        "headwind": "A large soybean harvest leaves ample crush supply.",
+    },
+    "cocoa": {
+        "tailwind": "Poor West African harvests keep supply tight.",
+        "headwind": "High prices are encouraging new plantings elsewhere.",
+    },
+    "lumber": {
+        "tailwind": "A pickup in US homebuilding lifts demand.",
+        "headwind": "High mortgage rates slow new home construction.",
+    },
+    "live_cattle": {
+        "tailwind": "A smaller US cattle herd keeps supply tight.",
+        "headwind": "Herd rebuilding eventually adds more cattle to the market.",
+    },
+    "feeder_cattle": {
+        "tailwind": "Strong demand to restock feedlots supports prices.",
+        "headwind": "Cheaper corn can lower the cost of finishing cattle, weighing on feeder prices.",
+    },
+    "lean_hogs": {
+        "tailwind": "Strong export demand for US pork supports prices.",
+        "headwind": "A larger hog herd adds to supply.",
     },
     "coffee": {
         "tailwind": "Repeated weather damage in Brazil and Vietnam.",

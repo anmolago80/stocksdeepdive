@@ -321,24 +321,31 @@ check("[7d] a 12% move on Monday (only 1 day after the Sunday scheduled refresh)
       "the >=3-day floor on the early path is never bypassed",
       due_mon_1d is None)
 
-# The NEXT Sunday 02:00 scheduled refresh must still run after
-# natural_gas's own early refresh on Wednesday - it must NOT be
-# blocked by any floor measured from that early refresh.
-_next_sched_sun = _sched_sun + datetime.timedelta(days=7)
-due_next_sunday = ce.refresh_kind_due("natural_gas", now=_next_sched_sun)
-check(f"[7e] the NEXT Sunday 02:00 scheduled refresh still runs on schedule, even though an early "
-      f"refresh happened mid-week - a scheduled refresh is due whenever no SCHEDULED refresh has "
-      f"run since the current checkpoint, regardless of any early refresh - got {due_next_sunday!r}",
-      due_next_sunday == "scheduled")
+# TASK 105E (Director-directed, 24 Dec 2026, GLOBAL RULE) updated this
+# pair of fixtures: the scheduled checkpoint is now monthly (1st of
+# the month, 00:00 UTC), not weekly (Saturday 23:00 UTC) - Dec 6 and
+# Dec 13 both fall in the SAME December checkpoint now, so a +7-day
+# jump no longer crosses into a new checkpoint. Jumping into January
+# instead reproduces the exact same narrative (a scheduled refresh
+# still fires on the NEXT checkpoint after an early refresh happened
+# mid-cycle, and a second cycle's own big move still fires its own
+# early refresh) against the new monthly boundary.
+_next_sched_checkpoint = datetime.datetime(2027, 1, 6, 2, 0, tzinfo=datetime.timezone.utc)
+due_next_checkpoint = ce.refresh_kind_due("natural_gas", now=_next_sched_checkpoint)
+check(f"[7e] the NEXT monthly checkpoint's scheduled refresh still runs on schedule, even though an "
+      f"early refresh happened mid-cycle - a scheduled refresh is due whenever no SCHEDULED refresh "
+      f"has run since the current checkpoint, regardless of any early refresh - got {due_next_checkpoint!r}",
+      due_next_checkpoint == "scheduled")
 
-# Two weeks in a row with big moves: one early refresh each week.
-_seed_refresh_run("natural_gas", _next_sched_sun, "scheduled")
+# Two checkpoints in a row with big moves: one early refresh each.
+_seed_refresh_run("natural_gas", _next_sched_checkpoint, "scheduled")
 with mock.patch.object(ce, "weekly_move_pct", return_value=0.15):
-    due_week2_early = ce.refresh_kind_due("natural_gas", now=_next_sched_sun + datetime.timedelta(days=3))
-check(f"[7f] a second week's own big move still fires its OWN early refresh (the previous week's "
-      f"early refresh is before the new checkpoint, so it doesn't block this one) - got "
-      f"{due_week2_early!r}",
-      due_week2_early == "early")
+    due_checkpoint2_early = ce.refresh_kind_due(
+        "natural_gas", now=_next_sched_checkpoint + datetime.timedelta(days=3))
+check(f"[7f] a second checkpoint's own big move still fires its OWN early refresh (the previous "
+      f"checkpoint's early refresh is before the new checkpoint, so it doesn't block this one) - got "
+      f"{due_checkpoint2_early!r}",
+      due_checkpoint2_early == "early")
 
 check("[7g] should_refresh_now() is a thin bool wrapper over refresh_kind_due()",
       ce.should_refresh_now("thermal_coal", now=_sched_sun + datetime.timedelta(days=1)) is False
@@ -640,8 +647,9 @@ check("[12c] the public page's own price_stats() call shows 'Price not available
 check("[12d] every commodity with a configured proxy_ticker ALSO has a non-empty proxy_name - the "
       "page can therefore always show 'Proxy: <name>', never a bare, unlabelled proxy price",
       all((not c.get("proxy_ticker")) or bool((c.get("proxy_name") or "").strip()) for c in cc.COMMODITIES))
-check("[12d-uranium] uranium's own proxy (URA, no futures contract exists) is correctly labelled",
-      cc.COMMODITIES_BY_KEY["uranium"]["proxy_ticker"] == "URA"
+check("[12d-uranium] uranium's own proxy (SRUUF, TASK 105E - no futures contract exists) is correctly "
+      "labelled",
+      cc.COMMODITIES_BY_KEY["uranium"]["proxy_ticker"] == "SRUUF"
       and bool(cc.COMMODITIES_BY_KEY["uranium"]["proxy_name"]))
 
 # The AI commentary may still run for a commodity with no usable

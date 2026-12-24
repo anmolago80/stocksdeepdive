@@ -1,0 +1,349 @@
+"""
+TASK 105E (Director-directed, 24 Dec 2026, REPLACEMENT spec) -
+commodities overhaul:
+  1. GLOBAL RULE: Commodities' and Industries' scheduled AI write-up
+     now runs monthly (1st of the month, 00:00 UTC), not weekly/daily -
+     the existing early-refresh trigger (big price/label move) and its
+     own weekly retry/cooldown mechanics are UNCHANGED.
+  2. 14 new commodities added (of the 22 the Director listed, 8 are
+     deliberately dropped - no confident helps/hurts company found);
+     wheat/coffee reclassified from the old generic "agriculture"
+     group into the new "grains"/"softs" groups; GROUPS restructured
+     to the Director's own 7 final headings.
+  3. Uranium's proxy switched from URA to Sprott Physical Uranium
+     Trust (SRUUF primary, U-UN.TO CAD-denominated fallback, FX-
+     converted per date).
+  4. driver_engine.py's ageing rules (90-day drop, 3-refreshes-to-
+     long-term, 180-day reconfirm) need NO code change - confirmed and
+     tested here.
+
+Run: PYTHONPATH=tests/_network_stub python3 tests/test_director_task105e_commodities_overhaul.py
+"""
+import datetime
+import os
+import sys
+import tempfile
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+TESTVOL = tempfile.mkdtemp(prefix="task105e_test_")
+os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = TESTVOL
+
+import commodities_config as cc
+import commodities_engine as ce
+import commodities_store as store
+import currency_risk_engine
+import driver_engine
+import industries_ai_engine as iae
+import industries_config as ic
+import industries_store
+import scanner_engine
+
+passed = 0
+failed = 0
+
+
+def check(label, condition):
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"  OK: {label}")
+    else:
+        failed += 1
+        print(f"  FAIL: {label}")
+
+
+# ======================================================================
+# PART 1: the 14 kept / 8 dropped new commodities.
+# ======================================================================
+print("PART 1: kept vs dropped new commodities")
+
+_KEPT = {
+    "steel_hrc": ("HRC=F", "industrial_metals"), "wti_oil": ("CL=F", "energy"),
+    "gasoline": ("RB=F", "energy"), "heating_oil": ("HO=F", "energy"),
+    "corn": ("ZC=F", "grains"), "soybeans": ("ZS=F", "grains"),
+    "soybean_oil": ("ZL=F", "grains"), "soybean_meal": ("ZM=F", "grains"),
+    "cocoa": ("CC=F", "softs"), "lumber": ("LBR=F", "softs"),
+    "live_cattle": ("LE=F", "livestock_dairy"), "feeder_cattle": ("GF=F", "livestock_dairy"),
+    "lean_hogs": ("HE=F", "livestock_dairy"), "rare_earths": (None, "battery_nuclear"),
+}
+_DROPPED = ["platinum", "palladium", "oats", "rice", "sugar", "cotton", "orange_juice", "milk_class_iii"]
+
+for key, (ticker, group) in _KEPT.items():
+    c = cc.COMMODITIES_BY_KEY.get(key)
+    check(f"[1a-{key}] present with the expected ticker/group", c is not None and c["group"] == group
+          and (c.get("yahoo_ticker") == ticker if ticker else c.get("yahoo_ticker") is None))
+    check(f"[1b-{key}] has a non-empty EXPOSURE entry (at least one of helps/hurts)",
+          key in cc.EXPOSURE and (cc.EXPOSURE[key]["helps"] or cc.EXPOSURE[key]["hurts"]))
+    check(f"[1c-{key}] has a STARTING_NOTES entry", key in cc.STARTING_NOTES
+          and cc.STARTING_NOTES[key].get("tailwind") and cc.STARTING_NOTES[key].get("headwind"))
+
+for key in _DROPPED:
+    check(f"[1d-{key}] correctly dropped - absent from COMMODITIES entirely",
+          key not in cc.COMMODITIES_BY_KEY)
+
+check("[1e] rare_earths is a proxy (REMX), no direct Yahoo futures contract",
+      cc.COMMODITIES_BY_KEY["rare_earths"]["yahoo_ticker"] is None
+      and cc.COMMODITIES_BY_KEY["rare_earths"]["proxy_ticker"] == "REMX")
+
+check("[1f] no duplicate keys", len(cc.COMMODITIES) == len(set(c["key"] for c in cc.COMMODITIES)))
+_tickers = [c.get("yahoo_ticker") or c.get("proxy_ticker") for c in cc.COMMODITIES]
+check("[1g] no reused ticker across two different commodities", len(_tickers) == len(set(_tickers)))
+
+check("[1h] total commodity count is 12 (original, met_coal already removed) + 14 kept = 26",
+      len(cc.COMMODITIES) == 26)
+
+
+# ======================================================================
+# PART 2: GROUPS restructuring.
+# ======================================================================
+print("PART 2: GROUPS restructuring")
+
+_EXPECTED_GROUP_KEYS = {"precious", "industrial_metals", "energy", "battery_nuclear",
+                         "grains", "softs", "livestock_dairy"}
+check("[2a] exactly the Director's 7 final group headings, no leftover 'agriculture'",
+      {k for k, _ in cc.GROUPS} == _EXPECTED_GROUP_KEYS)
+check("[2b] 'precious' label renamed to 'Precious metals'",
+      cc.GROUP_LABELS["precious"] == "Precious metals")
+check("[2c] wheat moved from the old 'agriculture' group to 'grains'",
+      cc.COMMODITIES_BY_KEY["wheat"]["group"] == "grains")
+check("[2d] coffee moved from the old 'agriculture' group to 'softs'",
+      cc.COMMODITIES_BY_KEY["coffee"]["group"] == "softs")
+check("[2e] wheat's own ticker/unit/search_words are untouched by the regroup",
+      cc.COMMODITIES_BY_KEY["wheat"]["yahoo_ticker"] == "ZW=F"
+      and cc.COMMODITIES_BY_KEY["wheat"]["unit"] == "US cents per bushel")
+check("[2f] every commodity's group field is one of the 7 valid GROUPS keys",
+      all(c["group"] in _EXPECTED_GROUP_KEYS for c in cc.COMMODITIES))
+
+
+# ======================================================================
+# PART 3: uranium's SRUUF primary / U-UN.TO CAD fallback.
+# ======================================================================
+print("PART 3: uranium price source change")
+
+check("[3a] uranium config: SRUUF primary, U-UN.TO CAD fallback, Sprott label",
+      cc.COMMODITIES_BY_KEY["uranium"]["yahoo_ticker"] is None
+      and cc.COMMODITIES_BY_KEY["uranium"]["proxy_ticker"] == "SRUUF"
+      and cc.COMMODITIES_BY_KEY["uranium"]["fallback_ticker"] == "U-UN.TO"
+      and cc.COMMODITIES_BY_KEY["uranium"]["fallback_currency"] == "CAD"
+      and cc.COMMODITIES_BY_KEY["uranium"]["proxy_name"] == "Sprott Physical Uranium Trust")
+check("[3b] uranium's EXPOSURE is byte-for-byte unchanged (PDN.AX/CCJ, empty hurts)",
+      cc.EXPOSURE["uranium"] == {
+          "helps": [
+              {"ticker": "PDN.AX", "name": "Paladin Energy",
+               "reason": "A uranium producer restarting Namibian production."},
+              {"ticker": "CCJ", "name": "Cameco",
+               "reason": "One of the world's largest listed uranium producers."},
+          ],
+          "hurts": [],
+      })
+check("[3c] uranium's STARTING_NOTES is byte-for-byte unchanged",
+      cc.STARTING_NOTES["uranium"] == {
+          "tailwind": "Reactor restarts and life extensions lift demand.",
+          "headwind": "Utilities can delay contracts when prices spike.",
+      })
+
+
+class _FakeHistDF:
+    def __init__(self, dates, closes):
+        self.index = [datetime.datetime.fromisoformat(d) for d in dates]
+        self._closes = closes
+        self.empty = len(dates) == 0
+        self.columns = ["Close"] if dates else []
+
+    def __getitem__(self, col):
+        return _FakeCol(self._closes)
+
+
+class _FakeCol:
+    def __init__(self, vals):
+        self._vals = vals
+
+    def tolist(self):
+        return self._vals
+
+    @property
+    def iloc(self):
+        return self._vals
+
+
+def _make_ticker_by_symbol(responses):
+    """responses: {symbol: (weekly_dates, weekly_closes, daily_dates, daily_closes) or None for empty}."""
+    class _T:
+        def __init__(self, symbol):
+            self.symbol = symbol
+
+        def history(self, period, interval, auto_adjust=False):
+            resp = responses.get(self.symbol)
+            if resp is None:
+                return _FakeHistDF([], [])
+            weekly_dates, weekly_closes, daily_dates, daily_closes = resp
+            if interval == "1wk":
+                return _FakeHistDF(weekly_dates, weekly_closes)
+            return _FakeHistDF(daily_dates, daily_closes)
+
+    return _T
+
+
+_ur_weekly_dates = [f"2026-{m:02d}-15" for m in range(1, 13)]
+_ur_weekly_closes = [float(20 + i) for i in range(len(_ur_weekly_dates))]
+
+with mock.patch("yfinance.Ticker", _make_ticker_by_symbol({
+        "SRUUF": (_ur_weekly_dates, _ur_weekly_closes, ["2026-12-23"], [25.0]),
+    })):
+    ok, err = ce.fetch_commodity_prices("uranium")
+check("[3d] SRUUF succeeding is used directly, no FX conversion applied", ok and err is None)
+row = store.get_prices("uranium")
+check("[3e] ticker_used is SRUUF when it succeeds", row["ticker_used"] == "SRUUF")
+check("[3f] the saved price is SRUUF's own raw close (no conversion)",
+      row["latest_daily_price"] == 25.0 and row["weekly_prices"] == _ur_weekly_closes)
+
+with mock.patch("yfinance.Ticker", _make_ticker_by_symbol({
+        "SRUUF": None,
+        "U-UN.TO": (_ur_weekly_dates, _ur_weekly_closes, ["2026-12-23"], [30.0]),
+    })), mock.patch.object(
+        currency_risk_engine, "historical_fx_rate", return_value=(1.4, "historical")):
+    ok, err = ce.fetch_commodity_prices("uranium")
+check("[3g] SRUUF failing falls back to U-UN.TO", ok and err is None)
+row = store.get_prices("uranium")
+check("[3h] ticker_used is U-UN.TO when SRUUF fails", row["ticker_used"] == "U-UN.TO")
+check("[3i] the saved latest price is the CAD close times the mocked FX rate (30.0 * 1.4 = 42.0), "
+      "never the raw CAD close",
+      abs(row["latest_daily_price"] - 42.0) < 1e-9)
+check("[3j] every weekly price is converted the same way (20.0 * 1.4 = 28.0 for the first point)",
+      abs(row["weekly_prices"][0] - (_ur_weekly_closes[0] * 1.4)) < 1e-9)
+
+
+# ======================================================================
+# PART 4: monthly checkpoint - commodities_engine.refresh_kind_due().
+# ======================================================================
+print("PART 4: commodities monthly checkpoint")
+
+check("[4a] _most_recent_month_start_utc() returns the 1st of the month, 00:00 UTC",
+      ce._most_recent_month_start_utc(datetime.datetime(2026, 2, 15, 7, 30, tzinfo=datetime.timezone.utc))
+      == datetime.datetime(2026, 2, 1, 0, 0, tzinfo=datetime.timezone.utc))
+
+store.save_prices("copper", "HG=F", False, ["2026-01-01"], [4.0], "2026-01-01", 4.0, error=None)
+_feb1 = datetime.datetime(2026, 2, 1, 1, 0, tzinfo=datetime.timezone.utc)
+check("[4b] no prior scheduled refresh this month -> 'scheduled' is due on/after the 1st",
+      ce.refresh_kind_due("copper", now=_feb1) == "scheduled")
+
+with store._conn() as conn:
+    conn.execute("INSERT INTO commodities_refresh_runs (key, at, ok, kind) VALUES (?, ?, ?, ?)",
+                  ("copper", _feb1.isoformat(), 1, "scheduled"))
+_feb28 = datetime.datetime(2026, 2, 28, 23, 0, tzinfo=datetime.timezone.utc)
+with mock.patch.object(ce, "weekly_move_pct", return_value=0.0):
+    check("[4c] already refreshed this month, no big move -> not due again before month-end",
+          ce.refresh_kind_due("copper", now=_feb28) is None)
+_mar1 = datetime.datetime(2026, 3, 1, 1, 0, tzinfo=datetime.timezone.utc)
+check("[4d] crossing into March -> 'scheduled' is due again on the NEW monthly checkpoint",
+      ce.refresh_kind_due("copper", now=_mar1) == "scheduled")
+
+with mock.patch.object(ce, "weekly_move_pct", return_value=0.12):
+    due_early = ce.refresh_kind_due("copper", now=_feb1 + datetime.timedelta(days=5))
+check("[4e] the early (big-move) track still fires mid-month, completely unaffected by the "
+      f"monthly-checkpoint change - got {due_early!r}", due_early == "early")
+
+
+# ======================================================================
+# PART 5: industries monthly checkpoint + unchanged weekly cooldown/
+# early (direction-change) trigger.
+# ======================================================================
+print("PART 5: industries monthly checkpoint + unchanged weekly mechanics")
+
+_NOW5 = datetime.datetime(2026, 12, 19, 12, 0, tzinfo=datetime.timezone.utc)
+
+
+def _save_label(industry_key, universe, label, days_ago=0):
+    industries_store.save_industry_result(
+        industry_key, universe,
+        {"label": label, "reason": None if label else "too_few_companies",
+         "start_date": None, "approx": False, "weeks": 0,
+         "pct_change_since_began": 1.0, "n_companies": 5, "events": []},
+        pct_uptrend=50.0, now=(_NOW5 - datetime.timedelta(days=days_ago)).isoformat(),
+    )
+
+
+_save_label("utilities", "australia", "Short bull")
+check("[5a] never refreshed at all -> due", iae.refresh_due("utilities", now=_NOW5) is True)
+
+with mock.patch.object(industries_store, "_now_iso", return_value=_NOW5.isoformat()):
+    industries_store.record_refresh_run("utilities", True, headlines_used=3, cost_usd=0.03, model="x")
+check("[5b] a successful refresh just now -> not due (the unchanged weekly cooldown)",
+      iae.refresh_due("utilities", now=_NOW5) is False)
+check("[5c] still within the same month 8 days later, cooldown lapsed, no explanation yet -> due "
+      "(the monthly-checkpoint rule, not yet refreshed by an explanation write)",
+      iae.refresh_due("utilities", now=_NOW5 + datetime.timedelta(days=8)) is True)
+
+industries_store.save_explanation_attempt("utilities", True, good_fields={
+    "summary": "s", "what_changed": "wc", "card_tailwind": "ct", "card_headwind": "ch",
+    "universe_notes": {}, "cycle_or_lasting": "cycle", "cycle_or_lasting_sentence": "x",
+    "what_could_end": ["a", "b"], "label_snapshot": {"australia": "Short bull"}, "cost_usd": 0.1,
+})
+check("[5d] same month, explanation now exists with the SAME label snapshot -> not due",
+      iae.refresh_due("utilities", now=_NOW5 + datetime.timedelta(days=8)) is False)
+
+_jan_next = datetime.datetime(2027, 1, 5, 12, 0, tzinfo=datetime.timezone.utc)
+check("[5e] crossing into the NEXT calendar month -> due again on the new monthly checkpoint "
+      "(replaces the old independent 14-day staleness rule)",
+      iae.refresh_due("utilities", now=_jan_next) is True)
+
+_save_label("utilities", "australia", "Long bear")
+check("[5f] Australia's direction flipped since the snapshot, same month as the last refresh, "
+      "cooldown lapsed -> due (the unchanged 'early' direction-change trigger)",
+      iae.refresh_due("utilities", now=_NOW5 + datetime.timedelta(days=8)) is True)
+
+
+# ======================================================================
+# PART 6: driver_engine.py needs NO code change for the monthly cadence.
+# ======================================================================
+print("PART 6: driver_engine.py ageing rules unchanged, confirmed cadence-agnostic")
+
+check("[6a] RECENT_AUTO_DROP_DAYS (90), LONG_TERM_CONFIRM_DAYS (180), PROMOTE_AFTER_REFRESHES (3) "
+      "are all untouched by this task",
+      driver_engine.RECENT_AUTO_DROP_DAYS == 90
+      and driver_engine.LONG_TERM_CONFIRM_DAYS == 180
+      and driver_engine.PROMOTE_AFTER_REFRESHES == 3)
+check("[6b] PROMOTE_AFTER_REFRESHES counts REFRESH EVENTS (refresh_support_count), not calendar "
+      "days - cadence-agnostic by construction, confirmed by reading merge_drivers()'s own source",
+      "refresh_support_count" in driver_engine.merge_drivers.__doc__)
+
+
+# ======================================================================
+# PART 7: no change to scores/rankings/selection or any other page.
+# ======================================================================
+print("PART 7: no change to scores/rankings/selection")
+
+import subprocess
+_diff = subprocess.run(
+    ["git", "diff", "7b41dfe", "--stat", "--", "top100_engine.py", "support_levels_engine.py",
+     "drop_chip_engine.py", "rising_stars_engine.py", "temp_setback_engine.py",
+     "industries_engine.py", "scheduler_engine.py"],
+    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    capture_output=True, text=True,
+)
+check("[7a] zero diff against the branch's own true base (7b41dfe, confirmed its own merge-base) "
+      "on every scoring/ranking/selection engine file and scheduler_engine.py",
+      _diff.stdout.strip() == "" and _diff.returncode == 0)
+
+_merge_base = subprocess.run(
+    ["git", "merge-base", "HEAD", "7b41dfe"],
+    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    capture_output=True, text=True,
+).stdout.strip()
+_base_sha = subprocess.run(
+    ["git", "rev-parse", "7b41dfe"],
+    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    capture_output=True, text=True,
+).stdout.strip()
+check("[7b] 7b41dfe really is this branch's own base (merge-base check, not just trusting the bare "
+      "ref name, per this session's own worktree-shared-ref lesson)",
+      _merge_base == _base_sha)
+
+
+print(f"\nTASK 105E RESULTS: {passed} passed, {failed} failed")
+if failed:
+    print("SOME TASK 105E FIXTURES FAILED")
+    sys.exit(1)
+print("ALL TASK 105E FIXTURES PASSED")

@@ -4,11 +4,13 @@ commodities_engine.py
 TASK 105 (Director-directed, 18 Dec 2026) - the Commodities tab's own
 engine: nightly price fetch (Yahoo futures/proxy tickers), the
 producers-basket index, commodity headline fetch+filter, and the
-weekly AI driver/label refresh (Batch API, validated through driver_
-engine.py, cost-capped). commodities_render.py/app.py never call
-Yahoo, yfinance, a news fetcher or the AI directly - every live call
-in the whole feature lives here, so a page visit is always read-only
-against commodities_store.py.
+AI driver/label refresh (Batch API, validated through driver_engine.py,
+cost-capped) - scheduled MONTHLY since TASK 105E (Director-directed,
+24 Dec 2026, GLOBAL RULE), with an independent big-move "early"
+refresh track unchanged by that move. commodities_render.py/app.py
+never call Yahoo, yfinance, a news fetcher or the AI directly - every
+live call in the whole feature lives here, so a page visit is always
+read-only against commodities_store.py.
 
 Failure isolation: every function that loops over commodities (fetch_
 all_commodity_prices, run_weekly_refresh) catches per-commodity and
@@ -61,21 +63,15 @@ def _ticker_to_fetch(commodity):
     return commodity["proxy_ticker"], True
 
 
-def fetch_commodity_prices(key, log=print):
-    """Fetches 10y of weekly closes plus the latest daily close for
-    one commodity and saves it via commodities_store.save_prices().
-    Never raises - any failure is saved as an `error` string (the
-    public page's own "Price not available" source), never silently
-    skipped and never a made-up value."""
+def _fetch_one_ticker_history(ticker, log, key):
+    """Fetches 10y weekly + 5d daily history for exactly one ticker,
+    dropping any NaN-Close row (TASK 105D, plain Python filtering, not
+    pandas-only, since a NaN never equals itself). Returns
+    (weekly_dates, weekly_prices, latest_date, latest_price, error) -
+    error is None on success, and every list is empty with error set
+    on any failure (bad fetch, no history, or every row NaN). Never
+    raises."""
     import yfinance as yf
-
-    commodity = cc.COMMODITIES_BY_KEY.get(key)
-    if not commodity:
-        return False, "unknown commodity key"
-    ticker, is_proxy = _ticker_to_fetch(commodity)
-    if not ticker:
-        store.save_prices(key, None, False, [], [], None, None, error="No ticker configured")
-        return False, "no ticker configured"
 
     try:
         tk = yf.Ticker(ticker)
@@ -83,21 +79,11 @@ def fetch_commodity_prices(key, log=print):
         daily_hist = tk.history(period="5d", interval="1d", auto_adjust=False)
     except Exception as e:
         log(f"[commodities] {key} ({ticker}) fetch failed: {e}")
-        store.save_prices(key, ticker, is_proxy, [], [], None, None,
-                           error=f"Yahoo fetch failed: {e}")
-        return False, str(e)
+        return [], [], None, None, f"Yahoo fetch failed: {e}"
 
     if weekly_hist is None or weekly_hist.empty or "Close" not in weekly_hist.columns:
-        store.save_prices(key, ticker, is_proxy, [], [], None, None,
-                           error="No price history returned")
-        return False, "no price history returned"
+        return [], [], None, None, "No price history returned"
 
-    # TASK 105D (Director-directed, 24 Dec 2026): Yahoo sometimes returns a
-    # row with no real Close (NaN) for the most recent bar - drop those rows
-    # from both weekly and daily history BEFORE use (plain Python filtering,
-    # not a pandas-only op, since a NaN never equals itself), so "latest
-    # price/date" is always the last row with a real Close, never a NaN
-    # echoed as a live figure.
     _all_weekly_dates = [d.strftime("%Y-%m-%d") for d in weekly_hist.index]
     _all_weekly_prices = [float(v) for v in weekly_hist["Close"].tolist()]
     weekly_dates, weekly_prices = [], []
@@ -107,9 +93,7 @@ def fetch_commodity_prices(key, log=print):
             weekly_prices.append(p)
 
     if not weekly_dates:
-        store.save_prices(key, ticker, is_proxy, [], [], None, None,
-                           error="No price history returned")
-        return False, "no price history returned"
+        return [], [], None, None, "No price history returned"
 
     latest_date, latest_price = None, None
     if daily_hist is not None and not daily_hist.empty and "Close" in daily_hist.columns:
@@ -121,7 +105,92 @@ def fetch_commodity_prices(key, log=print):
     if latest_date is None:
         latest_date, latest_price = weekly_dates[-1], weekly_prices[-1]
 
-    store.save_prices(key, ticker, is_proxy, weekly_dates, weekly_prices,
+    return weekly_dates, weekly_prices, latest_date, latest_price, None
+
+
+def _convert_history_to_usd(weekly_dates, weekly_prices, latest_date, latest_price, base_currency, log, key):
+    """Converts every close in a (weekly_dates, weekly_prices,
+    latest_date, latest_price) tuple from `base_currency` to USD via
+    currency_risk_engine.historical_fx_rate(base_currency, "USD",
+    <that row's own date>) - per-date accurate, never a single flat
+    "today's rate" applied across a whole historical series (TASK
+    105E, Director-directed, 24 Dec 2026 - see that function's own
+    docstring for why per-period accuracy matters). Returns the same
+    5-tuple shape fetch_commodity_prices() already uses; on any
+    conversion failure (historical_fx_rate returning None) that one
+    row is dropped rather than saved as a wrong price."""
+    converted_dates, converted_prices = [], []
+    for d, p in zip(weekly_dates, weekly_prices):
+        rate, _source = currency_risk_engine.historical_fx_rate(base_currency, "USD", d)
+        if rate is None:
+            log(f"[commodities] {key}: no {base_currency}->USD rate for {d} - dropping that row")
+            continue
+        converted_dates.append(d)
+        converted_prices.append(p * rate)
+
+    if not converted_dates:
+        return [], [], None, None, "FX conversion failed for every row"
+
+    conv_latest_date, conv_latest_price = converted_dates[-1], converted_prices[-1]
+    if latest_date is not None and latest_price is not None:
+        rate, _source = currency_risk_engine.historical_fx_rate(base_currency, "USD", latest_date)
+        if rate is not None:
+            conv_latest_date, conv_latest_price = latest_date, latest_price * rate
+
+    return converted_dates, converted_prices, conv_latest_date, conv_latest_price, None
+
+
+def fetch_commodity_prices(key, log=print):
+    """Fetches 10y of weekly closes plus the latest daily close for
+    one commodity and saves it via commodities_store.save_prices().
+    Never raises - any failure is saved as an `error` string (the
+    public page's own "Price not available" source), never silently
+    skipped and never a made-up value.
+
+    TASK 105E (Director-directed, 24 Dec 2026): if the primary ticker/
+    proxy_ticker returns no usable history AND this commodity
+    configures a "fallback_ticker" (currently only uranium - SRUUF
+    primary, U-UN.TO CAD-denominated fallback), retries against that
+    fallback; if "fallback_currency" is also set (non-"USD"), every
+    fetched close is converted to USD via _convert_history_to_usd()
+    above before saving. ticker_used reflects whichever ticker
+    actually produced the saved data, for the admin panel's own
+    visibility."""
+    commodity = cc.COMMODITIES_BY_KEY.get(key)
+    if not commodity:
+        return False, "unknown commodity key"
+    ticker, is_proxy = _ticker_to_fetch(commodity)
+    if not ticker:
+        store.save_prices(key, None, False, [], [], None, None, error="No ticker configured")
+        return False, "no ticker configured"
+
+    weekly_dates, weekly_prices, latest_date, latest_price, error = _fetch_one_ticker_history(ticker, log, key)
+    ticker_used = ticker
+
+    if error is not None:
+        fallback_ticker = commodity.get("fallback_ticker")
+        if fallback_ticker:
+            log(f"[commodities] {key} ({ticker}) failed ({error}) - trying fallback {fallback_ticker}")
+            weekly_dates, weekly_prices, latest_date, latest_price, fb_error = _fetch_one_ticker_history(
+                fallback_ticker, log, key)
+            if fb_error is None:
+                fallback_currency = commodity.get("fallback_currency")
+                if fallback_currency and fallback_currency != "USD":
+                    weekly_dates, weekly_prices, latest_date, latest_price, fx_error = _convert_history_to_usd(
+                        weekly_dates, weekly_prices, latest_date, latest_price, fallback_currency, log, key)
+                    error = fx_error
+                else:
+                    error = None
+                ticker_used = fallback_ticker
+            else:
+                error = fb_error
+                ticker_used = fallback_ticker
+
+    if error is not None:
+        store.save_prices(key, ticker_used, is_proxy, [], [], None, None, error=error)
+        return False, error.lower() if isinstance(error, str) else str(error)
+
+    store.save_prices(key, ticker_used, is_proxy, weekly_dates, weekly_prices,
                        latest_date, latest_price, error=None)
     return True, None
 
@@ -359,13 +428,30 @@ def _most_recent_saturday_2300_utc(now):
     return candidate
 
 
+def _most_recent_month_start_utc(now):
+    """TASK 105E (Director-directed, 24 Dec 2026, GLOBAL RULE): the
+    scheduled AI write-up now runs once a month, on the 1st of each
+    UTC calendar month, as one Batches API submission covering every
+    commodity - replacing the old weekly Saturday-23:00-UTC checkpoint
+    (_most_recent_saturday_2300_utc() above, kept only because a prior
+    task's own docstring/comment still refers to it by name; no other
+    caller uses it anymore). day=1 always exists in every month, so
+    this needs no weekday arithmetic the way the Saturday checkpoint
+    did."""
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
 EARLY_REFRESH_MIN_DAYS = 3
-MAX_REFRESH_ATTEMPTS_PER_KIND_PER_WEEK = 3  # 1 original + up to 2 retries (TASK 105B item 4)
+# TASK 105E (Director-directed, 24 Dec 2026, GLOBAL RULE): renamed from
+# MAX_REFRESH_ATTEMPTS_PER_KIND_PER_WEEK now that the scheduled track's
+# own checkpoint is monthly, not weekly - the value (3: 1 original + up
+# to 2 retries, TASK 105B item 4) and every retry semantic are unchanged.
+MAX_REFRESH_ATTEMPTS_PER_KIND_PER_CHECKPOINT = 3
 
 
 def _retries_exhausted(key, kind, checkpoint):
     return (store.refresh_attempt_count_since(key, kind, checkpoint.isoformat())
-            >= MAX_REFRESH_ATTEMPTS_PER_KIND_PER_WEEK)
+            >= MAX_REFRESH_ATTEMPTS_PER_KIND_PER_CHECKPOINT)
 
 
 def refresh_kind_due(key, now=None):
@@ -375,32 +461,37 @@ def refresh_kind_due(key, now=None):
     kind via store.last_refresh_run_by_kind() - never against
     "whatever refreshed last, of either kind" (TASK 105 Director fix,
     19 Dec 2026, item 2 ROUND 2: the real nightly job ticks once daily
-    at a fixed hour, 02:00 UTC - so the normal weekly refresh always
-    lands a few hours AFTER the Saturday 23:00 checkpoint it was
-    triggered by, never before it. Conflating "last refresh of either
-    kind" with "last SCHEDULED refresh" made the early-refresh path
-    permanently unreachable under that real schedule - last_at from a
-    scheduled refresh is always > checkpoint, never <. It also meant
-    an early refresh mid-week would wrongly reset the clock the NEXT
-    week's own scheduled refresh measured a 7-day floor from. Tracking
-    each kind's own last-occurrence separately, and comparing each
-    only to the checkpoint boundary - never a rolling N-day floor for
-    the scheduled track - fixes both at once: checkpoints are
-    themselves weekly, so "no SCHEDULED refresh since the current
-    checkpoint" IS that track's own "at most once a week" invariant,
-    with no separate day-count needed.)
+    at a fixed hour, 02:00 UTC - so the normal scheduled refresh always
+    lands a few hours AFTER the checkpoint it was triggered by, never
+    before it. Conflating "last refresh of either kind" with "last
+    SCHEDULED refresh" made the early-refresh path permanently
+    unreachable under that real schedule - last_at from a scheduled
+    refresh is always > checkpoint, never <. It also meant an early
+    refresh mid-cycle would wrongly reset the clock the NEXT cycle's
+    own scheduled refresh measured a floor from. Tracking each kind's
+    own last-occurrence separately, and comparing each only to the
+    checkpoint boundary - never a rolling N-day floor for the
+    scheduled track - fixes both at once: checkpoints are themselves
+    periodic, so "no SCHEDULED refresh since the current checkpoint"
+    IS that track's own "at most once per checkpoint" invariant, with
+    no separate day-count needed.)
 
-    1. Scheduled (normal weekly): due when no SCHEDULED refresh has
-       happened since the current Saturday 23:00 UTC checkpoint.
-       Checked first and takes priority over the early path.
+    1. Scheduled (TASK 105E, Director-directed, 24 Dec 2026, GLOBAL
+       RULE: now MONTHLY, not weekly): due when no SCHEDULED refresh
+       has happened since the current "1st of the month, 00:00 UTC"
+       checkpoint (_most_recent_month_start_utc()). Checked first and
+       takes priority over the early path.
     2. Early (after a big move): due when the weekly move is >=10%
        AND at least EARLY_REFRESH_MIN_DAYS days have passed since this
        commodity's own most recent refresh of EITHER governed kind
        (never right on the heels of one) AND no EARLY refresh has
-       happened yet since the current Saturday checkpoint (so a
-       second big move the same week doesn't fire a second one - the
-       next week's scheduled refresh, or a fresh checkpoint's own
-       early allowance, still covers it).
+       happened yet since the current monthly checkpoint (so a second
+       big move the same month doesn't fire a second one - the next
+       month's scheduled refresh, or a fresh checkpoint's own early
+       allowance, still covers it). This track's own threshold/
+       cooldown/cap are completely unchanged by the GLOBAL RULE - only
+       the SCHEDULED track's own checkpoint period moved from weekly
+       to monthly.
 
     An Admin Dashboard "Run commentary test" refresh (kind="manual")
     is recorded under neither track, by construction, so it can never
@@ -410,21 +501,22 @@ def refresh_kind_due(key, now=None):
     either kind (ok=False - a bad response, a rejected validation, a
     batch error, etc.) never counts as "done" for that checkpoint by
     itself - it retries on the next daily tick, up to MAX_REFRESH_
-    ATTEMPTS_PER_KIND_PER_WEEK (1 original + 2 retries) total attempts
-    of that kind since the current checkpoint. This check runs FIRST,
-    ahead of (and bypassing the cooldown/threshold gates of) the
-    normal "is a fresh refresh due" logic below - a retry resumes an
-    already-decided-due refresh that simply hasn't succeeded yet, so
-    it is never re-gated by the early track's own 3-day cooldown or
-    >=10% move threshold, which only decide whether to START a new
-    early refresh in the first place. Once retries are exhausted for a
-    kind, that track is done (fails or not) until the next checkpoint.
+    ATTEMPTS_PER_KIND_PER_CHECKPOINT (1 original + 2 retries) total
+    attempts of that kind since the current checkpoint. This check
+    runs FIRST, ahead of (and bypassing the cooldown/threshold gates
+    of) the normal "is a fresh refresh due" logic below - a retry
+    resumes an already-decided-due refresh that simply hasn't
+    succeeded yet, so it is never re-gated by the early track's own
+    3-day cooldown or >=10% move threshold, which only decide whether
+    to START a new early refresh in the first place. Once retries are
+    exhausted for a kind, that track is done (fails or not) until the
+    next checkpoint.
 
     Either result only decides WHETHER to attempt a refresh - the
     monthly cost cap is checked separately by the caller before any
     AI call actually happens."""
     now = now or _now()
-    checkpoint = _most_recent_saturday_2300_utc(now)
+    checkpoint = _most_recent_month_start_utc(now)
 
     for kind in ("scheduled", "early"):
         last = store.last_refresh_run_by_kind(key, kind)
@@ -618,7 +710,7 @@ _RESPONSE_SCHEMA = {
 }
 
 _SYSTEM_PROMPT = (
-    "You write a short weekly commentary on one commodity for a stock research "
+    "You write a short periodic commentary on one commodity for a stock research "
     "site. Explain cause and effect; say which drivers matter most right now; "
     "if the headlines given do not explain the recent price move, say so "
     "plainly. Never use a figure, event, or date from your own memory - use "
@@ -677,7 +769,8 @@ def run_commodity_refresh(key, now=None, log=print):
     seconds - doesn't fit that UX). Billed at COMMODITIES_MODEL's own
     FULL (non-batch) price (estimate_cost_usd(..., batch=False) -
     the default), since this call genuinely does NOT go through the
-    Batches API. The REAL scheduled weekly job (run_nightly_job() -
+    Batches API. The REAL scheduled job (monthly since TASK 105E,
+    Director-directed, 24 Dec 2026, GLOBAL RULE - run_nightly_job() -
     submit_commodities_batch()/poll_and_ingest_commodities_batch()
     below) is what actually earns the spec's own batch-priced
     discount, by packing every due commodity into one real Batches

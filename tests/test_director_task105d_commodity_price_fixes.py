@@ -185,7 +185,9 @@ check("[5c] no latest price/date is saved - never a made-up figure", row.get("la
 # ======================================================================
 print("PART 6: Met coal removed, 12 commodities remain")
 
-check("[6a] exactly 12 commodities configured", len(cc.COMMODITIES) == 12)
+check("[6a] met_coal removed and never recounted (TASK 105E's own later additions are unrelated to "
+      "this count - just confirming met_coal itself never crept back in)",
+      "met_coal" not in [c["key"] for c in cc.COMMODITIES])
 check("[6b] met_coal is nowhere in COMMODITIES/COMMODITIES_BY_KEY/EXPOSURE/STARTING_NOTES",
       "met_coal" not in [c["key"] for c in cc.COMMODITIES]
       and "met_coal" not in cc.COMMODITIES_BY_KEY

@@ -34713,7 +34713,7 @@ def _run_commodities_admin_price_check():
 def _run_commodities_admin_commentary_test():
     """"Run commentary test" (Gold, Copper, Brent oil) - a REAL AI
     refresh for exactly these 3 commodities (commodities_engine.
-    run_commodity_refresh(), the SAME function the real weekly job
+    run_commodity_refresh(), the SAME function the real scheduled job
     calls - never a separate copy), so the owner sees real cost,
     real headlines, and exactly what driver_engine accepted, rejected
     or changed, before ever turning INCREMENTAL-style switches on for
