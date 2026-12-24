@@ -38463,6 +38463,27 @@ def page_admin_dashboard():
     st.markdown("---")
     _render_screen_import_admin()
 
+    # --- INTERRUPTED JOBS BANNER (TASK 110, Director-directed, urgent,
+    # 24 Dec 2026) - see scheduler_engine.interrupted_jobs_banner_items()'s
+    # own docstring. Only ever shows a job that's genuinely stuck (started,
+    # not cleared, lock not live) - a job that's actively running right
+    # now never appears here, and this whole block renders nothing on a
+    # normal night. -----------------------------------------------------
+    try:
+        import scheduler_engine
+        _interrupted_jobs = scheduler_engine.interrupted_jobs_banner_items()
+    except Exception:
+        _interrupted_jobs = []
+    if _interrupted_jobs:
+        st.markdown("---")
+        st.markdown("### Interrupted jobs")
+        for _ij in _interrupted_jobs:
+            st.warning(
+                f"**{_ADMIN_JOB_LABELS.get(_ij['job'], _ij['job'])}** started at "
+                f"{_admin_fmt_dt(_ij['started_at']) or _ij['started_at']} UTC and never "
+                f"finished - {_ij['what_is_left']}."
+            )
+
     # --- NIGHTLY JOBS - LAST RUN --------------------------------------
     st.markdown("---")
     st.markdown("### Nightly jobs - last run")
@@ -38502,6 +38523,36 @@ def page_admin_dashboard():
                 f":red[**Scheduler may be stuck**] - last tick {_hb_age / 60:.0f} "
                 "min ago (expected every few minutes). A redeploy restarts it."
             )
+
+        # TASK 110 (Director-directed, urgent, 24 Dec 2026): owner-only
+        # "Run Top 200 job now" - queues Top 100 (then Rising Stars +
+        # support levels as normal, via the EXISTING trigger chain) for
+        # the latest completed scan, without waiting for tonight's own
+        # 23:00 UTC trigger. Same two-step confirm pattern as TASK 108B's
+        # own admin cost-confirm flow above (_ts2_full_estimate_tickers)
+        # - see scheduler_engine.queue_top100_job_now()'s own docstring
+        # for exactly what it refuses on (a live lock, an abandoned
+        # worker, or a latest scan that isn't fully saved yet).
+        if st.button("Run Top 200 job now", key="admin_queue_top100_btn"):
+            st.session_state["_admin_queue_top100_pending"] = True
+        if st.session_state.get("_admin_queue_top100_pending"):
+            st.warning(
+                "Queues the Top 200 selection job for the latest completed scan "
+                "(then Rising Stars and support levels run as normal). Refused "
+                "while a scan or the Top 200 job is currently running."
+            )
+            if st.button("Confirm and queue", key="admin_queue_top100_confirm_btn"):
+                if not ai_gate.is_owner(paywall_engine.current_user_email()):
+                    st.error("This action isn't available.")
+                else:
+                    import scheduler_engine as _se_queue
+                    _queued_ok, _queued_detail = _se_queue.queue_top100_job_now(_se_queue._cfg())
+                    if _queued_ok:
+                        st.success(f"Top 200 job queued for {_queued_detail} - it will "
+                                   "run on the scheduler's next tick.")
+                    else:
+                        st.warning(f"Not queued: {_queued_detail}")
+                del st.session_state["_admin_queue_top100_pending"]
 
     # --- TOP 100 SCORING COST (honest cost accounting, 1 Oct 2026,
     # owner-directed) - last-7-days cost from top100_ingest_log, the
