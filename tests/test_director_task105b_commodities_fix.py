@@ -342,8 +342,8 @@ check("[7a] met_coal is gone from COMMODITIES",
       "met_coal" not in [c["key"] for c in cc.COMMODITIES])
 check("[7b] met_coal is gone from COMMODITIES_BY_KEY",
       "met_coal" not in cc.COMMODITIES_BY_KEY)
-check("[7c] met_coal is gone from EXPOSURE",
-      "met_coal" not in cc.EXPOSURE)
+check("[7c] met_coal is gone from NAMED_EXPOSURE",
+      "met_coal" not in cc.NAMED_EXPOSURE)
 check("[7d] met_coal is gone from STARTING_NOTES",
       "met_coal" not in cc.STARTING_NOTES)
 check("[7e] thermal_coal is still configured, in the energy group, Yahoo ticker MTF=F, no proxy",

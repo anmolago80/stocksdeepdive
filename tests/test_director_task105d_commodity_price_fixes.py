@@ -188,16 +188,16 @@ print("PART 6: Met coal removed, 12 commodities remain")
 check("[6a] met_coal removed and never recounted (TASK 105E's own later additions are unrelated to "
       "this count - just confirming met_coal itself never crept back in)",
       "met_coal" not in [c["key"] for c in cc.COMMODITIES])
-check("[6b] met_coal is nowhere in COMMODITIES/COMMODITIES_BY_KEY/EXPOSURE/STARTING_NOTES",
+check("[6b] met_coal is nowhere in COMMODITIES/COMMODITIES_BY_KEY/NAMED_EXPOSURE/STARTING_NOTES",
       "met_coal" not in [c["key"] for c in cc.COMMODITIES]
       and "met_coal" not in cc.COMMODITIES_BY_KEY
-      and "met_coal" not in cc.EXPOSURE
+      and "met_coal" not in cc.NAMED_EXPOSURE
       and "met_coal" not in cc.STARTING_NOTES)
 check("[6c] Thermal coal is still present, still Yahoo ticker MTF=F, still no proxy",
       cc.COMMODITIES_BY_KEY["thermal_coal"]["yahoo_ticker"] == "MTF=F"
       and cc.COMMODITIES_BY_KEY["thermal_coal"]["proxy_ticker"] is None)
-check("[6d] every remaining commodity still has a non-empty EXPOSURE and STARTING_NOTES entry",
-      all(c["key"] in cc.EXPOSURE and c["key"] in cc.STARTING_NOTES for c in cc.COMMODITIES))
+check("[6d] every remaining commodity still has a non-empty NAMED_EXPOSURE and STARTING_NOTES entry",
+      all(c["key"] in cc.NAMED_EXPOSURE and c["key"] in cc.STARTING_NOTES for c in cc.COMMODITIES))
 
 
 # ======================================================================

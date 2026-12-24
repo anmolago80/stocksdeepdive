@@ -180,14 +180,19 @@ def _commodity_price_line_html(key, lang):
 
 
 def _exposure_tickers_html(key):
-    """The overview card's brief "Exposed:" chip - helps first (the
-    common case), falling back to hurts for a commodity like coffee
-    whose only confident exposure in our universes is on the hurts
-    side (see commodities_config.EXPOSURE's own docstring note on
-    coffee) - never blank just because helps happens to be empty."""
-    exposure = cc.EXPOSURE.get(key) or {}
+    """The overview card's brief "Exposed:" chip. TASK 105E rework
+    (Director-directed, 24 Dec 2026): "Card 'Exposed:' line shows the
+    top 3 High-level names" - helps first (the common case), falling
+    back to hurts for a commodity like coffee whose only confident
+    exposure is on the hurts side. If a commodity has fewer than 3
+    high-level entries (or none at all), falls back to whatever
+    highest-level entries actually exist, rather than padding with
+    medium/low or ever going blank."""
+    exposure = ce.resolve_exposure(key)
     entries = (exposure.get("helps") or []) + (exposure.get("hurts") or [])
-    return ", ".join(e["ticker"] for e in entries[:3]) or "-"
+    high = [e for e in entries if e["level"] == "high"]
+    pool = high if high else entries
+    return ", ".join(e["ticker"] for e in pool[:3]) or "-"
 
 
 def _commodity_card_html(key, lang):
@@ -343,17 +348,41 @@ def _driver_box_html(key, direction, lang):
     )
 
 
-def _exposure_box_html(key, side, lang):
-    entries = (cc.EXPOSURE.get(key) or {}).get(side) or []
+_EXPOSURE_PAGE_SIZE = 10
+
+_LEVEL_BADGE_COLORS = {"high": "#f87171", "medium": "#fbbf24", "low": "#9db0c6"}
+
+
+def _exposure_level_badge_html(level, lang):
+    color = _LEVEL_BADGE_COLORS.get(level, "#9db0c6")
+    label = _t(f"exposure_level.{level}", lang)
+    return (
+        f"<span style='font-size:11px;font-weight:700;letter-spacing:.02em;text-transform:uppercase;"
+        f"color:{color};border:1px solid {color};border-radius:6px;padding:1px 6px'>{label}</span>"
+    )
+
+
+def _exposure_box_html(key, side, lang, show_all=False):
+    """TASK 105E rework (Director-directed, 24 Dec 2026): entries are
+    now ce.resolve_exposure()'s own combined named+industry result,
+    already sorted high -> medium -> low. Shows the top _EXPOSURE_
+    PAGE_SIZE by default; `show_all=True` (set by the real st.button
+    at this function's own call site, via st.session_state - never
+    computed in here, since this function stays a pure HTML-string
+    builder like every other *_html() helper in this file) renders
+    every entry instead."""
+    entries = ce.resolve_exposure(key).get(side) or []
     title_key = "who_helps_title" if side == "helps" else "who_hurts_title"
+    visible = entries if show_all else entries[:_EXPOSURE_PAGE_SIZE]
     rows = []
-    for e in entries:
+    for e in visible:
         rows.append(
             "<div style='display:flex;flex-direction:column;gap:3px;padding:11px 0;"
             "border-top:1px solid #1f3352'>"
             "<div style='display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline'>"
             f"<span style='font-family:ui-monospace,Menlo,monospace;font-weight:700;color:#5ed3f0'>"
-            f"{e['ticker']}</span><span style='font-size:13px;color:#a3b5ca'>{e['name']}</span></div>"
+            f"{e['ticker']}</span><span style='font-size:13px;color:#a3b5ca'>{e['name']}</span>"
+            f"{_exposure_level_badge_html(e['level'], lang)}</div>"
             f"<div style='font-size:14px;line-height:1.45;color:#d5dfeb'>{e['reason']}</div></div>"
         )
     if not rows:
@@ -466,11 +495,21 @@ def render_full_view(key, lang="en"):
     with col2:
         st.markdown(_driver_box_html(key, "headwind", lang), unsafe_allow_html=True)
 
+    # TASK 105E rework (Director-directed, 24 Dec 2026): "top 10 with
+    # 'Show all (N)'" - same st.session_state-backed button pattern
+    # top100_render.py's own quality-on-sale "Show all" already uses
+    # (a real st.button, never embedded in the HTML string itself).
+    resolved_exposure = ce.resolve_exposure(key)
     col3, col4 = st.columns(2)
-    with col3:
-        st.markdown(_exposure_box_html(key, "helps", lang), unsafe_allow_html=True)
-    with col4:
-        st.markdown(_exposure_box_html(key, "hurts", lang), unsafe_allow_html=True)
+    for col, side in ((col3, "helps"), (col4, "hurts")):
+        with col:
+            show_all_key = f"commodities_exposure_show_all_{key}_{side}"
+            show_all = bool(st.session_state.get(show_all_key, False))
+            st.markdown(_exposure_box_html(key, side, lang, show_all=show_all), unsafe_allow_html=True)
+            total = len(resolved_exposure.get(side) or [])
+            if not show_all and total > _EXPOSURE_PAGE_SIZE:
+                if st.button(_t("exposure_show_all_button", lang, count=total), key=f"{show_all_key}_btn"):
+                    st.session_state[show_all_key] = True
 
     if commentary and (COMMODITIES_AI_LIVE or _is_owner()) and commentary.get("what_would_change"):
         items = "".join(f"<li>{w}</li>" for w in commentary["what_would_change"])

@@ -1,21 +1,30 @@
 """
-TASK 105E (Director-directed, 24 Dec 2026, REPLACEMENT spec) -
-commodities overhaul:
-  1. GLOBAL RULE: Commodities' and Industries' scheduled AI write-up
-     now runs monthly (1st of the month, 00:00 UTC), not weekly/daily -
-     the existing early-refresh trigger (big price/label move) and its
-     own weekly retry/cooldown mechanics are UNCHANGED.
-  2. 14 new commodities added (of the 22 the Director listed, 8 are
-     deliberately dropped - no confident helps/hurts company found);
-     wheat/coffee reclassified from the old generic "agriculture"
-     group into the new "grains"/"softs" groups; GROUPS restructured
-     to the Director's own 7 final headings.
-  3. Uranium's proxy switched from URA to Sprott Physical Uranium
+TASK 105E (Director-directed, 24 Dec 2026) - commodities overhaul.
+
+SECOND round (this file's own PART 1/2 rewritten): the Director's own
+review REVERSED the first round's drop rule - "no commodity is
+discarded" - and replaced the old static helps/hurts EXPOSURE dict
+with a two-layer system (see commodities_config.py's own module-level
+comment above NAMED_EXPOSURE for the full rule):
+  1. All 22 of the Director's own candidates are now configured (34
+     commodities total: 12 original minus met_coal, plus all 22).
+  2. "Every commodity is linked to every company in our scanned
+     universes that it materially affects" via NAMED_EXPOSURE (hand-
+     researched companies, each with a level) + INDUSTRY_EXPOSURE (a
+     commodity -> Yahoo industry name mapping, auto-matched against
+     every scanned company's industry_store entry at render time via
+     commodities_engine.resolve_exposure()).
+  3. GLOBAL RULE (unchanged from round 1): Commodities' and
+     Industries' scheduled AI write-up now runs monthly (1st of the
+     month, 00:00 UTC), not weekly/daily - the existing early-refresh
+     trigger (big price/label move) and its own weekly retry/cooldown
+     mechanics are UNCHANGED.
+  4. Uranium's proxy switched from URA to Sprott Physical Uranium
      Trust (SRUUF primary, U-UN.TO CAD-denominated fallback, FX-
-     converted per date).
-  4. driver_engine.py's ageing rules (90-day drop, 3-refreshes-to-
+     converted per date) - unchanged from round 1.
+  5. driver_engine.py's ageing rules (90-day drop, 3-refreshes-to-
      long-term, 180-day reconfirm) need NO code change - confirmed and
-     tested here.
+     tested here - unchanged from round 1.
 
 Run: PYTHONPATH=tests/_network_stub python3 tests/test_director_task105e_commodities_overhaul.py
 """
@@ -55,33 +64,32 @@ def check(label, condition):
 
 
 # ======================================================================
-# PART 1: the 14 kept / 8 dropped new commodities.
+# PART 1: no commodity discarded - all 22 candidates configured, every
+# one linked to at least one company via resolve_exposure().
 # ======================================================================
-print("PART 1: kept vs dropped new commodities")
+print("PART 1: no commodity discarded, every one has >=1 linked company")
 
-_KEPT = {
+_ALL_22 = {
+    "platinum": ("PL=F", "precious"), "palladium": ("PA=F", "precious"),
     "steel_hrc": ("HRC=F", "industrial_metals"), "wti_oil": ("CL=F", "energy"),
     "gasoline": ("RB=F", "energy"), "heating_oil": ("HO=F", "energy"),
     "corn": ("ZC=F", "grains"), "soybeans": ("ZS=F", "grains"),
     "soybean_oil": ("ZL=F", "grains"), "soybean_meal": ("ZM=F", "grains"),
-    "cocoa": ("CC=F", "softs"), "lumber": ("LBR=F", "softs"),
+    "oats": ("ZO=F", "grains"), "rice": ("ZR=F", "grains"),
+    "sugar": ("SB=F", "softs"), "cotton": ("CT=F", "softs"),
+    "orange_juice": ("OJ=F", "softs"), "cocoa": ("CC=F", "softs"), "lumber": ("LBR=F", "softs"),
     "live_cattle": ("LE=F", "livestock_dairy"), "feeder_cattle": ("GF=F", "livestock_dairy"),
-    "lean_hogs": ("HE=F", "livestock_dairy"), "rare_earths": (None, "battery_nuclear"),
+    "lean_hogs": ("HE=F", "livestock_dairy"), "milk_class_iii": ("DC=F", "livestock_dairy"),
+    "rare_earths": (None, "battery_nuclear"),
 }
-_DROPPED = ["platinum", "palladium", "oats", "rice", "sugar", "cotton", "orange_juice", "milk_class_iii"]
 
-for key, (ticker, group) in _KEPT.items():
+for key, (ticker, group) in _ALL_22.items():
     c = cc.COMMODITIES_BY_KEY.get(key)
-    check(f"[1a-{key}] present with the expected ticker/group", c is not None and c["group"] == group
+    check(f"[1a-{key}] present with the expected ticker/group - NOT discarded",
+          c is not None and c["group"] == group
           and (c.get("yahoo_ticker") == ticker if ticker else c.get("yahoo_ticker") is None))
-    check(f"[1b-{key}] has a non-empty EXPOSURE entry (at least one of helps/hurts)",
-          key in cc.EXPOSURE and (cc.EXPOSURE[key]["helps"] or cc.EXPOSURE[key]["hurts"]))
     check(f"[1c-{key}] has a STARTING_NOTES entry", key in cc.STARTING_NOTES
           and cc.STARTING_NOTES[key].get("tailwind") and cc.STARTING_NOTES[key].get("headwind"))
-
-for key in _DROPPED:
-    check(f"[1d-{key}] correctly dropped - absent from COMMODITIES entirely",
-          key not in cc.COMMODITIES_BY_KEY)
 
 check("[1e] rare_earths is a proxy (REMX), no direct Yahoo futures contract",
       cc.COMMODITIES_BY_KEY["rare_earths"]["yahoo_ticker"] is None
@@ -91,8 +99,44 @@ check("[1f] no duplicate keys", len(cc.COMMODITIES) == len(set(c["key"] for c in
 _tickers = [c.get("yahoo_ticker") or c.get("proxy_ticker") for c in cc.COMMODITIES]
 check("[1g] no reused ticker across two different commodities", len(_tickers) == len(set(_tickers)))
 
-check("[1h] total commodity count is 12 (original, met_coal already removed) + 14 kept = 26",
-      len(cc.COMMODITIES) == 26)
+check("[1h] total commodity count is 34 (12 original minus met_coal, plus all 22 candidates)",
+      len(cc.COMMODITIES) == 34)
+
+# The Director's own hard rule this round: every commodity has >=1
+# linked company (helps or hurts combined) via resolve_exposure() -
+# a zero is a real gap now, never a valid drop trigger.
+_zero_exposure = []
+for c in cc.COMMODITIES:
+    exp = ce.resolve_exposure(c["key"])
+    if not (exp["helps"] or exp["hurts"]):
+        _zero_exposure.append(c["key"])
+check(f"[1i] every one of the 34 commodities has >=1 linked company via resolve_exposure() "
+      f"(zero found for: {_zero_exposure})", not _zero_exposure)
+
+# Every level used anywhere is valid, with a non-empty reason.
+_bad_levels = []
+for c in cc.COMMODITIES:
+    exp = ce.resolve_exposure(c["key"])
+    for side in ("helps", "hurts"):
+        for e in exp[side]:
+            if e["level"] not in ("high", "medium", "low") or not e.get("reason"):
+                _bad_levels.append((c["key"], side, e["ticker"]))
+check(f"[1j] every resolved exposure entry has a valid level and a non-empty reason "
+      f"(bad: {_bad_levels})", not _bad_levels)
+
+# Spot-check a representative sample of named-layer tickers against
+# this site's own actual universe lists (same spot-check discipline
+# the earlier, now-superseded drop-rule round used).
+_universe_spot_check = {
+    "NUE": "steel_hrc", "STLD": "steel_hrc",  # S&P 500 steel producers
+    "F": "platinum", "GM": "platinum",  # Dow 30 / S&P 500 automakers
+    "DPZ": "milk_class_iii", "PZZA": "milk_class_iii",  # S&P 500 / Nasdaq pizza chains
+    "SAP.TO": "milk_class_iii",  # TSX-listed (TSX 60/Composite is a covered universe)
+    "GIL": "cotton", "HBI": "cotton",  # NYSE/TSX-dual and NYSE apparel manufacturers
+}
+check("[1k] spot-checked named-layer tickers resolve into their commodity's own exposure",
+      all(any(e["ticker"] == t for e in ce.resolve_exposure(k)["helps"] + ce.resolve_exposure(k)["hurts"])
+          for t, k in _universe_spot_check.items()))
 
 
 # ======================================================================
@@ -128,12 +172,13 @@ check("[3a] uranium config: SRUUF primary, U-UN.TO CAD fallback, Sprott label",
       and cc.COMMODITIES_BY_KEY["uranium"]["fallback_ticker"] == "U-UN.TO"
       and cc.COMMODITIES_BY_KEY["uranium"]["fallback_currency"] == "CAD"
       and cc.COMMODITIES_BY_KEY["uranium"]["proxy_name"] == "Sprott Physical Uranium Trust")
-check("[3b] uranium's EXPOSURE is byte-for-byte unchanged (PDN.AX/CCJ, empty hurts)",
-      cc.EXPOSURE["uranium"] == {
+check("[3b] uranium's NAMED_EXPOSURE companies/reasons are unchanged (PDN.AX/CCJ, empty hurts) - "
+      "only the new 'level' field was added, per this round's own rework",
+      cc.NAMED_EXPOSURE["uranium"] == {
           "helps": [
-              {"ticker": "PDN.AX", "name": "Paladin Energy",
+              {"ticker": "PDN.AX", "name": "Paladin Energy", "level": "high",
                "reason": "A uranium producer restarting Namibian production."},
-              {"ticker": "CCJ", "name": "Cameco",
+              {"ticker": "CCJ", "name": "Cameco", "level": "high",
                "reason": "One of the world's largest listed uranium producers."},
           ],
           "hurts": [],
@@ -308,6 +353,57 @@ check("[6a] RECENT_AUTO_DROP_DAYS (90), LONG_TERM_CONFIRM_DAYS (180), PROMOTE_AF
 check("[6b] PROMOTE_AFTER_REFRESHES counts REFRESH EVENTS (refresh_support_count), not calendar "
       "days - cadence-agnostic by construction, confirmed by reading merge_drivers()'s own source",
       "refresh_support_count" in driver_engine.merge_drivers.__doc__)
+
+
+# ======================================================================
+# PART 6b: resolve_exposure()'s two-layer combine - industry matches
+# picked up automatically, named entries suppress industry duplicates,
+# display truncation/badging logic.
+# ======================================================================
+print("PART 6b: resolve_exposure() two-layer combine + display logic")
+
+with mock.patch("scan_store.all_scanned_companies",
+                 return_value={"FAKE.AX": "Fake Gold Co", "NEM": "Newmont"}), \
+     mock.patch("industry_store.get_many", return_value={"FAKE.AX": "Gold"}):
+    _exp_gold = ce.resolve_exposure("gold")
+check("[6c] a scanned company whose industry_store entry matches an INDUSTRY_EXPOSURE rule is "
+      "picked up automatically, tagged source='industry'",
+      any(e["ticker"] == "FAKE.AX" and e["source"] == "industry" and e["level"] == "high"
+          for e in _exp_gold["helps"]))
+
+with mock.patch("scan_store.all_scanned_companies", return_value={"NEM": "Newmont"}), \
+     mock.patch("industry_store.get_many", return_value={"NEM": "Gold"}):
+    _exp_gold2 = ce.resolve_exposure("gold")
+_nem_entries = [e for e in _exp_gold2["helps"] if e["ticker"] == "NEM"]
+check("[6d] a NAMED_EXPOSURE entry suppresses its own industry-layer duplicate - NEM appears "
+      "exactly once, as source='named', never twice",
+      len(_nem_entries) == 1 and _nem_entries[0]["source"] == "named")
+
+check("[6e] resolve_exposure() returns the FULL list, no truncation (that's commodities_render.py's "
+      "own display concern)", len(ce.resolve_exposure("sugar")["hurts"]) >= 4)
+
+import commodities_render as cr
+
+_many_entries = [{"ticker": f"T{i}", "name": f"Company {i}", "level": "high", "reason": "x", "source": "named"}
+                  for i in range(15)]
+with mock.patch.object(ce, "resolve_exposure", return_value={"helps": _many_entries, "hurts": []}):
+    _html_default = cr._exposure_box_html("gold", "helps", "en", show_all=False)
+    _html_all = cr._exposure_box_html("gold", "helps", "en", show_all=True)
+check("[6f] the exposure box shows exactly 10 entries by default (>10 available)",
+      _html_default.count("font-family:ui-monospace") == 10)
+check("[6g] show_all=True renders every entry",
+      _html_all.count("font-family:ui-monospace") == 15)
+
+with mock.patch.object(ce, "resolve_exposure", return_value={
+        "helps": [{"ticker": "H1", "name": "High Co", "level": "high", "reason": "x", "source": "named"},
+                  {"ticker": "M1", "name": "Med Co", "level": "medium", "reason": "x", "source": "named"},
+                  {"ticker": "L1", "name": "Low Co", "level": "low", "reason": "x", "source": "named"}],
+        "hurts": []}):
+    _chip = cr._exposure_tickers_html("gold")
+check("[6h] the card 'Exposed:' chip shows only the HIGH-level ticker, not medium/low",
+      _chip == "H1")
+
+print("PART 6b: PASS")
 
 
 # ======================================================================

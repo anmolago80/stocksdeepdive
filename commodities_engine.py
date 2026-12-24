@@ -30,6 +30,8 @@ import commodities_config as cc
 import commodities_store as store
 import currency_risk_engine
 import driver_engine
+import industry_store
+import scan_store
 
 COMMODITIES_MONTHLY_CAP_USD = 2.00
 MAX_HEADLINES_PER_REFRESH = 30
@@ -302,10 +304,20 @@ def producers_basket_series(key):
     peek_cached_bundle - zero new Yahoo calls, same convention TASK
     104's Rising Stars reader uses) - never the site's live per-ticker
     fetch path. Returns {"dates": [...], "values": [...]} (possibly
-    empty if no "helps" ticker has a cached bundle yet)."""
+    empty if no "helps" ticker has a cached bundle yet).
+
+    TASK 105E rework (Director-directed, 24 Dec 2026): deliberately
+    reads cc.NAMED_EXPOSURE (the hand-curated producer list), NOT
+    resolve_exposure()'s full combined result - the industry layer can
+    add dozens of companies per commodity, which would turn this
+    producers' basket into a noisy index of every scanned company in a
+    matching industry rather than the deliberately-curated producer
+    set this chart has always shown. A minimal, deliberately
+    conservative choice to avoid changing this already-shipped
+    feature's own behaviour."""
     import fundamentals_data
 
-    helps = (cc.EXPOSURE.get(key) or {}).get("helps") or []
+    helps = (cc.NAMED_EXPOSURE.get(key) or {}).get("helps") or []
     series_list = []
     for entry in helps:
         try:
@@ -335,6 +347,68 @@ def producers_basket_series(key):
     n = len(common_dates)
     avg = [sum(col[i] for col in indexed) / len(indexed) for i in range(n)]
     return {"dates": common_dates, "values": avg}
+
+
+_LEVEL_SORT_ORDER = {"high": 0, "medium": 1, "low": 2}
+
+
+def resolve_exposure(key):
+    """TASK 105E rework (Director-directed, 24 Dec 2026): "every
+    commodity is linked to every company in our scanned universes
+    that it materially affects". Combines the two config layers (see
+    commodities_config.py's own module-level comment above NAMED_
+    EXPOSURE for the full rule):
+
+      1. NAMED_EXPOSURE[key] - specific, researched companies, always
+         included first.
+      2. INDUSTRY_EXPOSURE[key] - every company in scan_store.all_
+         scanned_companies() whose industry_store.get_many() entry
+         matches one of this commodity's mapped Yahoo industry names,
+         EXCLUDING any ticker already present on the SAME side from
+         the named layer (a named entry always overrides/suppresses
+         the industry-layer match for that same ticker+commodity -
+         never duplicated).
+
+    Returns {"helps": [...], "hurts": [...]}, each entry {"ticker",
+    "name", "level", "reason", "source": "named"/"industry"} - sorted
+    high -> medium -> low (named entries before industry entries
+    within the same level, otherwise insertion order). Returns the
+    FULL lists with no truncation - showing the top N and a "show all"
+    affordance is commodities_render.py's own display concern, not
+    this function's."""
+    named = cc.NAMED_EXPOSURE.get(key) or {}
+    industry_rules = cc.INDUSTRY_EXPOSURE.get(key) or []
+
+    result = {"helps": [], "hurts": []}
+    seen_tickers = {"helps": set(), "hurts": set()}
+
+    for side in ("helps", "hurts"):
+        for entry in named.get(side) or []:
+            result[side].append({
+                "ticker": entry["ticker"], "name": entry["name"],
+                "level": entry["level"], "reason": entry["reason"], "source": "named",
+            })
+            seen_tickers[side].add(entry["ticker"])
+
+    if industry_rules:
+        all_companies = scan_store.all_scanned_companies(include_private=True)
+        industries_by_ticker = industry_store.get_many(list(all_companies.keys()))
+        for rule in industry_rules:
+            side = rule["direction"]
+            matching = sorted(
+                t for t, ind in industries_by_ticker.items()
+                if ind == rule["industry"] and t not in seen_tickers[side]
+            )
+            for t in matching:
+                result[side].append({
+                    "ticker": t, "name": all_companies.get(t, t),
+                    "level": rule["level"], "reason": rule["reason"], "source": "industry",
+                })
+                seen_tickers[side].add(t)
+
+    for side in ("helps", "hurts"):
+        result[side].sort(key=lambda e: (_LEVEL_SORT_ORDER.get(e["level"], 3), e["source"] != "named"))
+    return result
 
 
 # ----------------------------------------------------------------------
@@ -646,11 +720,25 @@ def build_refresh_context(key, now=None):
     drivers = store.get_drivers(key)
     label_state = store.get_label_state(key)
 
+    # TASK 105E rework (Director-directed, 24 Dec 2026): "give the
+    # monthly write-up the top linked companies with their levels as
+    # context" - top 5 per side of resolve_exposure()'s own already-
+    # level-sorted result, context only (the model may reference one
+    # if genuinely relevant to a headline; driver_engine's own number
+    # check/validation rules are completely unaffected - company names
+    # and level words carry no digits of their own).
+    exposure = resolve_exposure(key)
+    top_exposure = {
+        "helps": exposure["helps"][:5],
+        "hurts": exposure["hurts"][:5],
+    }
+
     ctx = {
         "commodity": commodity, "stats": stats, "drivers": drivers,
         "label_state": label_state, "headlines": headlines,
         "allowed_source_ids": [h["id"] for h in headlines],
         "starting_notes": cc.STARTING_NOTES.get(key) if not drivers else None,
+        "top_exposure": top_exposure,
     }
     ctx["allowed_numbers"] = driver_engine.allowed_numbers_from_prompt(_SYSTEM_PROMPT, _user_prompt(ctx))
     return ctx
@@ -755,6 +843,13 @@ def _user_prompt(ctx):
     elif ctx.get("starting_notes"):
         lines.append(f"Starting tailwind note (context only, never quote verbatim): {ctx['starting_notes']['tailwind']}")
         lines.append(f"Starting headwind note (context only, never quote verbatim): {ctx['starting_notes']['headwind']}")
+    top_exposure = ctx.get("top_exposure") or {}
+    if top_exposure.get("helps") or top_exposure.get("hurts"):
+        lines.append("Companies most exposed to this commodity (context only, reference only if genuinely relevant):")
+        for e in top_exposure.get("helps") or []:
+            lines.append(f"  - Helped ({e['level']}): {e['ticker']} ({e['name']})")
+        for e in top_exposure.get("hurts") or []:
+            lines.append(f"  - Hurt ({e['level']}): {e['ticker']} ({e['name']})")
     lines.append("Headlines from the last 30 days (cite by id only, never invent an id):")
     for h in ctx["headlines"]:
         lines.append(f"  [{h['id']}] ({h['date']}) {h['title']}")

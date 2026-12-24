@@ -4970,6 +4970,10 @@ EN = {
     "commodities.who_helps_title": "Who a higher price helps",
     "commodities.who_hurts_title": "Who a higher price hurts",
     "commodities.no_exposure_in_universe": "No company in this site's own universes with a confident, direct exposure.",
+    "commodities.exposure_level.high": "High",
+    "commodities.exposure_level.medium": "Medium",
+    "commodities.exposure_level.low": "Low",
+    "commodities.exposure_show_all_button": "Show all ({count})",
     "commodities.what_would_change_title": "What would change this view",
     "commodities.past_calls_title": "Past calls",
     "commodities.past_calls_note": (
@@ -9145,6 +9149,10 @@ ES = {
     "commodities.who_helps_title": "A quién ayuda un precio más alto",
     "commodities.who_hurts_title": "A quién perjudica un precio más alto",
     "commodities.no_exposure_in_universe": "Ninguna empresa de los universos propios de este sitio tiene una exposición directa y confiable.",
+    "commodities.exposure_level.high": "Alto",
+    "commodities.exposure_level.medium": "Medio",
+    "commodities.exposure_level.low": "Bajo",
+    "commodities.exposure_show_all_button": "Mostrar todo ({count})",
     "commodities.what_would_change_title": "Qué cambiaría esta visión",
     "commodities.past_calls_title": "Llamadas anteriores",
     "commodities.past_calls_note": (
