@@ -34,6 +34,7 @@ import rising_stars_store
 import scan_store
 import snapshot_store
 import support_levels_store
+import temp_setback_render
 import top100_engine
 import top100_store
 import trading_cost_engine
@@ -1655,7 +1656,8 @@ def _render_row(rank, row, lang, finer_industry, sort_mode, origin_badge_html=No
         + "</div>"
         + _inversion_line_html(score_row, lang)
         + _competitive_landscape_html(score_row, lang)
-        + _headwind_line_html(score_row, lang) +
+        + _headwind_line_html(score_row, lang)
+        + temp_setback_render.card_box_html(ticker, lang) +
         "</div>",
         unsafe_allow_html=True,
     )
@@ -2951,6 +2953,11 @@ def _shelf_row_html(row, lang, origin_badge_html=None, recent_badge_html=None):
         f"<b style='color:#e6edf5;'>{row['value_score']:.1f}</b>{mos_html}</span>"
         f"<span style='color:#5b7290;font-size:11px;white-space:nowrap;'>{html.escape(caption)}</span>"
         "</div>"
+        # TASK 108B (Director-directed): the card box, as its own
+        # sibling block right below this row (never inside the row's
+        # own single-line flex container) - "the box never disappears"
+        # rule, even on this no-dimensions shelf row.
+        + temp_setback_render.card_box_html(ticker, lang)
     )
 
 
@@ -3035,6 +3042,10 @@ def _not_rated_row_html(detail, lang):
         f"<span style='color:#5b7290;'>{html.escape(date_text)}</span>"
         f"<span style='color:#5b7290;font-size:11px;'>{html.escape(reason)}</span>"
         "</div>"
+        # TASK 108B (Director-directed): the card box, as its own
+        # sibling block - same "never disappears" rule as every other
+        # Top 200 row/card.
+        + temp_setback_render.card_box_html(detail["ticker"], lang)
     )
 
 
@@ -3915,7 +3926,12 @@ def _rising_stars_card_html(row, lang):
         f"{research_score_html}"
         "</div></div>"
         f"<div style='margin-top:6px;font-size:12.5px;'>{stats}</div>"
-        + dims_html +
+        + dims_html
+        # TASK 108B (Director-directed): the card box, below the
+        # headwind on a rated card (inside dims_html above) OR right
+        # after the stats line on a waiting card (dims_html == "") -
+        # "the box never disappears" rule, independent of score_row.
+        + temp_setback_render.card_box_html(ticker, lang) +
         "</div>"
     )
 
@@ -3947,6 +3963,10 @@ def _rising_stars_waiting_row_html(detail, lang):
         + (f"<span style='color:#5b7290;'>{html.escape(days_text)}</span>" if days_text else "")
         + f"<span style='color:#5b7290;font-size:11px;'>{html.escape(_t('rising_stars_scoring_pending', lang))}</span>"
         "</div>"
+        # TASK 108B (Director-directed): the card box, as its own
+        # sibling block - same "never disappears" rule as every other
+        # Top 200 row/card.
+        + temp_setback_render.card_box_html(detail["ticker"], lang)
     )
 
 

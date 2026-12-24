@@ -275,6 +275,12 @@ BACKUP_TABLES = {
         # explanations the last-good AI text, industries_refresh_runs
         # the permanent, append-only attempt history.
         "industries_drivers", "industries_explanations", "industries_refresh_runs",
+        # TASK 108B (Temporary setback, Director-directed) - same
+        # shape as industries_explanations/industries_refresh_runs
+        # above: temp_setback_explanations holds the last-good AI
+        # cause text, temp_setback_refresh_runs the permanent,
+        # append-only attempt/cost history.
+        "temp_setback_explanations", "temp_setback_refresh_runs",
     ],
     # Page-view/visitor-hash/signin-count aggregates - real, but lower-
     # stakes than USER/HISTORY/AI, and the single biggest contributor
@@ -339,6 +345,19 @@ REBUILDABLE_TABLES = [
     # rebuilds it; it is never a label of its own and holds no
     # judgement that can't be recomputed.
     "industries_fund_check",
+    # TASK 108B (Temporary setback, Director-directed) - same
+    # "fully rebuilt/overwritten every run regardless" shape as the
+    # Industries rows above: temp_setback_universe/temp_setback_checks
+    # are fully replaced every nightly Step 1 run; temp_setback_
+    # headlines is the latest Step 2 refresh's own headline set;
+    # temp_setback_batch_state is in-flight Batches API state only;
+    # temp_setback_yahoo_fallback_log only ever resets today's own
+    # cap count to 0 on loss; temp_setback_weekly_raw_closes (dividend-
+    # adjustment fix, 23 Dec 2026) is a fresh 5y download away from
+    # being rebuilt, same as industries_weekly_closes above.
+    "temp_setback_universe", "temp_setback_checks", "temp_setback_headlines",
+    "temp_setback_batch_state", "temp_setback_yahoo_fallback_log",
+    "temp_setback_weekly_raw_closes",
     "earnings_watch",
     "etf_fund_facts",
     "explain_cache", "explain_cache_meta",

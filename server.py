@@ -94,6 +94,7 @@ import top100_engine
 import top100_render
 import commodities_render
 import industries_render
+import temp_setback_render
 import signin_wall
 import share_link_store
 
@@ -1890,6 +1891,14 @@ def sitemap(request: Request):
     if (industries_render.INDUSTRIES_PUBLIC and not signin_wall.wall_live()
             and _renders_html("/industries")):
         extra += (f'\n  <url><loc>{_xml_escape(base)}/industries</loc>'
+                  f'<changefreq>daily</changefreq><priority>0.6</priority></url>')
+    # Temporary setback (TASK 108B, Director-directed): same Streamlit-
+    # proxied/_renders_html() convention, gated the same way as
+    # /industries just above (TEMP_SETBACK_PUBLIC + the sign-in wall +
+    # a real render).
+    if (temp_setback_render.TEMP_SETBACK_PUBLIC and not signin_wall.wall_live()
+            and _renders_html("/temporary-setback")):
+        extra += (f'\n  <url><loc>{_xml_escape(base)}/temporary-setback</loc>'
                   f'<changefreq>daily</changefreq><priority>0.6</priority></url>')
     # Currency Risk (25 Sep 2026, owner-approved mock): same Streamlit-
     # proxied/_renders_html() convention as /top-100 above. TASK 60 (15

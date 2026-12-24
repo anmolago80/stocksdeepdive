@@ -1,0 +1,215 @@
+"""
+temp_setback_engine.py
+
+TASK 108B (Director-directed) - Step 0 (who is assessed) and Step 1 (the
+six temporary_setback.py checks) for the "Temporary setback" tab/card box.
+Pure/engine-level - no Streamlit import, so the nightly scheduler job can
+run it with no UI dependency, same split as industries_engine.py/
+industries_job.py.
+
+WHO IS ASSESSED (the Director's own exact rule): every company shown on
+ANY tab of the Top 200 page - built from the SAME saved data each tab
+renders from, never a copy of a tab's own selection rules:
+  - "top_200"        - top100_store.current_pool() + current_asx_
+                        extension() - covers Mixed/Australia/USA/Foreign
+                        US-listed/every per-market tab/Full 200, which
+                        are all views over this one same list, never a
+                        distinct membership of their own.
+  - "quality_on_sale" - top100_engine.quality_on_sale_candidates()
+                        ["candidates"] - can include tickers OUTSIDE the
+                        pool (the full eligible universe).
+  - "near_cutoff"    - top100_engine.near_cutoff_candidates()
+                        ["candidates"] - by definition non-members of
+                        the pool.
+  - "rising_stars"   - rising_stars_store.get_saved_run()["rows"] - its
+                        own separate, already-capped-at-20 universe.
+  - "not_rated"      - added alongside whichever tab(s) above apply,
+                        for a company with no AI score anywhere today
+                        (score_row/research_score None on every
+                        appearance) - the Director's own "or 'not
+                        rated'" alternative to naming a tab.
+Risk vs reward is deliberately NOT a separate source here - DRAFT
+interpretation (flagged for Director review, same precedent as every
+other draft decision in this codebase): that tab has no per-company
+CARD at all (a scatter chart only, see top100_render._render_risk_
+reward_tab()), and every ticker it plots is already a member of
+"top_200" above (top100_engine.risk_reward_points() takes the exact
+same `enriched`/current_pool() rows every other main tab reads) - so it
+never introduces a ticker this union would otherwise miss, and there is
+no card to attach a "which tab" label to on that tab specifically.
+
+Duplicate dedup: every one of the four source lists above is built on
+top100_engine._build_best_by_ticker()'s own already-deduped-by-share-
+class/cross-listing eligible set (see that function's own dedupe pass,
+run once upstream of every one of these four callers) - so the SAME
+canonical ticker wins consistently across all four, and a plain union-
+by-ticker here never needs to re-run that dedupe a second time.
+"""
+import datetime
+
+import rising_stars_store
+import temp_setback_store
+import temporary_setback
+import top100_engine
+import top100_store
+
+
+def _pool_and_extension_rows():
+    return top100_store.current_pool() + top100_store.current_asx_extension()
+
+
+def assessed_universe(log=print):
+    """{ticker: {"company_name", "source_tabs": set(...)}} - the full
+    Step 0 union, built straight from the same four saved-data sources
+    every Top 200 page tab itself reads (see this module's own
+    docstring). Never raises - any one source failing is logged and
+    simply contributes nothing, so a bug in one candidate list can
+    never blank out the other three."""
+    out = {}
+
+    def _add(ticker, company_name, tab, not_rated):
+        if not ticker:
+            return
+        entry = out.setdefault(ticker, {"company_name": company_name, "source_tabs": set()})
+        if company_name and not entry.get("company_name"):
+            entry["company_name"] = company_name
+        entry["source_tabs"].add(tab)
+        if not_rated:
+            entry["source_tabs"].add("not_rated")
+
+    try:
+        pool_tickers = [r["ticker"] for r in _pool_and_extension_rows()]
+        scores = top100_store.latest_scores_for_model(top100_engine.MODEL_TOP100, top100_engine.RUBRIC_VERSION)
+        failures = top100_store.score_failures_for_model(top100_engine.MODEL_TOP100, top100_engine.RUBRIC_VERSION)
+        for row in _pool_and_extension_rows():
+            ticker = row["ticker"]
+            score_row = scores.get(ticker)
+            rated = score_row is not None and top100_engine.composite_score(score_row) is not None
+            _add(ticker, row.get("company_name"), "top_200", not_rated=not rated)
+    except Exception as e:
+        log(f"[temp_setback] assessed_universe: top_200 source failed: {e}")
+
+    try:
+        qos = top100_engine.quality_on_sale_candidates(log=log)
+        for c in qos.get("candidates") or []:
+            _add(c["ticker"], c.get("company_name"), "quality_on_sale", not_rated=c.get("research_score") is None)
+    except Exception as e:
+        log(f"[temp_setback] assessed_universe: quality_on_sale source failed: {e}")
+
+    try:
+        nc = top100_engine.near_cutoff_candidates(log=log)
+        for c in nc.get("candidates") or []:
+            _add(c["ticker"], c.get("company_name"), "near_cutoff", not_rated=c.get("research_score") is None)
+    except Exception as e:
+        log(f"[temp_setback] assessed_universe: near_cutoff source failed: {e}")
+
+    try:
+        saved = rising_stars_store.get_saved_run()
+        for r in (saved or {}).get("rows") or []:
+            ticker = r.get("ticker")
+            # Rated/waiting split exactly matches top100_render.
+            # _rising_stars_score_row()'s own definition - a Rising
+            # Stars entrant with no AI score (or one the model declined
+            # to rate) at all is "not_rated" here too, even though it
+            # has its own (non-AI) Rising Stars growth score.
+            try:
+                score_row = top100_store.latest_score_for_ticker(ticker, top100_engine.MODEL_TOP100)
+            except Exception:
+                score_row = None
+            rated = score_row is not None and not score_row.get("not_rated")
+            _add(ticker, r.get("company_name"), "rising_stars", not_rated=not rated)
+    except Exception as e:
+        log(f"[temp_setback] assessed_universe: rising_stars source failed: {e}")
+
+    return out
+
+
+def _weekly_raw_closes_as_price_rows(weekly_raw_closes):
+    """TASK 108B Director fix (23 Dec 2026): temp_setback_store.
+    get_weekly_raw_closes_many()'s own ascending [(week_ending_date,
+    raw_last_close, raw_highest_close), ...] -> temporary_setback.
+    check()'s own `price_rows` shape (ascending [(day_str, close,
+    period_high), ...]), dropping any row with no raw_last_close (a
+    missing raw_highest_close falls back to raw_last_close inside
+    _check_price_fall() itself, same as any 2-tuple row). Replaces the
+    old _weekly_closes_as_price_rows() (which read industries_store's
+    own ADJUSTED weekly closes - a dividend-adjusted close understated
+    a real price fall, which this fix corrects)."""
+    return [
+        (d.isoformat(), last, high)
+        for d, last, high in weekly_raw_closes if d is not None and last is not None
+    ]
+
+
+# No admin-style cap on how many nightly Step 1 runs are allowed in total
+# (the Director's own "no 50-call admin cap in the nightly job" instruction
+# - that cap is the ADMIN test panel's own safety limit, see app.py's
+# _TEMPORARY_SETBACK_ADMIN_MAX_YAHOO_CALLS). This caps only the Yahoo
+# FALLBACK calls actually made tonight (a company with no stored weekly
+# closes AND no score_history depth) - every ticker covered by stored
+# weekly closes or score_history makes no live call at all and never
+# counts against this.
+NIGHTLY_YAHOO_FALLBACK_CAP = 30
+
+
+def run_step1_nightly(now=None, log=print):
+    """TASK 108B Step 1 - runs temporary_setback.check() for every
+    ticker in assessed_universe(), saves Step 0 (temp_setback_store.
+    save_universe()) and Step 1 (temp_setback_store.save_check_result())
+    results, and prunes stale Step 1 rows for tickers no longer
+    assessed. PRICES (TASK 108B Director fix, 23 Dec 2026): temp_
+    setback_store.get_weekly_raw_closes_many() (the SAME 5-year RAW,
+    un-adjusted weekly closes support_levels_job.py already captures
+    each night - replacing industries_store's own ADJUSTED weekly
+    closes, which understated a real price fall for a dividend payer)
+    first - when present, check() never makes a score_history read or
+    a Yahoo call at all. A ticker with no stored weekly closes falls
+    through to check()'s own existing score_history-then-Yahoo logic
+    (byte-identical to TASK 108A), capped at NIGHTLY_YAHOO_FALLBACK_CAP
+    actual Yahoo calls per run - every call made is logged (temp_
+    setback_store.log_yahoo_fallback()), and every ticker the cap stops
+    short of simply keeps whatever Step 1 result it had before (never
+    silently dropped from the universe).
+
+    Returns {"assessed": int, "checked": int, "passed": int,
+    "yahoo_fallback_calls": int, "yahoo_fallback_skipped": [ticker, ...]}."""
+    as_of = (now or datetime.datetime.now(datetime.timezone.utc)).date()
+    universe = assessed_universe(log=log)
+    temp_setback_store.save_universe([
+        {"ticker": t, "company_name": e.get("company_name"), "source_tabs": sorted(e["source_tabs"])}
+        for t, e in universe.items()
+    ])
+    tickers = list(universe.keys())
+    temp_setback_store.prune_checks_not_in(tickers)
+    if not tickers:
+        log("[temp_setback] Step 1: nothing assessed tonight")
+        return {"assessed": 0, "checked": 0, "passed": 0, "yahoo_fallback_calls": 0, "yahoo_fallback_skipped": []}
+
+    weekly_raw_closes_by_ticker = temp_setback_store.get_weekly_raw_closes_many(tickers)
+    yahoo_fallback_calls_already = temp_setback_store.yahoo_fallback_count_today()
+    checked, passed, yahoo_calls, yahoo_skipped = 0, 0, 0, []
+
+    for ticker in tickers:
+        weekly_raw = weekly_raw_closes_by_ticker.get(ticker)
+        price_rows = _weekly_raw_closes_as_price_rows(weekly_raw) if weekly_raw else None
+        if price_rows is None and (yahoo_fallback_calls_already + yahoo_calls) >= NIGHTLY_YAHOO_FALLBACK_CAP:
+            yahoo_skipped.append(ticker)
+            continue
+        try:
+            result = temporary_setback.check(ticker, as_of=as_of, log=log, price_rows=price_rows)
+        except Exception as e:
+            log(f"[temp_setback] {ticker}: Step 1 check failed: {e}")
+            continue
+        checked += 1
+        price_source = (result.get("checks") or {}).get("price_fall", {}).get("price_source")
+        if price_rows is None and price_source == "yahoo":
+            yahoo_calls += 1
+            temp_setback_store.log_yahoo_fallback(ticker, "no stored weekly closes")
+        temp_setback_store.save_check_result(ticker, result)
+        if result.get("overall") == "pass":
+            passed += 1
+
+    log(f"[temp_setback] Step 1: {checked}/{len(tickers)} checked, {passed} passed, "
+        f"{yahoo_calls} Yahoo fallback call(s), {len(yahoo_skipped)} skipped (cap reached)")
+    return {"assessed": len(tickers), "checked": checked, "passed": passed,
+            "yahoo_fallback_calls": yahoo_calls, "yahoo_fallback_skipped": yahoo_skipped}

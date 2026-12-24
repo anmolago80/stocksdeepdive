@@ -5048,6 +5048,54 @@ EN = {
         "not financial advice and not a recommendation to buy or sell any "
         "security."
     ),
+
+    # TASK 108B (Temporary setback, Director-directed).
+    "nav.temporary_setback": "Temporary setback",
+    "nav.more_temporary_setback_desc": (
+        "Companies whose price has fallen hard but look temporarily, not "
+        "permanently, out of favour."
+    ),
+    "temp_setback.title": "Temporary setback",
+    "temp_setback.subtitle": (
+        "Companies shown on the Top 200 page whose price has fallen hard, "
+        "that still pass six fixed checks for a sound business, and that AI "
+        "judges a temporary - not lasting - setback, from dated headlines "
+        "only."
+    ),
+    "temp_setback.filter_source_tab_label": "Source tab",
+    "temp_setback.filter_universe_label": "Universe",
+    "temp_setback.filter_cause_type_label": "Cause",
+    "temp_setback.filter_all": "All",
+    "temp_setback.source_tab.top_200": "Top 200",
+    "temp_setback.source_tab.quality_on_sale": "Quality on sale",
+    "temp_setback.source_tab.near_cutoff": "Near the cut-off",
+    "temp_setback.source_tab.rising_stars": "Rising Stars",
+    "temp_setback.source_tab.not_rated": "Not rated",
+    "temp_setback.cause.leadership_change": "Leadership change",
+    "temp_setback.cause.acquisition": "Acquisition",
+    "temp_setback.cause.legal_regulatory": "Legal or regulatory",
+    "temp_setback.cause.one_off_cost": "One-off cost",
+    "temp_setback.cause.market_fear": "Market fear",
+    "temp_setback.cause.cyclical_dip": "Cyclical dip",
+    "temp_setback.empty": "No temporary setbacks found today.",
+    "temp_setback.box_prefix": "Temporary setback",
+    "temp_setback.box_none": "None identified",
+    "temp_setback.appears_on_label": "Appears on",
+    "temp_setback.price_fall_label": "Price fall from 3-year high",
+    "temp_setback.checks_passed_label": "Checks passed",
+    "temp_setback.cause_label": "Cause",
+    "temp_setback.why_temporary_label": "Why this looks temporary",
+    "temp_setback.what_would_make_permanent_label": "What would make it permanent",
+    "temp_setback.mos_label": "MOS", "temp_setback.quality_label": "Quality",
+    "temp_setback.deep_dive_link_label": "Deep Dive",
+    "temp_setback.sort_price_fall_desc": "Largest price fall first",
+    "temp_setback.ai_pending": "Cause assessment pending.",
+    "temp_setback.disclaimer": (
+        "The six checks are computed by fixed rules; the cause, and whether "
+        "it looks temporary, is AI commentary from dated public headlines "
+        "only. This is not financial advice and not a recommendation to buy "
+        "or sell any security."
+    ),
 }
 
 ES = {
@@ -9173,6 +9221,54 @@ ES = {
         "propios datos del sitio y, cuando se muestra, con comentario de IA "
         "a partir de fuentes públicas fechadas. Esto no es asesoramiento "
         "financiero ni una recomendación de compra o venta de ningún valor."
+    ),
+
+    # TASK 108B (Temporary setback, Director-directed).
+    "nav.temporary_setback": "Contratiempo temporal",
+    "nav.more_temporary_setback_desc": (
+        "Empresas cuyo precio cayó fuerte pero parecen pasar por un "
+        "contratiempo temporal, no un deterioro permanente."
+    ),
+    "temp_setback.title": "Contratiempo temporal",
+    "temp_setback.subtitle": (
+        "Empresas que aparecen en la página Top 200 cuyo precio cayó fuerte, "
+        "que aún pasan seis controles fijos de solidez del negocio, y que la "
+        "IA juzga como un contratiempo temporal - no duradero - a partir de "
+        "titulares fechados únicamente."
+    ),
+    "temp_setback.filter_source_tab_label": "Pestaña de origen",
+    "temp_setback.filter_universe_label": "Mercado",
+    "temp_setback.filter_cause_type_label": "Causa",
+    "temp_setback.filter_all": "Todos",
+    "temp_setback.source_tab.top_200": "Top 200",
+    "temp_setback.source_tab.quality_on_sale": "Calidad en oferta",
+    "temp_setback.source_tab.near_cutoff": "Cerca del límite",
+    "temp_setback.source_tab.rising_stars": "Estrellas en ascenso",
+    "temp_setback.source_tab.not_rated": "Sin calificar",
+    "temp_setback.cause.leadership_change": "Cambio de liderazgo",
+    "temp_setback.cause.acquisition": "Adquisición",
+    "temp_setback.cause.legal_regulatory": "Legal o regulatorio",
+    "temp_setback.cause.one_off_cost": "Costo único",
+    "temp_setback.cause.market_fear": "Temor del mercado",
+    "temp_setback.cause.cyclical_dip": "Caída cíclica",
+    "temp_setback.empty": "No se encontraron contratiempos temporales hoy.",
+    "temp_setback.box_prefix": "Contratiempo temporal",
+    "temp_setback.box_none": "Ninguno identificado",
+    "temp_setback.appears_on_label": "Aparece en",
+    "temp_setback.price_fall_label": "Caída de precio desde el máximo de 3 años",
+    "temp_setback.checks_passed_label": "Controles aprobados",
+    "temp_setback.cause_label": "Causa",
+    "temp_setback.why_temporary_label": "Por qué parece temporal",
+    "temp_setback.what_would_make_permanent_label": "Qué lo haría permanente",
+    "temp_setback.mos_label": "MOS", "temp_setback.quality_label": "Calidad",
+    "temp_setback.deep_dive_link_label": "Análisis a fondo",
+    "temp_setback.sort_price_fall_desc": "Mayor caída de precio primero",
+    "temp_setback.ai_pending": "Evaluación de causa pendiente.",
+    "temp_setback.disclaimer": (
+        "Los seis controles se calculan con reglas fijas; la causa, y si "
+        "parece temporal, es comentario de IA a partir de titulares públicos "
+        "fechados únicamente. Esto no es asesoramiento financiero ni una "
+        "recomendación de compra o venta de ningún valor."
     ),
 }
 
