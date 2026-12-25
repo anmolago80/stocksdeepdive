@@ -188,6 +188,7 @@ def run_step1_nightly(now=None, log=print):
     weekly_raw_closes_by_ticker = temp_setback_store.get_weekly_raw_closes_many(tickers)
     yahoo_fallback_calls_already = temp_setback_store.yahoo_fallback_count_today()
     checked, passed, yahoo_calls, yahoo_skipped = 0, 0, 0, []
+    new_passers = []
 
     for ticker in tickers:
         weekly_raw = weekly_raw_closes_by_ticker.get(ticker)
@@ -205,11 +206,25 @@ def run_step1_nightly(now=None, log=print):
         if price_rows is None and price_source == "yahoo":
             yahoo_calls += 1
             temp_setback_store.log_yahoo_fallback(ticker, "no stored weekly closes")
-        temp_setback_store.save_check_result(ticker, result)
+        # TASK 108E (25 Dec 2026): new_passer_gap_days turns this save
+        # into a pass-streak update too (temp_setback_store.save_check_
+        # result()'s own docstring) - its return tells us whether TODAY
+        # is a new streak start for this ticker, which temp_setback_ai_
+        # engine.py's own event-driven Step 2 batch (run later, possibly
+        # in a different scheduler tick) independently re-derives via
+        # temp_setback_store.new_passer_tickers_on() rather than relying
+        # on this in-memory list surviving across ticks - collected here
+        # anyway so Step 1's own return/log can report it directly.
+        is_new = temp_setback_store.save_check_result(
+            ticker, result, new_passer_gap_days=temporary_setback.RELIST_AFTER_DAYS)
         if result.get("overall") == "pass":
             passed += 1
+            if is_new:
+                new_passers.append(ticker)
 
-    log(f"[temp_setback] Step 1: {checked}/{len(tickers)} checked, {passed} passed, "
-        f"{yahoo_calls} Yahoo fallback call(s), {len(yahoo_skipped)} skipped (cap reached)")
+    log(f"[temp_setback] Step 1: {checked}/{len(tickers)} checked, {passed} passed "
+        f"({len(new_passers)} new), {yahoo_calls} Yahoo fallback call(s), "
+        f"{len(yahoo_skipped)} skipped (cap reached)")
     return {"assessed": len(tickers), "checked": checked, "passed": passed,
+            "new_passers": new_passers,
             "yahoo_fallback_calls": yahoo_calls, "yahoo_fallback_skipped": yahoo_skipped}

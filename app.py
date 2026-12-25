@@ -35375,9 +35375,16 @@ def _temporary_setback_admin_check_figures(check_name, check_result):
         return fmt.format(v) if isinstance(v, (int, float)) and v == v else "n/a"
 
     if check_name == "price_fall":
+        # TASK 108E (25 Dec 2026): adds the fast-drop (3-month) figure
+        # and which route actually passed (or "none"), alongside the
+        # existing 3y/1y figures - the same "still live" fall_from_1y_
+        # high_pct figure also gates route D, so no separate number is
+        # needed for that guard.
         return (
             f"{_n(r.get('fall_from_3y_high_pct'))}% below 3y high ({_n(r.get('three_year_high'), '{:.2f}')}), "
             f"{_n(r.get('fall_from_1y_high_pct'))}% below 1y high ({_n(r.get('one_year_high'), '{:.2f}')}), "
+            f"{_n(r.get('fall_from_3m_high_pct'))}% below 3-month high ({_n(r.get('three_month_high'), '{:.2f}')}), "
+            f"route passed: {r.get('route_passed') or 'none'}, "
             f"price date {r.get('price_date') or 'n/a'}"
         )
     if check_name == "still_profitable":

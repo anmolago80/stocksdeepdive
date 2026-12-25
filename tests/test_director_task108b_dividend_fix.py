@@ -242,9 +242,29 @@ as_of = datetime.date(2026, 12, 23)
 # a true 35% fall. Dividend factor ramps 0.75 (3y ago) -> 1.0 (today),
 # so the ADJUSTED peak (100*0.75=75) vs adjusted latest (65*1.0=65) is
 # only a 13.3% fall - well under the 30% threshold.
+#
+# TASK 108E (25 Dec 2026): the fall is now also required to be LIVE -
+# still >=15% below the 1-year high (never a fall that's already
+# recovered). Flat at the peak for the first ~2 years, then ALL of the
+# 35% decline inside the last 52 weeks (unchanged 3y fall/latest price,
+# unchanged dividend-adjustment math below - only WHEN within the 3y
+# window the decline happens changes), so the 1-year high is also ~100
+# and the 1-year fall is ALSO ~35% - comfortably still "live", not a
+# borderline case of the OLD uniform-linear-decline shape (which put
+# the 1-year fall at ~15.0%, a coin flip either side of the new cutoff
+# depending on exact day-count rounding - not what this test is about).
 n5 = 157  # ~3 years of weekly points
-raw_closes_5 = [100.0 - (35.0 / (n5 - 1)) * i for i in range(n5)]  # 100 -> 65, monotonic
-factors_5 = [0.75 + 0.25 * (i / (n5 - 1)) for i in range(n5)]  # 0.75 -> 1.0
+_flat_weeks_5 = n5 - 52
+raw_closes_5 = [100.0] * _flat_weeks_5 + [100.0 - (35.0 / 51) * i for i in range(52)]
+# Factor flat at 0.75 for the same flat-price weeks, then ramps 0.75 ->
+# 1.0 over the same last-52-week decline - same two-phase shape as
+# raw_closes_5 above, so the adjusted series' own high (100*0.75=75,
+# constant for every flat week AND the very start of the decline) vs
+# adjusted latest (65*1.0=65) is the SAME 13.3% fall the original
+# (single-phase) design produced, regardless of which phase it's
+# computed over - the ratio only depends on each phase's own fractional
+# position, not its absolute week count.
+factors_5 = [0.75] * _flat_weeks_5 + [0.75 + 0.25 * (i / 51) for i in range(52)]
 adjusted_closes_5 = [c * f for c, f in zip(raw_closes_5, factors_5)]
 dates_5 = pd.date_range("2023-12-25", periods=n5, freq="7D")
 day_strs_5 = [d.date().isoformat() for d in dates_5]

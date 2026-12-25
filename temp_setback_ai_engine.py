@@ -24,13 +24,12 @@ import ai_gate
 import ai_usage_store
 import driver_engine
 import temp_setback_store
+import temporary_setback
 
 TEMP_SETBACK_MODEL = ai_client.COMMODITIES_MODEL  # "claude-sonnet-5-5" - Sonnet 5.5, same pricing branch
 TEMP_SETBACK_MONTHLY_CAP_USD = 3.00
 MAX_HEADLINES_PER_REFRESH = 20
 HEADLINE_WINDOW_DAYS = 30
-REFRESH_MIN_DAYS_BETWEEN = 7
-MAX_REFRESH_ATTEMPTS_PER_WEEK = 3
 
 # TASK 114 (Director-directed, urgent, 25 Dec 2026, item 3): live logs (25
 # Dec) showed Step 2 fetching headlines for all 113 passing companies one
@@ -38,10 +37,38 @@ MAX_REFRESH_ATTEMPTS_PER_WEEK = 3
 # scheduler's own 900s hard timeout on both attempts. Fix: cap each run to
 # a bounded batch of companies, fetch their headlines in parallel instead
 # of serially, and bound each fetch's own wait so one slow/hung source
-# can never stall the whole run.
+# can never stall the whole run. TASK 108E (25 Dec 2026) replaced the
+# fixed weekly refresh cadence this cap used to sit alongside
+# (REFRESH_MIN_DAYS_BETWEEN/MAX_REFRESH_ATTEMPTS_PER_WEEK, both removed)
+# with an event-driven one - see submit_temp_setback_batch()'s own
+# docstring - but this cap itself (how many get a refresh in ONE run,
+# whatever reason they're due for) is unchanged.
 MAX_COMPANIES_PER_RUN = 40
 MAX_HEADLINE_FETCH_WORKERS = 8
 HEADLINE_FETCH_TIMEOUT_SECONDS = 20
+
+# TASK 108E (Director-directed, urgent, 25 Dec 2026): Step 2's own fixed
+# weekly refresh is replaced by four event-driven triggers - a ticker
+# gets an AI refresh in the next batch only when at least one applies:
+#   (a) NEW        - passing Step 1 for the first time, or again after
+#                    RELIST_AFTER_DAYS+ days off the passing list.
+#   (b) NEW RESULTS - its latest known fiscal-year/interim period end
+#                     (temporary_setback.latest_known_period_end(), the
+#                     SAME publication-lag rule every check already
+#                     uses) is newer than the one stored with its last
+#                     explanation.
+#   (c) FURTHER FALL - its current Step 1 price is REFRESH_FURTHER_
+#                      FALL_PCT or more below the price stored with its
+#                      last explanation.
+#   (d) SAFETY NET   - its last explanation is REFRESH_SAFETY_NET_DAYS
+#                      or more days old (or it has never had one at all).
+# Otherwise: no AI call this run - "no change" since the last one.
+# Batch order is a, then c, then b, then d, each oldest-last-refresh-
+# first - the Director's own exact ordering - capped at MAX_COMPANIES_
+# PER_RUN same as before; the rest roll to the next day.
+REFRESH_FURTHER_FALL_PCT = 10.0
+REFRESH_SAFETY_NET_DAYS = 30
+RELIST_AFTER_DAYS = 30
 
 
 def _now():
@@ -132,43 +159,98 @@ def fetch_company_headlines(ticker, company_name, now=None):
     return out
 
 
-def refresh_due(ticker, now=None):
-    """True when `ticker` is due a weekly Step 2 refresh: never
-    attempted, OR its last attempt (good or bad) is >=REFRESH_MIN_DAYS_
-    BETWEEN days old - same "weekly cadence, capped retries" shape as
-    industries_ai_engine.refresh_due(), simplified (Step 2 has no
-    label-change concept to also watch for, unlike Industries)."""
-    now = now or _now()
-    explanation = temp_setback_store.get_explanation(ticker)
-    if explanation is None or not explanation.get("last_attempt_at"):
-        return True
-    last_attempt = datetime.datetime.fromisoformat(explanation["last_attempt_at"])
-    if last_attempt.tzinfo is None:
-        last_attempt = last_attempt.replace(tzinfo=datetime.timezone.utc)
-    return (now - last_attempt).days >= REFRESH_MIN_DAYS_BETWEEN
+def _refresh_classification(now=None, log=print):
+    """{"new": [...], "further_fall": [...], "new_results": [...],
+    "safety_net": [...], "skipped": [...]} - every currently-passing
+    Step 1 ticker, sorted into AT MOST ONE of TASK 108E's own four
+    event-driven refresh triggers, checked in that priority order (a
+    ticker matching more than one is counted only under the FIRST that
+    applies):
+      (a) "new"         - temp_setback_store.new_passer_tickers_on()
+                          says it started passing TODAY (first pass
+                          ever, or again after RELIST_AFTER_DAYS+ days
+                          off the list - temp_setback_engine.py's own
+                          Step 1 nightly loop is what tracks this, via
+                          save_check_result()'s streak columns).
+      (b) "new_results" - temporary_setback.latest_known_period_end()
+                          is newer than the period_end_used stored with
+                          its last successful explanation (or it has
+                          none stored at all, but DOES have a known
+                          period end - "newer than nothing" counts).
+      (c) "further_fall" - its current Step 1 price is REFRESH_FURTHER_
+                           FALL_PCT or more below the price_at_refresh
+                           stored with its last successful explanation.
+      (d) "safety_net"  - its last successful explanation (last_good_at)
+                          is REFRESH_SAFETY_NET_DAYS or more days old,
+                          or it has never had one at all.
+    Everything else: "skipped" - no change since the last explanation.
 
-
-def _due_tickers_ordered(now=None):
-    """Every passed-Step-1 ticker that's due a Step 2 refresh (refresh_
-    due() above), newest passers first then oldest refresh - the order
-    submit_temp_setback_batch() takes its MAX_COMPANIES_PER_RUN cap from.
-    "Newest passer": never attempted before (refresh_due()'s own always-
-    due case - a ticker with no last_attempt_at at all has never been
-    through Step 2, so it's a brand-new pass, not an overdue repeat).
-    Among the rest (already attempted before, now due again), oldest
-    last_attempt_at first - the most overdue gets priority. Never-
-    attempted tickers sort in no particular order relative to each other
-    (there's nothing to order them BY), same for a tie on last_attempt_at."""
+    Each of the four due groups is itself sorted oldest-last-good-at
+    first (never-had-one sorts first - there's nothing OLDER than
+    "never"). This is a READ-ONLY classification - it never submits
+    anything itself; submit_temp_setback_batch() below applies its own
+    a-then-c-then-b-then-d batch-processing order and the MAX_
+    COMPANIES_PER_RUN cap on top of these four lists."""
     now = now or _now()
-    due = []
+    today_iso = now.date().isoformat()
+    new_today = set(temp_setback_store.new_passer_tickers_on(today_iso))
+    groups = {"new": [], "further_fall": [], "new_results": [], "safety_net": [], "skipped": []}
+    explanations = {}
     for ticker in temp_setback_store.passed_step1_tickers():
-        if not refresh_due(ticker, now=now):
-            continue
         explanation = temp_setback_store.get_explanation(ticker)
-        last_attempt = (explanation or {}).get("last_attempt_at")
-        due.append((ticker, last_attempt))
-    due.sort(key=lambda t: (t[1] is not None, t[1] or ""))
-    return [t[0] for t in due]
+        explanations[ticker] = explanation
+        if ticker in new_today:
+            groups["new"].append(ticker)
+            continue
+
+        last_good_at = (explanation or {}).get("last_good_at")
+        price_at_refresh = (explanation or {}).get("price_at_refresh")
+        period_end_used = (explanation or {}).get("period_end_used")
+        matched = False
+
+        if price_at_refresh:
+            check_result = temp_setback_store.get_check_result(ticker) or {}
+            current_price = (check_result.get("checks") or {}).get("price_fall", {}).get("latest_close")
+            if current_price is not None and price_at_refresh > 0:
+                fall_since_pct = (1 - current_price / price_at_refresh) * 100
+                if fall_since_pct >= REFRESH_FURTHER_FALL_PCT:
+                    groups["further_fall"].append(ticker)
+                    matched = True
+
+        if not matched:
+            try:
+                latest_period_end = temporary_setback.latest_known_period_end(ticker, as_of=now)
+            except Exception as e:
+                log(f"[temp_setback] {ticker}: latest_known_period_end() failed: {e}")
+                latest_period_end = None
+            if latest_period_end is not None and (period_end_used is None or latest_period_end > period_end_used):
+                groups["new_results"].append(ticker)
+                matched = True
+
+        if not matched:
+            if last_good_at is None:
+                groups["safety_net"].append(ticker)
+                matched = True
+            else:
+                last_good_dt = datetime.datetime.fromisoformat(last_good_at)
+                if last_good_dt.tzinfo is None:
+                    last_good_dt = last_good_dt.replace(tzinfo=datetime.timezone.utc)
+                if (now - last_good_dt).days >= REFRESH_SAFETY_NET_DAYS:
+                    groups["safety_net"].append(ticker)
+                    matched = True
+
+        if not matched:
+            groups["skipped"].append(ticker)
+
+    def _oldest_first(tickers):
+        def _key(t):
+            last_good_at = (explanations.get(t) or {}).get("last_good_at")
+            return (last_good_at is not None, last_good_at or "")
+        return sorted(tickers, key=_key)
+
+    for key in ("new", "further_fall", "new_results", "safety_net"):
+        groups[key] = _oldest_first(groups[key])
+    return groups
 
 
 def _fetch_headlines_parallel(tickers_with_names, now=None, log=print):
@@ -182,8 +264,9 @@ def _fetch_headlines_parallel(tickers_with_names, now=None, log=print):
 
     A ticker whose fetch didn't finish within its round's own timeout is
     left OUT of the returned dict and logged - never retried inline here;
-    it's simply not submitted this run, so refresh_due() naturally re-
-    offers it (nothing was recorded for it) on a later run. The
+    it's simply not submitted this run, so _refresh_classification()
+    naturally re-offers it (nothing was recorded for it) on a later run
+    under whichever trigger still applies. The
     underlying fetch thread is not forcibly killed (Python can't do that)
     - the pool is shut down without waiting for it, so a genuinely hung
     thread can run to completion in the background rather than blocking
@@ -311,9 +394,20 @@ def build_cause_context(ticker, now=None, headlines=None):
     company_name = (universe.get(ticker) or {}).get("company_name") or ticker
     if headlines is None:
         headlines = fetch_company_headlines(ticker, company_name, now=now)
+    try:
+        period_end = temporary_setback.latest_known_period_end(ticker, as_of=now)
+    except Exception:
+        period_end = None
     ctx = {
         "ticker": ticker, "company_name": company_name, "checks": result["checks"],
         "headlines": headlines,
+        # TASK 108E (25 Dec 2026): the event-driven refresh triggers' own
+        # reference point, persisted on a successful attempt below so a
+        # LATER run can tell "further fall since this explanation" (c)
+        # and "newer results since this explanation" (b) apart from "no
+        # change" - never read back here, only written forward.
+        "price": (result["checks"].get("price_fall") or {}).get("latest_close"),
+        "period_end": period_end,
     }
     system_prompt = _SYSTEM_PROMPT
     user_prompt = _user_prompt(ctx)
@@ -440,6 +534,7 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
         "why_temporary": ai_output["why_temporary"],
         "what_would_make_permanent": ai_output["what_would_make_permanent"],
         "source_ids": ai_output.get("source_ids") or [], "cost_usd": cost_usd,
+        "price": ctx.get("price"), "period_end": ctx.get("period_end"),
     })
     temp_setback_store.record_refresh_run(ticker, True, headlines_used=len(ctx["headlines"]),
                                             cost_usd=cost_usd, model=TEMP_SETBACK_MODEL)
@@ -502,19 +597,32 @@ def _batch_request_params(ctx):
 
 
 def submit_temp_setback_batch(now=None, log=print):
-    """Builds ONE real Batches API request per ticker due a refresh (up
-    to MAX_COMPANIES_PER_RUN of them - see _due_tickers_ordered()), fetches
-    their headlines in PARALLEL first (_fetch_headlines_parallel() -
-    TASK 114's own fix for the 900s timeout: the old code fetched all 113
-    passers' headlines one at a time, serially, before ever submitting a
-    request), then submits them as a SINGLE Batches API call - same one-
-    batch-at-a-time invariant as industries_ai_engine.submit_industries_
-    batch().
+    """Builds ONE real Batches API request per ticker due a refresh this
+    run (up to MAX_COMPANIES_PER_RUN of them - see _refresh_
+    classification() above), fetches their headlines in PARALLEL first
+    (_fetch_headlines_parallel() - TASK 114's own fix for the 900s
+    timeout: the old code fetched all 113 passers' headlines one at a
+    time, serially, before ever submitting a request), then submits
+    them as a SINGLE Batches API call - same one-batch-at-a-time
+    invariant as industries_ai_engine.submit_industries_batch().
+
+    TASK 108E (Director-directed, urgent, 25 Dec 2026) replaced the
+    fixed weekly refresh cadence this used to run on with four event-
+    driven triggers (_refresh_classification() above: new passer, new
+    published results, a further price fall, or a 30-day safety net) -
+    there is no longer ANY same-day/immediate AI call anywhere in this
+    pipeline; every refresh, whatever the reason, waits for the next
+    run of this same scheduled batch. The due list is built in the
+    Director's own PROCESSING priority - new, then further fall, then
+    new results, then safety net (note this differs from the LOG
+    line's own a/b/c/d DISPLAY order just below) - each oldest-last-
+    good-at first, capped at MAX_COMPANIES_PER_RUN; anything beyond the
+    cap is deferred to the next run (it is simply re-classified then -
+    its trigger doesn't change just because it waited a day).
 
     TEMP_SETBACK_AI_LIVE unset/0 stops this scheduled/batch call
     entirely (the Director's own "unset = no AI calls, scheduled or
-    early" instruction) - checked here only, never by run_company_
-    refresh() (an explicit owner action via the Admin Dashboard)."""
+    early" instruction) - checked here only, same as before."""
     now = now or _now()
     if not ai_live():
         log("[temp_setback] TEMP_SETBACK_AI_LIVE is off - not submitting a scheduled batch")
@@ -526,9 +634,21 @@ def submit_temp_setback_batch(now=None, log=print):
         log(f"[temp_setback] monthly cap (${TEMP_SETBACK_MONTHLY_CAP_USD:.2f}) reached - not submitting")
         return None
 
-    due_tickers = _due_tickers_ordered(now=now)
-    run_tickers = due_tickers[:MAX_COMPANIES_PER_RUN]
-    deferred_count = len(due_tickers) - len(run_tickers)
+    groups = _refresh_classification(now=now, log=log)
+    # Batch-processing order: a, then c, then b, then d (the Director's
+    # own exact ordering - deliberately NOT the same as the log line's
+    # own a/b/c/d display order below).
+    ordered_due = groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+    run_tickers = ordered_due[:MAX_COMPANIES_PER_RUN]
+    deferred_count = len(ordered_due) - len(run_tickers)
+
+    log(f"[temp_setback] Step 2: {len(groups['new'])} new, {len(groups['new_results'])} new results, "
+        f"{len(groups['further_fall'])} further fall, {len(groups['safety_net'])} safety net, "
+        f"{deferred_count} deferred, {len(groups['skipped'])} skipped (no change)")
+
+    if not run_tickers:
+        log("[temp_setback] nothing due for a cause refresh this tick")
+        return None
 
     universe = temp_setback_store.get_universe()
     tickers_with_names = [
@@ -558,8 +678,15 @@ def submit_temp_setback_batch(now=None, log=print):
         if ctx is not None:
             contexts_by_id[f"ts-{i}"] = ctx
 
-    log(f"[temp_setback] Step 2: {len(due_tickers)} due, {len(contexts_by_id)} submitted, "
-        f"{deferred_count} deferred, {len(timed_out_tickers)} headline timeouts")
+    # TASK 108E: the "Step 2: N new -> immediate, M batch, K deferred"
+    # summary line above is now this run's primary log line (the
+    # Director's own exact format); headline timeouts are still logged
+    # per-ticker by _fetch_headlines_parallel() itself above, so that
+    # diagnostic detail isn't lost - just no longer folded into a second
+    # aggregate summary line here.
+    if timed_out_tickers:
+        log(f"[temp_setback] {len(timed_out_tickers)} of {len(run_tickers)} batch-targeted "
+            f"ticker(s) dropped this run due to a headline timeout: {', '.join(timed_out_tickers)}")
 
     if not contexts_by_id:
         log("[temp_setback] nothing due for a cause refresh this tick")
@@ -607,12 +734,12 @@ def poll_and_ingest_temp_setback_batch(log=print, now=None):
     status and, once ended, ingests every result through the SAME
     _ingest_ai_text() the synchronous admin-test path uses, billed at
     the Batches API's own half-price - same shape as industries_
-    ai_engine.poll_and_ingest_industries_batch(), including its own
-    retry-cap handling (a batch result that failed/expired is logged
-    and left for the next weekly submission, never retried inline
-    here - MAX_REFRESH_ATTEMPTS_PER_WEEK bounds how many times refresh_
-    due() will re-offer the same ticker before giving up for the
-    week)."""
+    ai_engine.poll_and_ingest_industries_batch(). A batch result that
+    failed/expired is logged and left for the next run: since TASK
+    108E, that ticker's own trigger (_refresh_classification() above)
+    simply re-evaluates it then - nothing records a failed attempt as
+    "handled," so a still-due ticker keeps being offered every run
+    until it succeeds, with no separate weekly retry cap of its own."""
     now = now or _now()
     state = temp_setback_store.get_batch_state()
     if state is None:

@@ -8,8 +8,17 @@ same convention as support_levels_engine.py: the one public entry point,
 check(ticker, as_of=None), never writes anything and never calls the AI.
 
 The six checks (ALL must pass for an overall "pass"):
-  1. price fall      - latest close >=30% below its own 3-year high, OR
-                        >=25% below its own 1-year high (daily closes).
+  1. price fall      - (latest close >=30% below its own 3-year high, OR
+                        >=25% below its own 1-year high, OR >=20% below
+                        its own 3-month/63-trading-day high) AND the
+                        fall is still live - latest close is still
+                        >=15% below its own 1-year high (TASK 108E,
+                        25 Dec 2026: a fall that has already recovered,
+                        e.g. EVO.ST/CHA/BOUV.OL on the owner's own 25 Dec
+                        admin run, must never pass just because it was
+                        deep enough at SOME point in the lookback window -
+                        see _check_price_fall()'s own docstring for the
+                        full rule).
   2. still profitable - operating income TTM > 0, AND free cash flow
                         positive in >=2 of the last 3 fiscal years.
   3. good growth     - revenue 3-year CAGR >=5%/year, AND the latest
@@ -85,6 +94,30 @@ QUARTERLY_PUBLICATION_LAG_DAYS = 45
 MIN_FISCAL_YEARS = 3
 PRICE_FALL_3Y_PCT = 30.0
 PRICE_FALL_1Y_PCT = 25.0
+# TASK 108E (Director-directed, urgent, 25 Dec 2026): owner's own 25 Dec
+# admin run found two live problems - (1) a sharp recent fall that
+# hadn't yet cleared the slower 3y/25%-1y thresholds was missed (fast-
+# drop route C below), and (2) EVO.ST/CHA/BOUV.OL all passed on an OLD
+# fall from months ago despite having already recovered to at or near
+# their own 1-year high by the time Step 1 actually ran - route D below
+# requires the fall to still be live, not just to have happened at some
+# point in the lookback window. See _check_price_fall()'s own docstring
+# for the exact combined rule.
+PRICE_FALL_FAST_DROP_PCT = 20.0
+PRICE_FALL_FAST_DROP_DAYS = 63
+PRICE_FALL_STILL_BELOW_1Y_PCT = 15.0
+# TASK 108E item 2 (event-driven AI refresh, replacing a fixed weekly
+# cadence): a ticker passing Step 1 for the first time, or again after
+# this many or more days off the passing list, is treated as "new" by
+# the Step 2 batch's own trigger (a) - top priority in the next
+# overnight run, temp_setback_ai_engine.py's own _refresh_
+# classification(). Lives here (not in the AI module, the only
+# consumer) because this module stays the one place that never
+# imports a persistence/write module (PART 8's own "pure read/compute"
+# invariant below) - Step 1's own nightly loop is what actually tracks
+# the pass streak, in its own persistence layer, using this same
+# threshold.
+RELIST_AFTER_DAYS = 30
 GROWTH_CAGR_MIN_PCT = 5.0
 GROWTH_YOY_MAX_FALL_PCT = 3.0
 # TASK 108D (Director-directed, 24 Dec 2026): two more routes to a
@@ -187,6 +220,41 @@ def _missing_old_year_note(as_of_date, eligible_count):
     return None
 
 
+def latest_known_period_end(ticker, as_of=None):
+    """The most recent fiscal-year OR interim (quarterly) period end
+    that was PUBLICLY known as of `as_of` (today, if omitted) - the
+    SAME publication-lag truncation _as_of_bundle() applies to every
+    check here, reused for the Step 2 AI pipeline's own "new published
+    results" refresh trigger (TASK 108E, 25 Dec 2026). An isoformat
+    date string, or None if there is no statement data cached for this
+    ticker at all. Never writes anything - same pure read/compute
+    contract as check() itself.
+
+    Deliberately reads fundamentals_data.peek_cached_bundle() - a NO-
+    FETCH, TTL-ignoring disk-cache peek (the same one the Admin
+    Dashboard's own operating-income audit uses to avoid hammering
+    Yahoo across 2,000+ tickers) - rather than get_bundle(), which
+    ALWAYS makes a live quote call on every single invocation, cached
+    bundle or not (see its own docstring). This trigger runs over
+    EVERY currently-passing ticker just to classify it, before any cap
+    is applied - a live call per ticker there would turn one nightly
+    classification pass into a wall of Yahoo requests for no reason: a
+    statement's own period end does not change within a day, so a
+    slightly-stale cached bundle is exactly as useful here as a fresh
+    one (same reasoning peek_cached_bundle()'s own docstring gives)."""
+    as_of_date = as_of or _today()
+    if isinstance(as_of_date, datetime.datetime):
+        as_of_date = as_of_date.date()
+    bundle = fundamentals_data.peek_cached_bundle(ticker) or {}
+    as_of_bundle = _as_of_bundle(bundle, as_of_date)
+    dates = []
+    for key in ("income", "income_q"):
+        df = as_of_bundle.get(key)
+        if df is not None and not getattr(df, "empty", True):
+            dates.extend(d for _, d in ace._statement_col_dates(df))
+    return max(dates).isoformat() if dates else None
+
+
 # -----------------------------------
 # Check 1: price fall
 # -----------------------------------
@@ -285,7 +353,27 @@ def _check_price_fall(ticker, as_of_date, log=print, price_rows=None):
     same week) feeds `three_year_high`/`one_year_high` instead - a
     dividend-adjusted close understates a real price fall, so the
     nightly path's own high-water mark must come from RAW closes, not
-    the single RAW close a week happened to end on."""
+    the single RAW close a week happened to end on.
+
+    TASK 108E (Director-directed, urgent, 25 Dec 2026): passes now if
+    (A or B or C) AND D:
+      A. >=PRICE_FALL_3Y_PCT below the 3-year high (existing).
+      B. >=PRICE_FALL_1Y_PCT below the 1-year high (existing).
+      C. >=PRICE_FALL_FAST_DROP_PCT below the PRICE_FALL_FAST_DROP_DAYS-
+         day ("3-month") high - a sharp recent fall that hasn't yet
+         cleared the slower A/B thresholds.
+      D. the fall is still LIVE - latest close is still >=PRICE_FALL_
+         STILL_BELOW_1Y_PCT below the 1-year high. Without D, a company
+         that fell hard at some point in the lookback window but has
+         since recovered to at or near its own 1-year high (the owner's
+         own 25 Dec admin run: EVO.ST 0.0% below its 1y high, CHA 2.5%,
+         BOUV.OL 9.1% - all old, already-recovered falls) would still
+         pass on the OLD fall alone. D reuses fall_1y_pct - it's the
+         SAME figure as route B, just checked against a lower bar and
+         in an AND position rather than an OR, so a company can clear
+         B outright (fall_1y_pct >= 25%, which is also >= 15%) or clear
+         only A/C while D still requires at least a 15%-below-1y-high
+         live cushion."""
     if price_rows is not None:
         rows, source = price_rows, "temp_setback_weekly_raw"
     else:
@@ -303,23 +391,61 @@ def _check_price_fall(ticker, as_of_date, log=print, price_rows=None):
     one_year_highs = [h for d, h in zip(dates, highs) if d >= one_year_cutoff]
     three_year_high = max(highs)
     one_year_high = max(one_year_highs) if one_year_highs else None
+    fast_drop_cutoff = (as_of_date - datetime.timedelta(days=PRICE_FALL_FAST_DROP_DAYS)).isoformat()
+    fast_drop_highs = [h for d, h in zip(dates, highs) if d >= fast_drop_cutoff]
+    three_month_high = max(fast_drop_highs) if fast_drop_highs else None
+
     fall_3y_pct = (1 - latest_close / three_year_high) * 100 if three_year_high else None
     fall_1y_pct = (1 - latest_close / one_year_high) * 100 if one_year_high else None
+    fall_3m_pct = (1 - latest_close / three_month_high) * 100 if three_month_high else None
+
     ok_3y = fall_3y_pct is not None and fall_3y_pct >= PRICE_FALL_3Y_PCT
     ok_1y = fall_1y_pct is not None and fall_1y_pct >= PRICE_FALL_1Y_PCT
+    ok_fast_drop = fall_3m_pct is not None and fall_3m_pct >= PRICE_FALL_FAST_DROP_PCT
+    ok_still_live = fall_1y_pct is not None and fall_1y_pct >= PRICE_FALL_STILL_BELOW_1Y_PCT
+    any_route = ok_3y or ok_1y or ok_fast_drop
+    overall_pass = bool(any_route and ok_still_live)
+
+    if ok_3y:
+        route = "3y"
+    elif ok_1y:
+        route = "1y"
+    elif ok_fast_drop:
+        route = "fast_drop"
+    else:
+        route = None
+
+    if fall_3y_pct is None or fall_1y_pct is None:
+        detail = "insufficient price history"
+    else:
+        _3m_text = f"{fall_3m_pct:.1f}% below 3-month high ({three_month_high:.2f})" \
+            if fall_3m_pct is not None else "3-month high: insufficient history"
+        _figures = (
+            f"{fall_3y_pct:.1f}% below 3y high ({three_year_high:.2f}), "
+            f"{fall_1y_pct:.1f}% below 1y high ({one_year_high:.2f}), "
+            f"{_3m_text} as of {rows[-1][0]}"
+        )
+        if not any_route:
+            detail = f"{_figures} - no route passed"
+        elif not ok_still_live:
+            detail = f"{_figures} - fall is old - only {fall_1y_pct:.1f}% below 1y high"
+        else:
+            _route_label = {"3y": "3y", "1y": "1y", "fast_drop": "fast-drop (3-month)"}[route]
+            detail = f"{_figures} - passed via {_route_label} route, still {fall_1y_pct:.1f}% below 1y high"
+
     return {
-        "pass": bool(ok_3y or ok_1y),
+        "pass": overall_pass,
         "price_source": source,
         "price_date": rows[-1][0],
         "latest_close": latest_close,
         "three_year_high": three_year_high,
         "one_year_high": one_year_high,
+        "three_month_high": three_month_high,
         "fall_from_3y_high_pct": fall_3y_pct,
         "fall_from_1y_high_pct": fall_1y_pct,
-        "detail": (
-            f"{fall_3y_pct:.1f}% below 3y high ({three_year_high:.2f}), "
-            f"{fall_1y_pct:.1f}% below 1y high ({one_year_high:.2f}) as of {rows[-1][0]}"
-        ) if fall_3y_pct is not None and fall_1y_pct is not None else "insufficient price history",
+        "fall_from_3m_high_pct": fall_3m_pct,
+        "route_passed": route,
+        "detail": detail,
     }
 
 

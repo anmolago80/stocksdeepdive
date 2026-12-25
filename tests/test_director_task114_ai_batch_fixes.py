@@ -318,8 +318,13 @@ _fixed_check = {"overall": "pass", "checks": {
 for t in _all_tickers:
     tss.save_check_result(t, _fixed_check)
 # None of these 113 has ever been attempted before (no explanation row
-# at all) - _due_tickers_ordered()'s own "never attempted" bucket.
-_due = tsa._due_tickers_ordered()
+# at all, and none has a streak_started row from today either, since
+# this fixture calls submit_temp_setback_batch() directly without Step
+# 1 having run first) - TASK 108E's own _refresh_classification()
+# falls every one of them into "safety_net" (last_good_at is None ->
+# always due), none into "new"/"further_fall"/"new_results".
+_groups = tsa._refresh_classification()
+_due = _groups["new"] + _groups["further_fall"] + _groups["new_results"] + _groups["safety_net"]
 check(f"[4a] all 113 never-attempted passers are due - got {len(_due)}", len(_due) == 113)
 check(f"[4b] due list respects passed_step1_tickers() membership exactly - got set diff "
       f"{set(_due) ^ set(_all_tickers)}",
@@ -341,53 +346,73 @@ _submitted_tickers = {ctx["ticker"] for ctx in tss.get_batch_state()["contexts"]
 check(f"[4c] exactly 40 companies submitted this run (cap), not all 113 - got {len(_submitted_tickers)}",
       len(_submitted_tickers) == 40)
 _step2_line = next((l for l in _log_lines if l.startswith("[temp_setback] Step 2:")), None)
-check(f"[4d] a 'Step 2: X due, Y submitted, Z deferred, W headline timeouts' summary line was logged - "
-      f"got {_step2_line!r}",
-      _step2_line == "[temp_setback] Step 2: 113 due, 40 submitted, 73 deferred, 0 headline timeouts")
+# TASK 108E (25 Dec 2026) superseded this summary line with the event-
+# driven "X new, Y new results, Z further fall, W safety net, V
+# deferred, U skipped (no change)" format. All 113 new fixture tickers
+# here land in "safety_net" (never attempted -> last_good_at is None,
+# always due) and none in new/further_fall/new_results, since this
+# fixture calls submit_temp_setback_batch() directly without Step 1's
+# own nightly loop having run first to record today's streak. The 5
+# _UNSAFE_TICKERS from PART 3 are STILL in the store too (save_
+# universe()/save_check_result() are additive, never cleared between
+# parts in this file) - they each got a successful explanation seconds
+# ago in PART 3's own ingest, with no price/period-end on their fixture
+# check result and no time elapsed since, so none of their triggers
+# fire either: they land in "skipped (no change)", not "safety_net".
+check(f"[4d] a 'Step 2: X new, Y new results, Z further fall, W safety net, V deferred, "
+      f"U skipped' summary line was logged - got {_step2_line!r}",
+      _step2_line == "[temp_setback] Step 2: 0 new, 0 new results, 0 further fall, "
+                      "113 safety net, 73 deferred, 5 skipped (no change)")
 
 tss.clear_batch_state()
 
 
-# Never-attempted vs already-attempted ordering: 5 tickers never
-# attempted, 3 already attempted at different ages - never-attempted
-# ones must sort first, then oldest-attempt-first among the rest.
+# TASK 108E (25 Dec 2026) superseded the old weekly-cadence ordering
+# (never-attempted first, then oldest-attempt-first) with the event-
+# driven safety-net group's own ordering: never-had-a-good-explanation
+# sorts first (last_good_at is None - "older than any real date"),
+# then oldest last_good_at first among the rest. Same shape as the old
+# test, same ORD0-7 naming, now exercised via _refresh_classification().
 tss.clear_batch_state()
 import datetime as _dt
 _now = _dt.datetime.now(_dt.timezone.utc)
 _order_tickers = [f"ORD{i}.AX" for i in range(8)]
 for t in _order_tickers:
     tss.save_check_result(t, _fixed_check)
-# ORD0-ORD4: never attempted. ORD5/6/7: attempted 10/30/20 days ago
-# respectively (all >= REFRESH_MIN_DAYS_BETWEEN=7, so all due again).
-_ages = {"ORD5.AX": 10, "ORD6.AX": 30, "ORD7.AX": 20}
+# ORD0-ORD4: never attempted (last_good_at None). ORD5/6/7: a prior
+# successful explanation 35/90/60 days ago respectively (all >=
+# REFRESH_SAFETY_NET_DAYS=30, so all due again via the safety net).
+_ages = {"ORD5.AX": 35, "ORD6.AX": 90, "ORD7.AX": 60}
 for t, days_ago in _ages.items():
     tss.save_explanation_attempt(t, True, good_fields={
         "cause_type": "market_fear", "cause_sentence": "x", "why_temporary": "x",
         "what_would_make_permanent": "x", "source_ids": [], "cost_usd": 0.0,
     })
-    # save_explanation_attempt stamps last_attempt_at=now - backdate it
-    # directly via the store's own update so refresh_due()'s real date
-    # math (not a mocked clock) is what's actually exercised here.
+    # save_explanation_attempt stamps last_good_at=now - backdate it
+    # directly via the store's own update so _refresh_classification()'s
+    # real date math (not a mocked clock) is what's actually exercised.
     assert tss.get_explanation(t) is not None  # sanity: row exists
     _backdated = (_now - _dt.timedelta(days=days_ago)).isoformat()
     _conn = tss._conn()
     try:
         _conn.execute(
-            "UPDATE temp_setback_explanations SET last_attempt_at = ? WHERE ticker = ?",
+            "UPDATE temp_setback_explanations SET last_good_at = ? WHERE ticker = ?",
             (_backdated, t),
         )
         _conn.commit()
     finally:
         _conn.close()
 
-_ordered = tsa._due_tickers_ordered(now=_now)
+_ord_groups = tsa._refresh_classification(now=_now)
+_ordered = _ord_groups["safety_net"]
 _never_attempted = [t for t in _order_tickers if t not in _ages]
 check(f"[4e] never-attempted tickers sort before every already-attempted one - got {_ordered}",
-      all(_ordered.index(t) < _ordered.index("ORD5.AX") for t in _never_attempted)
+      all(t in _ordered for t in _order_tickers)
+      and all(_ordered.index(t) < _ordered.index("ORD5.AX") for t in _never_attempted)
       and all(_ordered.index(t) < _ordered.index("ORD6.AX") for t in _never_attempted)
       and all(_ordered.index(t) < _ordered.index("ORD7.AX") for t in _never_attempted))
-check(f"[4f] among already-attempted tickers, oldest attempt (ORD6, 30d ago) comes before "
-      f"ORD7 (20d ago) comes before ORD5 (10d ago) - got {_ordered}",
+check(f"[4f] among already-attempted tickers, oldest last_good_at (ORD6, 90d ago) comes before "
+      f"ORD7 (60d ago) comes before ORD5 (35d ago) - got {_ordered}",
       _ordered.index("ORD6.AX") < _ordered.index("ORD7.AX") < _ordered.index("ORD5.AX"))
 
 tss.clear_batch_state()
