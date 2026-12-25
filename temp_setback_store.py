@@ -172,6 +172,31 @@ def _conn():
             PRIMARY KEY (ticker, week_ending)
         )"""
     )
+    # TASK 108E (25 Dec 2026): guarded ALTERs, same pattern fx_decision_
+    # store.py/blog_store.py/portfolio_store.py already use - sqlite has
+    # no "ADD COLUMN IF NOT EXISTS"; each is a no-op once the column is
+    # already there (an already-deployed DB from before this task reaches
+    # this exact path every call until it's added once). last_passed_date
+    # is overwritten every time a ticker passes Step 1 (used to measure
+    # the gap for the NEXT pass); streak_started only changes when that
+    # gap is new_passer_gap_days or more (or there's no prior pass at
+    # all) - see save_check_result()'s own docstring for why two columns
+    # are needed rather than one.
+    for _col_sql in (
+        "ALTER TABLE temp_setback_checks ADD COLUMN last_passed_date TEXT",
+        "ALTER TABLE temp_setback_checks ADD COLUMN streak_started TEXT",
+        # TASK 108E item 2's own event-driven refresh triggers (c) FURTHER
+        # FALL and (b) NEW RESULTS compare against what was true the last
+        # time THIS ticker's explanation was actually (successfully)
+        # refreshed - never the live/current price or period end, which
+        # would make every ticker look "changed" on every run.
+        "ALTER TABLE temp_setback_explanations ADD COLUMN price_at_refresh REAL",
+        "ALTER TABLE temp_setback_explanations ADD COLUMN period_end_used TEXT",
+    ):
+        try:
+            conn.execute(_col_sql)
+        except sqlite3.OperationalError:
+            pass
     return conn
 
 
@@ -310,23 +335,101 @@ def get_universe():
 # Step 1 - the six checks.
 # ----------------------------------------------------------------------
 
-def save_check_result(ticker, result):
+def save_check_result(ticker, result, new_passer_gap_days=None):
     """`result`: temporary_setback.check()'s own return dict (already
     carries "ticker"/"as_of"). Upserts one row - always the LATEST
-    result for this ticker, never a history."""
+    result for this ticker, never a history.
+
+    TASK 108E (25 Dec 2026): when `result["overall"] == "pass"` and
+    `new_passer_gap_days` is given, also updates this ticker's own pass-
+    streak bookkeeping and returns whether TODAY starts a NEW streak
+    (first pass ever, or its last recorded pass is `new_passer_gap_days`
+    or more days before `result["as_of"]`) - temp_setback_engine.py's
+    own Step 1 nightly loop is the only caller that passes this, since
+    it's the only one that runs once per real calendar day and can
+    meaningfully measure a gap. The admin test panel's own "as of a past
+    date" caller (app.py) and this module's own tests may call either
+    with or without it; omitting it (the default) leaves last_passed_
+    date/streak_started untouched, matching this function's exact pre-
+    TASK-108E behaviour.
+
+    Two columns, not one: last_passed_date is overwritten on EVERY pass
+    (it's the anchor the NEXT pass measures its own gap against);
+    streak_started only changes when a pass starts a genuinely new
+    streak, so temp_setback_ai_engine.py can later ask "whose streak
+    started exactly today" (new_passer_tickers_on() below) regardless of
+    how many more times this ticker passes later that same streak - if
+    last_passed_date played double duty as the "is new" signal too, it
+    would get overwritten by the very save that needs to read it, losing
+    the information before anything downstream could use it.
+
+    A ticker that FAILS keeps whatever last_passed_date/streak_started
+    it already had (never cleared) - so a later re-pass correctly
+    measures the gap since it was last SEEN passing, not since it last
+    failed, and "first time ever" vs "fell off, came back" stay
+    distinguishable no matter how many failing nights sit in between.
+
+    Returns False when `result["overall"] != "pass"` or `new_passer_gap_
+    days` is None (nothing to report - not an error)."""
     now = _now_iso()
     checks = result.get("checks") or {}
     price_source = (checks.get("price_fall") or {}).get("price_source")
+    overall = result.get("overall")
+    as_of = result.get("as_of")
     conn = _conn()
     try:
-        conn.execute(
-            "INSERT INTO temp_setback_checks (ticker, as_of, overall, price_source, result_json, computed_at) "
-            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(ticker) DO UPDATE SET "
-            "as_of = excluded.as_of, overall = excluded.overall, price_source = excluded.price_source, "
-            "result_json = excluded.result_json, computed_at = excluded.computed_at",
-            (ticker, result.get("as_of"), result.get("overall"), price_source, json.dumps(result), now),
-        )
+        is_new_passer = False
+        if overall == "pass" and new_passer_gap_days is not None and as_of:
+            from datetime import date as _date
+            row = conn.execute(
+                "SELECT last_passed_date, streak_started FROM temp_setback_checks WHERE ticker = ?",
+                (ticker,),
+            ).fetchone()
+            prior_last_passed, prior_streak_started = row if row else (None, None)
+            if prior_last_passed:
+                gap_days = (_date.fromisoformat(as_of) - _date.fromisoformat(prior_last_passed)).days
+            else:
+                gap_days = None
+            is_new_passer = gap_days is None or gap_days >= new_passer_gap_days
+            streak_started = as_of if is_new_passer else (prior_streak_started or as_of)
+            conn.execute(
+                "INSERT INTO temp_setback_checks "
+                "(ticker, as_of, overall, price_source, result_json, computed_at, "
+                "last_passed_date, streak_started) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(ticker) DO UPDATE SET "
+                "as_of = excluded.as_of, overall = excluded.overall, price_source = excluded.price_source, "
+                "result_json = excluded.result_json, computed_at = excluded.computed_at, "
+                "last_passed_date = excluded.last_passed_date, streak_started = excluded.streak_started",
+                (ticker, as_of, overall, price_source, json.dumps(result), now, as_of, streak_started),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO temp_setback_checks (ticker, as_of, overall, price_source, result_json, computed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(ticker) DO UPDATE SET "
+                "as_of = excluded.as_of, overall = excluded.overall, price_source = excluded.price_source, "
+                "result_json = excluded.result_json, computed_at = excluded.computed_at",
+                (ticker, as_of, overall, price_source, json.dumps(result), now),
+            )
         conn.commit()
+        return is_new_passer
+    finally:
+        conn.close()
+
+
+def new_passer_tickers_on(as_of_iso):
+    """[ticker, ...] - every ticker currently passing Step 1 whose pass
+    streak started on `as_of_iso` - temp_setback_ai_engine.py's own
+    same-day-AI routing reads this to know which of today's passers are
+    genuinely new (first time, or new_passer_gap_days+ off the list),
+    independent of whether Step 2 runs in the same tick as Step 1 or a
+    later one that same day."""
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT ticker FROM temp_setback_checks WHERE overall = 'pass' AND streak_started = ?",
+            (as_of_iso,),
+        )
+        return [r[0] for r in cur.fetchall()]
     finally:
         conn.close()
 
@@ -421,7 +524,16 @@ def save_explanation_attempt(ticker, ok, good_fields=None, error=None):
     a successful attempt overwrites the good fields AND last_good_at; a
     failed attempt touches only last_attempt_at/last_attempt_ok/last_
     attempt_error, leaving the last good text (if any) exactly as it
-    was - "the public keeps reading the last good text" rule."""
+    was - "the public keeps reading the last good text" rule.
+
+    TASK 108E (25 Dec 2026): a successful attempt's `good_fields` may
+    also carry "price" and "period_end" - the live price and the latest
+    known fiscal-year/interim period end AT THE TIME of this refresh,
+    stored as price_at_refresh/period_end_used so the NEXT run's own
+    (c) FURTHER FALL / (b) NEW RESULTS triggers have something fixed to
+    compare today's live values against. A failed attempt never touches
+    either (same "last good state untouched" rule as everything else
+    here)."""
     now = _now_iso()
     conn = _conn()
     try:
@@ -430,18 +542,20 @@ def save_explanation_attempt(ticker, ok, good_fields=None, error=None):
             conn.execute(
                 "INSERT INTO temp_setback_explanations "
                 "(ticker, cause_type, cause_sentence, why_temporary, what_would_make_permanent, "
-                "source_ids_json, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL) "
+                "source_ids_json, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error, "
+                "price_at_refresh, period_end_used) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?) "
                 "ON CONFLICT(ticker) DO UPDATE SET "
                 "cause_type = excluded.cause_type, cause_sentence = excluded.cause_sentence, "
                 "why_temporary = excluded.why_temporary, "
                 "what_would_make_permanent = excluded.what_would_make_permanent, "
                 "source_ids_json = excluded.source_ids_json, cost_usd = excluded.cost_usd, "
                 "last_good_at = excluded.last_good_at, last_attempt_at = excluded.last_attempt_at, "
-                "last_attempt_ok = 1, last_attempt_error = NULL",
+                "last_attempt_ok = 1, last_attempt_error = NULL, "
+                "price_at_refresh = excluded.price_at_refresh, period_end_used = excluded.period_end_used",
                 (ticker, gf.get("cause_type"), gf.get("cause_sentence"), gf.get("why_temporary"),
                  gf.get("what_would_make_permanent"), json.dumps(gf.get("source_ids") or []),
-                 gf.get("cost_usd"), now, now),
+                 gf.get("cost_usd"), now, now, gf.get("price"), gf.get("period_end")),
             )
         else:
             conn.execute(
@@ -459,24 +573,30 @@ def save_explanation_attempt(ticker, ok, good_fields=None, error=None):
 def get_explanation(ticker):
     """{"cause_type", "cause_sentence", "why_temporary", "what_would_make_
     permanent", "source_ids", "cost_usd", "last_good_at", "last_attempt_at",
-    "last_attempt_ok", "last_attempt_error"} or None if never attempted."""
+    "last_attempt_ok", "last_attempt_error", "price_at_refresh",
+    "period_end_used"} or None if never attempted. The last two are None
+    for a ticker that predates TASK 108E's own columns, or that has only
+    ever FAILED (never had a good_fields save)."""
     conn = _conn()
     try:
         cur = conn.execute(
             "SELECT cause_type, cause_sentence, why_temporary, what_would_make_permanent, "
-            "source_ids_json, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error "
+            "source_ids_json, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error, "
+            "price_at_refresh, period_end_used "
             "FROM temp_setback_explanations WHERE ticker = ?", (ticker,))
         row = cur.fetchone()
         if not row:
             return None
         (cause_type, cause_sentence, why_temporary, what_would_make_permanent,
-         source_ids_json, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error) = row
+         source_ids_json, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error,
+         price_at_refresh, period_end_used) = row
         return {
             "cause_type": cause_type, "cause_sentence": cause_sentence, "why_temporary": why_temporary,
             "what_would_make_permanent": what_would_make_permanent,
             "source_ids": json.loads(source_ids_json) if source_ids_json else [],
             "cost_usd": cost_usd, "last_good_at": last_good_at, "last_attempt_at": last_attempt_at,
             "last_attempt_ok": bool(last_attempt_ok), "last_attempt_error": last_attempt_error,
+            "price_at_refresh": price_at_refresh, "period_end_used": period_end_used,
         }
     finally:
         conn.close()

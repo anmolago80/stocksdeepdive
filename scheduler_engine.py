@@ -2626,9 +2626,11 @@ def _temp_setback_ai_trigger_due(state, now, hour=_TEMP_SETBACK_AI_HOUR, minute=
     is simply retried on a later tick once Step 1 finishes (or a later
     day's own gate passes).
 
-    temp_setback_ai_engine.refresh_due()'s own per-company weekly
-    cadence is what actually gates how often any one company is
-    SUBMITTED, independent of how often this trigger fires."""
+    TASK 108E (25 Dec 2026): temp_setback_ai_engine.submit_temp_setback_
+    batch()'s own per-company event-driven triggers (new passer, new
+    published results, a further price fall, or a 30-day safety net)
+    are what actually gate how often any one company is SUBMITTED,
+    independent of how often this daily trigger fires."""
     today = now.strftime("%Y-%m-%d")
     if state.get("last_temp_setback_ai_date") == today:
         return False
