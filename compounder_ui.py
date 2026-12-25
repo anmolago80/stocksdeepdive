@@ -41,6 +41,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import currency_format
+import exit_points
 import fcf_valuation_engine
 import fundamentals_data
 import i18n
@@ -1547,7 +1548,197 @@ def _cp_is_owner():
         return False
 
 
-def render_section(sections, ticker, section_label, gate=None, lang="en", is_auto=True):
+# -----------------------------------
+# Exit points (TASK 112) - owner-only. Both render functions check the
+# owner themselves, so no caller, switch or data shape can show either to
+# anyone else. The maths and the statuses live in exit_points.py.
+# -----------------------------------
+
+_EXIT_STATUS_STYLE = {  # status: (i18n key suffix, colour)
+    exit_points.FAR: ("far", "#94a3b8"),
+    exit_points.APPROACHING: ("approaching", "#fbbf24"),
+    exit_points.EXIT_ZONE: ("exit_zone", "#f87171"),
+    exit_points.STALE: ("stale", "#60a5fa"),
+    exit_points.NO_PRICE: ("no_price", "#60a5fa"),
+    exit_points.NO_DCF: ("no_dcf", "#60a5fa"),
+    exit_points.SET_GRADE: ("set_grade", "#60a5fa"),
+}
+_EXIT_NEEDS_ACTION = (exit_points.STALE, exit_points.NO_PRICE,
+                      exit_points.NO_DCF, exit_points.SET_GRADE)
+_EXIT_MONO = "font-family:ui-monospace,Menlo,monospace;"
+
+
+def _exit_pill_html(status, lang):
+    suffix, color = _EXIT_STATUS_STYLE[status]
+    out = (f"<span style='display:inline-block;white-space:nowrap;border:1px solid {color};"
+           f"color:{color};font-size:11.5px;font-weight:700;border-radius:999px;"
+           f"padding:2px 10px;'>{html.escape(i18n.t(f'exit.status.{suffix}', lang))}</span>")
+    if status in _EXIT_NEEDS_ACTION:
+        out += (f"<div style='color:{color};font-size:11.5px;margin-top:3px;'>"
+                f"{html.escape(i18n.t(f'exit.action.{suffix}', lang))}</div>")
+    return out
+
+
+def _exit_money(value, ticker):
+    return html.escape(currency_format.format_money(value, ticker, decimals=2) or "—")
+
+
+def _exit_rise(info):
+    rise = info["rise_to_exit"]
+    return "—" if rise is None else f"{rise * 100:+,.1f}%"
+
+
+def _exit_archived_html(archived_label, lang):
+    if not archived_label:
+        return ""
+    return (f"<div style='color:#fbbf24;font-size:12px;font-weight:700;margin:4px 0;'>"
+            f"{html.escape(i18n.t('exit.archived', lang, label=archived_label))}</div>")
+
+
+def _exit_watchlist_html(rows, lang):
+    def cell(content, align="right"):
+        return (f"<td style='padding:8px 10px;border-bottom:1px solid #1f3352;"
+                f"text-align:{align};vertical-align:top;'>{content}</td>")
+
+    heads = "".join(
+        f"<th style='padding:6px 10px;color:#8aa0b8;font-size:11px;font-weight:700;"
+        f"white-space:nowrap;text-align:{align};'>{html.escape(i18n.t(key, lang))}</th>"
+        for key, align in (("exit.col.company", "left"), ("exit.col.grade", "left"),
+                           ("exit.col.dcf", "right"), ("exit.col.exit", "right"),
+                           ("exit.col.price", "right"), ("exit.col.rise", "right"),
+                           ("exit.col.status", "left")))
+    body = ""
+    for row in rows:
+        ticker = row["ticker"]
+        name = f"{html.escape(row['name'])} " if row.get("name") else ""
+        grade = f"{row['grade']} · {row['multiple']}×" if row["grade"] else "—"
+        price_cell = f"<span style='{_EXIT_MONO}white-space:nowrap;'>{_exit_money(row['price'], ticker)}" + (
+            f" <sup style='color:#fbbf24;'>{html.escape(i18n.t('exit.price_live_marker', lang))}</sup>"
+            if row.get("price_is_live") else "") + "</span>"
+        body += "<tr>" + cell(
+            f"{name}<span style='{_EXIT_MONO}font-weight:700;color:#e6edf5;'>"
+            f"{html.escape(ticker)}</span>", "left") + cell(grade, "left") + "".join(
+            cell(f"<span style='{_EXIT_MONO}white-space:nowrap;'>{value}</span>") for value in (
+                _exit_money(row["dcf"], ticker), _exit_money(row["exit_price"], ticker))
+        ) + cell(price_cell) + cell(
+            f"<span style='{_EXIT_MONO}white-space:nowrap;'>{_exit_rise(row)}</span>"
+        ) + cell(_exit_pill_html(row["status"], lang), "left") + "</tr>"
+    return ("<div style='overflow-x:auto;'><table style='width:100%;border-collapse:collapse;"
+            f"font-size:13px;color:#c3d1e0;'><thead><tr>{heads}</tr></thead>"
+            f"<tbody>{body}</tbody></table></div>")
+
+
+def render_exit_watchlist(rows, lang="en", archived_label=None):
+    """The owner's exit watchlist, above the Research company picker.
+    `rows`: exit_points.evaluate() results plus "ticker" and "name"."""
+    if not rows or not _cp_is_owner():
+        return
+    near = exit_points.near_exit(rows)
+    with st.container(border=True, key="exit_watchlist"):
+        st.markdown(f"#### {i18n.t('exit.watchlist_title', lang)}")
+        st.caption(i18n.t("exit.watchlist_caption", lang))
+        if archived_label:
+            st.markdown(_exit_archived_html(archived_label, lang), unsafe_allow_html=True)
+        chosen = st.pills(
+            i18n.t("exit.watchlist_title", lang), ["all", "near"], default="all",
+            format_func=lambda o: i18n.t(f"exit.filter.{o}", lang,
+                                         n=len(rows) if o == "all" else len(near)),
+            key="exit_watchlist_filter", label_visibility="collapsed")
+        shown = exit_points.sort_rows(near if chosen == "near" else rows)
+        if shown:
+            st.markdown(_exit_watchlist_html(shown, lang), unsafe_allow_html=True)
+        else:
+            st.caption(i18n.t("exit.filter.empty", lang))
+
+
+def _exit_scale_html(info, ticker, lang):
+    """Price / DCF / approaching / exit on one line: grey up to where
+    Approaching starts, amber up to the exit price, red beyond it. The
+    values sit in a legend underneath, because on a C grade DCF and exit
+    are the same point."""
+    points = [("price", info["price"], "#ffffff"), ("dcf", info["dcf"], "#2dd4bf"),
+              ("approaching", info["approach_price"], "#fbbf24"),
+              ("exit", info["exit_price"], "#f87171")]
+    points = [p for p in points if p[1] is not None]
+    if info["exit_price"] is None:
+        return ""
+    low, high = min(p[1] for p in points) * 0.9, max(p[1] for p in points) * 1.05
+
+    def at(value):
+        return f"{(value - low) / (high - low) * 100:.2f}%"
+
+    approach, exit_at = at(info["approach_price"]), at(info["exit_price"])
+    marks = "".join(
+        f"<div style='position:absolute;left:{at(value)};top:{-6 if key == 'price' else -3}px;"
+        f"width:{4 if key == 'price' else 3}px;height:{24 if key == 'price' else 18}px;"
+        f"margin-left:-2px;background:{color};border-radius:2px;'></div>"
+        for key, value, color in reversed(points))  # price drawn last, on top
+    legend = "".join(
+        f"<span style='margin-right:16px;white-space:nowrap;'>"
+        f"<span style='display:inline-block;width:8px;height:8px;border-radius:2px;"
+        f"background:{color};margin-right:5px;'></span>{html.escape(i18n.t(f'exit.scale.{key}', lang))} "
+        f"<b style='color:#e6edf5;'>{_exit_money(value, ticker)}</b></span>"
+        for key, value, color in sorted(points, key=lambda p: p[1]))
+    return (
+        "<div style='position:relative;height:12px;border-radius:6px;margin:20px 0 14px;"
+        f"background:linear-gradient(to right,#334155 0 {approach},"
+        f"rgba(251,191,36,.45) {approach} {exit_at},rgba(248,113,113,.45) {exit_at} 100%);'>"
+        f"{marks}</div><div style='font-size:12px;color:#8aa0b8;line-height:1.9;'>{legend}</div>")
+
+
+def render_exit_box(info, ticker, lang="en"):
+    """The owner's exit point box, top of a researched company's Fair
+    Value section. `info`: an exit_points.evaluate() result plus
+    "uploaded_at", "source_file" and "archived_label"."""
+    if not info or not _cp_is_owner():
+        return
+    if info["exit_price"] is not None:
+        headline = i18n.t(
+            "exit.headline", lang, price=currency_format.format_money(info["exit_price"], ticker, decimals=2),
+            grade=info["grade"], word=i18n.t(f"exit.grade.{info['grade']}", lang),
+            multiple=info["multiple"])
+    else:
+        headline = i18n.t("exit.headline_none", lang)
+
+    when = exit_points.parse_time(info.get("uploaded_at"))
+    source = i18n.t("exit.date_unknown", lang) if when is None else (
+        f"{i18n.format_date_dmy(when, lang)} · {info.get('source_file') or i18n.t('exit.file_unknown', lang)}")
+    ratio = info["price_vs_iv"]
+    price_note = f"{html.escape(i18n.t('exit.scale.price', lang))} {_exit_money(info['price'], ticker)}"
+    if info.get("price_is_live"):
+        price_note += f" · {html.escape(i18n.t('exit.price_live_marker', lang))}"
+    unit = info.get("price_unit")
+    if unit and unit != "native":
+        price_note += f" · {html.escape(i18n.t(f'exit.unit.{unit}', lang))}"
+    tiles = (
+        (i18n.t("exit.tile.dcf", lang), _exit_money(info["dcf"], ticker), html.escape(source)),
+        (i18n.t("exit.tile.price_vs_dcf", lang), "—" if ratio is None else f"{ratio:,.2f}×", price_note),
+        (i18n.t("exit.tile.rise", lang), _exit_rise(info),
+         f"{html.escape(i18n.t('exit.tile.approach_from', lang))} "
+         f"{_exit_money(info['approach_price'], ticker)}"),
+    )
+    tiles_html = "".join(
+        "<div style='flex:1 1 170px;border:1px solid #1f3352;border-radius:10px;padding:10px 12px;'>"
+        f"<div style='font-size:11px;color:#8aa0b8;'>{html.escape(label)}</div>"
+        f"<div style='{_EXIT_MONO}font-size:19px;color:#e6edf5;margin:2px 0;'>{value}</div>"
+        f"<div style='font-size:11.5px;color:#8aa0b8;overflow-wrap:anywhere;'>{sub}</div></div>"
+        for label, value, sub in tiles)
+    st.markdown(
+        "<div class='sdd-card' style='margin:4px 0 16px;'>"
+        "<div style='display:flex;justify-content:space-between;align-items:flex-start;"
+        "flex-wrap:wrap;gap:10px;'>"
+        f"<div style='font-size:19px;font-weight:800;color:#e6edf5;'>{html.escape(headline)}</div>"
+        f"<div>{_exit_pill_html(info['status'], lang)}</div></div>"
+        f"{_exit_archived_html(info.get('archived_label'), lang)}"
+        f"<div style='display:flex;flex-wrap:wrap;gap:10px;margin-top:12px;'>{tiles_html}</div>"
+        f"{_exit_scale_html(info, ticker, lang)}"
+        "<div style='font-size:11.5px;color:#8aa0b8;line-height:1.6;margin-top:12px;'>"
+        f"{html.escape(i18n.t('exit.guide', lang))}</div></div>",
+        unsafe_allow_html=True)
+
+
+def render_section(sections, ticker, section_label, gate=None, lang="en", is_auto=True,
+                   exit_info=None):
     """
     Renders one COMPUTED section's full content (section-specific charts,
     then the colour-coded band-gauge grid, then the plain "other metrics"
@@ -1589,6 +1780,9 @@ def render_section(sections, ticker, section_label, gate=None, lang="en", is_aut
         own docstring), so it renders on both pages the same way. Both
         real call sites pass is_auto explicitly; the default here only
         matters to a future caller that forgets to.
+    exit_info: TASK 112 - the owner-only exit point box at the top of
+        Fair Value (see render_exit_box()). Research page only: ignored
+        whenever is_auto is True, whatever it holds.
     """
     section = (sections or {}).get(section_label)
     if not section:
@@ -1816,6 +2010,8 @@ def render_section(sections, ticker, section_label, gate=None, lang="en", is_aut
             if _wacc_caption_html:
                 st.markdown(_wacc_caption_html, unsafe_allow_html=True)
     elif section_label == "Fair Value":
+        if exit_info and not is_auto:
+            render_exit_box(exit_info, ticker, lang=lang)
         fig, used = _cp_valuation_methods_chart(ticker, section.get("valuation_methods", {}))
         if fig:
             sdd_plotly_chart(fig, config={"displayModeBar": False})

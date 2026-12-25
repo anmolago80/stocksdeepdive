@@ -42,6 +42,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import deep_dive_engine
 import build_compounder_data
+import exit_points
 import paywall_engine
 import email_auth
 import feedback_engine
@@ -5792,7 +5793,7 @@ def _render_compounder_admin_panel():
                 download_label_suffix = "for your own records" if using_volume else "to commit"
                 st.download_button(
                     f"Download compounder_data.json {download_label_suffix}",
-                    data=json.dumps(new_data, indent=1),
+                    data=json.dumps(build_compounder_data.without_owner_only(new_data), indent=1),
                     file_name="compounder_data.json",
                     mime="application/json",
                     key="cp_admin_download",
@@ -7868,7 +7869,53 @@ def _render_research_shelf(data, tickers, section_order, lang="en"):
                             st.rerun()
 
 
-def _render_research_detail(ticker, data, section_order, lang="en"):
+def _exit_nightly_price(snapshot):
+    """The usable Price in one snapshot_store.get_snapshot() result, or
+    None (no snapshot at all, or no real Price in it)."""
+    price = ((snapshot or {}).get("data") or {}).get("Price")
+    return price if isinstance(price, (int, float)) and price > 0 else None
+
+
+def _exit_rows(tickers, data):
+    """TASK 112 (owner-only): one exit_points.evaluate() result per
+    ticker, from `data` - whichever dataset the page is showing, live or
+    archived. Price comes from last night's scan (snapshot_store) where
+    available - the same stored price Deep Dive/snapshot pages already
+    show - with a live fundamentals_data.get_live_price() fallback ONLY
+    for a ticker that scan has never covered (at most one live call per
+    unscanned ticker per page load - this scales to hundreds of
+    researched companies without hundreds of live quote calls). Callers
+    check the owner first, so no other visitor's page load ever fetches
+    anything here."""
+    now = datetime.now(timezone.utc)
+    nightly_prices = {t: _exit_nightly_price(snapshot_store.get_snapshot(t)) for t in tickers}
+    live_needed = [t for t in tickers if nightly_prices[t] is None]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        live_prices = dict(zip(live_needed, pool.map(fundamentals_data.get_live_price, live_needed)))
+    rows = []
+    for t in tickers:
+        inputs = build_compounder_data.exit_inputs(data, t)
+        if nightly_prices[t] is not None:
+            price, is_live = nightly_prices[t], False
+        else:
+            price, is_live = live_prices.get(t), True
+        price, unit = exit_points.normalize_price_unit(price, inputs.get("workbook_price"))
+        rows.append({
+            "ticker": t, "uploaded_at": inputs["uploaded_at"], "source_file": inputs["source_file"],
+            "price_is_live": is_live, "price_unit": unit,
+            **exit_points.evaluate(inputs["grade"], inputs["dcf"], price, inputs["uploaded_at"], now),
+        })
+    return rows
+
+
+def _render_exit_watchlist(tickers, data, lang="en", archived_label=None):
+    if not compounder_ui._cp_is_owner():
+        return
+    rows = [{**row, "name": _rc_company_name(row["ticker"])} for row in _exit_rows(tickers, data)]
+    compounder_ui.render_exit_watchlist(rows, lang=lang, archived_label=archived_label)
+
+
+def _render_research_detail(ticker, data, section_order, lang="en", archived_label=None):
     """State 2 (ticker selected): back link, verdict-first header (name +
     sections pill + one caption), the author's own verdict as a highlighted
     block, up to 3 key numbers, the seven sections as chips (rendered via
@@ -8057,10 +8104,10 @@ def _render_research_detail(ticker, data, section_order, lang="en"):
                     ticker, _price_history_rows_for_trading_cost(ticker), lang=lang)
             else:
                 st.markdown(f"### {ticker} - {_cp_label}")
-                _render_cp_section(ticker, _cp_label, data)
+                _render_cp_section(ticker, _cp_label, data, archived_label=archived_label)
 
 
-def _render_cp_section(ticker, section_label, data):
+def _render_cp_section(ticker, section_label, data, archived_label=None):
     """
     Renders one Research-page section (Fundamentals / Value vs Book /
     Retained Earnings / Earnings Trends / Cost of Capital / Fair Value /
@@ -8133,6 +8180,7 @@ def _render_cp_section(ticker, section_label, data):
     # Fair Value stays paywalled here exactly as before (same gate text/key
     # as always) - render_section() applies it before drawing anything.
     gate = None
+    exit_info = None
     if section_label == "Fair Value":
         gate = (
             "Fair Value - full valuation methods breakdown",
@@ -8140,9 +8188,11 @@ def _render_cp_section(ticker, section_label, data):
             "exact inputs behind each one.",
             f"cp_fairvalue_{ticker}",
         )
+        if compounder_ui._cp_is_owner():  # TASK 112
+            exit_info = {**_exit_rows([ticker], data)[0], "archived_label": archived_label}
     compounder_ui.render_section(
         data["sections"], ticker, section_label, gate=gate,
-        lang=st.session_state.get("lang", "en"), is_auto=False,
+        lang=st.session_state.get("lang", "en"), is_auto=False, exit_info=exit_info,
     )
 
 
@@ -8192,6 +8242,7 @@ def page_research():
     # value in session_state persists whether or not it's re-instantiated
     # on a given run. The Model History page's "View" buttons still land
     # on "cp_snapshot_jump" (consumed inside the popover itself, one-shot).
+    _archived_label = None
     _snapshots = build_compounder_data.list_archived_snapshots()
     if _snapshots:
         _snap_labels = ["Current (latest rebuild)"] + [
@@ -8203,6 +8254,7 @@ def page_research():
             _snap_data = build_compounder_data.load_snapshot(_snap["path"])
             if _snap_data:
                 data = _snap_data
+                _archived_label = _snap["label"]
                 st.warning(
                     f"You're viewing an ARCHIVED snapshot ({_snap['label']}). "
                     "Numbers reflect the research workbook as of that date - "
@@ -8249,6 +8301,7 @@ def page_research():
 
     if ticker is None:
         st.query_params.pop("ticker", None)
+        _render_exit_watchlist(tickers, data, _rc_lang, _archived_label)
         _render_research_shelf(data, tickers, section_order, _rc_lang)
         _bump_page_view("research")
         return
@@ -8273,7 +8326,7 @@ def page_research():
     if blog_render.reddit_byline_visible(st.session_state.get("first_src")):
         st.markdown(blog_render.reddit_byline_html(ticker=ticker), unsafe_allow_html=True)
 
-    _render_research_detail(ticker, data, section_order, _rc_lang)
+    _render_research_detail(ticker, data, section_order, _rc_lang, _archived_label)
 
     # Mega-batch Part 36: once at the bottom of every public research
     # page view, regardless of which tab is open (_render_research_

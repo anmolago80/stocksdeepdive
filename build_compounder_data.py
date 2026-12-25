@@ -47,6 +47,7 @@ from openpyxl.utils import get_column_letter, column_index_from_string
 # two modules importing each other never deadlocks regardless of which
 # one a caller happens to import first.
 import auto_compounder_engine
+import exit_points
 import fundamentals_data
 
 DEFAULT_PATH = (
@@ -812,6 +813,14 @@ def _cp_normalize_header(text):
     return _cp_re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
+EXIT_GRADE_HEADER = "Exit grade"
+
+
+def _is_exit_grade_header(sheet_name, header_text):
+    return (sheet_name == "Company Potential"
+            and _cp_normalize_header(header_text) == _cp_normalize_header(EXIT_GRADE_HEADER))
+
+
 def _cp_header_letter_map(ws_c, sheet_name="Company Potential"):
     """Scan `sheet_name`'s own header rows (HEADER_ROWS[sheet_name]) once
     per build and return {normalized_header_text: [column_letters]} so
@@ -1238,6 +1247,8 @@ def build(path, anthropic_api_key=None):
                 continue
             if c == tcol:
                 continue  # skip the ticker column itself
+            if _is_exit_grade_header(sheet_name, header_text):
+                continue  # owner-only (TASK 112) - never an ordinary metric
 
             meta = METRIC_META.get((sheet_name, letter))
             if sheet_name == "Company Potential":
@@ -1515,13 +1526,19 @@ def build(path, anthropic_api_key=None):
     # "...LIMIT VALUE IS 8.5" and therefore never imported.
     _XL_ERRORS = ("#VALUE!", "#REF!", "#DIV/0!", "#N/A", "#NAME?", "#NULL!", "#NUM!")
 
-    def _cp_text(r, col):
+    def _cp_cell_text(r, col):
         v = ws_cp.cell(row=r, column=column_index_from_string(col)).value
         if isinstance(v, str):
             t = v.strip()
             if t and t not in _XL_ERRORS:
                 return t
         return None
+
+    def _cp_text(r, col):
+        # A field whose header has gone missing falls back to a fixed
+        # column letter, which could be where the owner's private "Exit
+        # grade" column now sits - never read it as a public answer.
+        return None if col in exit_grade_cols else _cp_cell_text(r, col)
 
     # Resolve every configured field to its CURRENT column once per build
     # (header text -> letter, falling back to the last-known letter with a
@@ -1532,6 +1549,22 @@ def build(path, anthropic_api_key=None):
     # showing up under the right label even if it moved. (build_warnings
     # itself is set up near the top of build() now - TASK 100/101.)
     header_map = _cp_header_letter_map(ws_cp_c)
+
+    # TASK 112: the owner's own quality grade, found by header text only
+    # (no fallback letter). Kept outside "sections" under its own private
+    # key, which only exit_inputs() below reads. No column, or no valid
+    # grade -> no entry at all.
+    exit_grade_cols = header_map.get(_cp_normalize_header(EXIT_GRADE_HEADER), [])
+    if exit_grade_cols:
+        if len(exit_grade_cols) > 1:
+            build_warnings.append(
+                f"Company Potential has {len(exit_grade_cols)} '{EXIT_GRADE_HEADER}' columns "
+                f"({', '.join(exit_grade_cols)}) - used {exit_grade_cols[0]}.")
+        exit_grades = {
+            tkr: grade for tkr, r in cp_rows.items()
+            if (grade := exit_points.normalize_grade(_cp_cell_text(r, exit_grade_cols[0])))}
+        if exit_grades:
+            out["owner_only"] = {"exit_grade": exit_grades}
 
     # Shared across all three tables (in declaration order) so that if the
     # same header text is duplicated, each field gets a distinct position
@@ -1891,6 +1924,38 @@ def company_last_updated_label(data, ticker):
     except (TypeError, KeyError, ValueError):
         return COMPANY_META_UNKNOWN
     return f"{meta.get('source_file') or 'unnamed file'} on {when}"
+
+
+# ---- Exit points (TASK 112) ----
+
+def exit_inputs(data, ticker):
+    """What one company's exit point is worked out from, out of whichever
+    dataset is passed in (live or an archived snapshot). Owner-only: the
+    one reader of the private grade, for callers that have already
+    checked the owner is looking.
+
+    "workbook_price" (TASK 112 Director fix, 25 Dec 2026): the same
+    column H the workbook's own "price" valuation method already reads
+    (VALUATION_METHOD_COLS["price"]) - exit_points.normalize_price_
+    unit()'s own reference point for detecting a pence/pounds mismatch
+    between the fetched price and this company's DCF (column P), both
+    typed in whatever unit the workbook used."""
+    data = data or {}
+    grades = (data.get("owner_only") or {}).get("exit_grade") or {}
+    methods = ((data.get("sections") or {}).get("Fair Value") or {}).get("valuation_methods") or {}
+    meta = (data.get("company_meta") or {}).get(ticker) or {}
+    return {
+        "grade": grades.get(ticker),
+        "dcf": (methods.get(ticker) or {}).get("dcf"),
+        "workbook_price": (methods.get(ticker) or {}).get("price"),
+        "uploaded_at": meta.get("uploaded_at"),
+        "source_file": meta.get("source_file"),
+    }
+
+
+def without_owner_only(data):
+    """`data` as it may leave the site in a download."""
+    return {k: v for k, v in (data or {}).items() if k != "owner_only"}
 
 
 ARCHIVE_DIR_NAME = "compounder_archive"
