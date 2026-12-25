@@ -1932,7 +1932,14 @@ def exit_inputs(data, ticker):
     """What one company's exit point is worked out from, out of whichever
     dataset is passed in (live or an archived snapshot). Owner-only: the
     one reader of the private grade, for callers that have already
-    checked the owner is looking."""
+    checked the owner is looking.
+
+    "workbook_price" (TASK 112 Director fix, 25 Dec 2026): the same
+    column H the workbook's own "price" valuation method already reads
+    (VALUATION_METHOD_COLS["price"]) - exit_points.normalize_price_
+    unit()'s own reference point for detecting a pence/pounds mismatch
+    between the fetched price and this company's DCF (column P), both
+    typed in whatever unit the workbook used."""
     data = data or {}
     grades = (data.get("owner_only") or {}).get("exit_grade") or {}
     methods = ((data.get("sections") or {}).get("Fair Value") or {}).get("valuation_methods") or {}
@@ -1940,6 +1947,7 @@ def exit_inputs(data, ticker):
     return {
         "grade": grades.get(ticker),
         "dcf": (methods.get(ticker) or {}).get("dcf"),
+        "workbook_price": (methods.get(ticker) or {}).get("price"),
         "uploaded_at": meta.get("uploaded_at"),
         "source_file": meta.get("source_file"),
     }

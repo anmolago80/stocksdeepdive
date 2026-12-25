@@ -7869,19 +7869,40 @@ def _render_research_shelf(data, tickers, section_order, lang="en"):
                             st.rerun()
 
 
+def _exit_nightly_price(snapshot):
+    """The usable Price in one snapshot_store.get_snapshot() result, or
+    None (no snapshot at all, or no real Price in it)."""
+    price = ((snapshot or {}).get("data") or {}).get("Price")
+    return price if isinstance(price, (int, float)) and price > 0 else None
+
+
 def _exit_rows(tickers, data):
     """TASK 112 (owner-only): one exit_points.evaluate() result per
     ticker, from `data` - whichever dataset the page is showing, live or
-    archived - and today's live price. Callers check the owner first, so
-    no other visitor's page load ever fetches these prices."""
+    archived. Price comes from last night's scan (snapshot_store) where
+    available - the same stored price Deep Dive/snapshot pages already
+    show - with a live fundamentals_data.get_live_price() fallback ONLY
+    for a ticker that scan has never covered (at most one live call per
+    unscanned ticker per page load - this scales to hundreds of
+    researched companies without hundreds of live quote calls). Callers
+    check the owner first, so no other visitor's page load ever fetches
+    anything here."""
     now = datetime.now(timezone.utc)
+    nightly_prices = {t: _exit_nightly_price(snapshot_store.get_snapshot(t)) for t in tickers}
+    live_needed = [t for t in tickers if nightly_prices[t] is None]
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        prices = list(pool.map(fundamentals_data.get_live_price, tickers))
+        live_prices = dict(zip(live_needed, pool.map(fundamentals_data.get_live_price, live_needed)))
     rows = []
-    for t, price in zip(tickers, prices):
+    for t in tickers:
         inputs = build_compounder_data.exit_inputs(data, t)
+        if nightly_prices[t] is not None:
+            price, is_live = nightly_prices[t], False
+        else:
+            price, is_live = live_prices.get(t), True
+        price, unit = exit_points.normalize_price_unit(price, inputs.get("workbook_price"))
         rows.append({
             "ticker": t, "uploaded_at": inputs["uploaded_at"], "source_file": inputs["source_file"],
+            "price_is_live": is_live, "price_unit": unit,
             **exit_points.evaluate(inputs["grade"], inputs["dcf"], price, inputs["uploaded_at"], now),
         })
     return rows

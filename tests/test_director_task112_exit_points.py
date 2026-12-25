@@ -581,6 +581,92 @@ check("[9a] empty diff against 8a5573a on all 8 engine files and research_snapsh
       engine_diff.returncode == 0 and engine_diff.stdout == ""
       and all(os.path.exists(os.path.join(REPO_ROOT, f)) for f in ENGINES))
 
+# ======================================================================
+print("\nPART 10: nightly-scan price (Director fix 25 Dec 2026), live fallback, scale")
+# ======================================================================
+import app
+import snapshot_store as ss
+
+fresh_volume()
+_T10 = ["SCANNED.AX", "UNSCANNED.AX"]
+_D10 = {"SCANNED.AX": 100.0, "UNSCANNED.AX": 100.0}
+_G10 = {"SCANNED.AX": "A", "UNSCANNED.AX": "A"}
+data10 = build(workbook(_T10, _D10, _G10))
+ss.save_snapshot("SCANNED.AX", "ASX200", {"Price": 150.0})
+# UNSCANNED.AX deliberately never saved -> snapshot_store.get_snapshot()
+# returns None for it.
+
+_live_calls = []
+
+
+def _fake_live_price(ticker):
+    _live_calls.append(ticker)
+    return 999.0  # a value the nightly price must never be confused with
+
+
+with mock.patch.object(app.fundamentals_data, "get_live_price", _fake_live_price):
+    rows10 = {r["ticker"]: r for r in app._exit_rows(_T10, data10)}
+
+check(f"[10a] nightly price used when present - got {rows10['SCANNED.AX']['price']}",
+      rows10["SCANNED.AX"]["price"] == 150.0 and rows10["SCANNED.AX"]["price_is_live"] is False)
+check("[10b] live fallback only for the unscanned ticker, marked live",
+      rows10["UNSCANNED.AX"]["price"] == 999.0 and rows10["UNSCANNED.AX"]["price_is_live"] is True
+      and _live_calls == ["UNSCANNED.AX"])
+
+# 200 companies, all but 3 already scanned -> at most 3 live calls.
+_T10b = [f"SC{i}.AX" for i in range(197)] + ["UX0.AX", "UX1.AX", "UX2.AX"]
+_D10b = {t: 100.0 for t in _T10b}
+_G10b = {t: "A" for t in _T10b}
+data10b = build(workbook(_T10b, _D10b, _G10b))
+for t in _T10b:
+    if not t.startswith("UX"):
+        ss.save_snapshot(t, "ASX200", {"Price": 150.0})
+_live_calls.clear()
+with mock.patch.object(app.fundamentals_data, "get_live_price", _fake_live_price):
+    rows10b = {r["ticker"]: r for r in app._exit_rows(_T10b, data10b)}
+check(f"[10c] 200 companies, 197 already scanned -> no live calls for the scanned ones, exactly "
+      f"3 for the unscanned - got {sorted(_live_calls)}",
+      sorted(_live_calls) == ["UX0.AX", "UX1.AX", "UX2.AX"]
+      and all(not rows10b[t]["price_is_live"] for t in _T10b if not t.startswith("UX")))
+
+# .L fixture: DCF and workbook price (column H) typed in PENCE; the
+# fetched price (nightly or live) comes back in POUNDS - a ~100x
+# mismatch the guard must correct (only the fetched price, never the
+# workbook's own DCF/price figures).
+_T10c = ["PENCE.L"]
+data10c = build(workbook(_T10c, {"PENCE.L": 165.0}, {"PENCE.L": "A"}))  # DCF = 165p
+data10c["sections"]["Fair Value"]["valuation_methods"]["PENCE.L"]["price"] = 110.0  # workbook price = 110p
+ss.save_snapshot("PENCE.L", "FTSE", {"Price": 1.70})  # fetched price = GBP 1.70 (~170p)
+rows10c = {r["ticker"]: r for r in app._exit_rows(_T10c, data10c)}
+# ratio = 1.70 / 110.0 = 0.0155, in [0.005, 0.02] -> x100 -> 170.0.
+# exit = 165 * 2.0 (A) = 330; 170 is Far (< approach_price 0.9*330=297).
+check(f"[10d] .L fixture: price converted pence<->pounds and the exit status is correct on the "
+      f"converted figure - got price={rows10c['PENCE.L']['price']}, "
+      f"unit={rows10c['PENCE.L']['price_unit']}, status={rows10c['PENCE.L']['status']}",
+      near(rows10c["PENCE.L"]["price"], 170.0) and rows10c["PENCE.L"]["price_unit"] == "mul100"
+      and rows10c["PENCE.L"]["status"] == ep.FAR)
+
+# AUD/USD fixture: ordinary same-unit ratio (no GBp-style mismatch) ->
+# no conversion at all.
+_T10d = ["OZCO.AX"]
+data10d = build(workbook(_T10d, {"OZCO.AX": 80.0}, {"OZCO.AX": "A"}))
+data10d["sections"]["Fair Value"]["valuation_methods"]["OZCO.AX"]["price"] = 75.0
+ss.save_snapshot("OZCO.AX", "ASX200", {"Price": 90.0})
+rows10d = {r["ticker"]: r for r in app._exit_rows(_T10d, data10d)}
+check(f"[10e] AUD/USD-style fixture (ordinary ratio, no pence/pounds mismatch) -> price unchanged, "
+      f"unit native - got price={rows10d['OZCO.AX']['price']}, unit={rows10d['OZCO.AX']['price_unit']}",
+      near(rows10d["OZCO.AX"]["price"], 90.0) and rows10d["OZCO.AX"]["price_unit"] == "native")
+
+# Direct unit tests of the pure guard itself.
+check("[10f] normalize_price_unit: ratio 100 (pence vs pounds) -> div100",
+      ep.normalize_price_unit(165.0, 1.65) == (1.65, "div100"))
+check("[10g] normalize_price_unit: ratio 0.01 (pounds vs pence) -> mul100",
+      ep.normalize_price_unit(1.65, 165.0) == (165.0, "mul100"))
+check("[10h] normalize_price_unit: ordinary ratio near 1 -> native, unchanged",
+      ep.normalize_price_unit(100.0, 95.0) == (100.0, "native"))
+check("[10i] normalize_price_unit: missing workbook_price -> native, unchanged",
+      ep.normalize_price_unit(100.0, None) == (100.0, "native"))
+
 print(f"\nTASK 112 RESULTS: {passed} passed, {failed} failed")
 if failed:
     print("SOME TASK 112 FIXTURES FAILED")

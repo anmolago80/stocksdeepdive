@@ -1612,12 +1612,16 @@ def _exit_watchlist_html(rows, lang):
         ticker = row["ticker"]
         name = f"{html.escape(row['name'])} " if row.get("name") else ""
         grade = f"{row['grade']} · {row['multiple']}×" if row["grade"] else "—"
+        price_cell = f"<span style='{_EXIT_MONO}white-space:nowrap;'>{_exit_money(row['price'], ticker)}" + (
+            f" <sup style='color:#fbbf24;'>{html.escape(i18n.t('exit.price_live_marker', lang))}</sup>"
+            if row.get("price_is_live") else "") + "</span>"
         body += "<tr>" + cell(
             f"{name}<span style='{_EXIT_MONO}font-weight:700;color:#e6edf5;'>"
             f"{html.escape(ticker)}</span>", "left") + cell(grade, "left") + "".join(
             cell(f"<span style='{_EXIT_MONO}white-space:nowrap;'>{value}</span>") for value in (
-                _exit_money(row["dcf"], ticker), _exit_money(row["exit_price"], ticker),
-                _exit_money(row["price"], ticker), _exit_rise(row))
+                _exit_money(row["dcf"], ticker), _exit_money(row["exit_price"], ticker))
+        ) + cell(price_cell) + cell(
+            f"<span style='{_EXIT_MONO}white-space:nowrap;'>{_exit_rise(row)}</span>"
         ) + cell(_exit_pill_html(row["status"], lang), "left") + "</tr>"
     return ("<div style='overflow-x:auto;'><table style='width:100%;border-collapse:collapse;"
             f"font-size:13px;color:#c3d1e0;'><thead><tr>{heads}</tr></thead>"
@@ -1700,10 +1704,15 @@ def render_exit_box(info, ticker, lang="en"):
     source = i18n.t("exit.date_unknown", lang) if when is None else (
         f"{i18n.format_date_dmy(when, lang)} · {info.get('source_file') or i18n.t('exit.file_unknown', lang)}")
     ratio = info["price_vs_iv"]
+    price_note = f"{html.escape(i18n.t('exit.scale.price', lang))} {_exit_money(info['price'], ticker)}"
+    if info.get("price_is_live"):
+        price_note += f" · {html.escape(i18n.t('exit.price_live_marker', lang))}"
+    unit = info.get("price_unit")
+    if unit and unit != "native":
+        price_note += f" · {html.escape(i18n.t(f'exit.unit.{unit}', lang))}"
     tiles = (
         (i18n.t("exit.tile.dcf", lang), _exit_money(info["dcf"], ticker), html.escape(source)),
-        (i18n.t("exit.tile.price_vs_dcf", lang), "—" if ratio is None else f"{ratio:,.2f}×",
-         f"{html.escape(i18n.t('exit.scale.price', lang))} {_exit_money(info['price'], ticker)}"),
+        (i18n.t("exit.tile.price_vs_dcf", lang), "—" if ratio is None else f"{ratio:,.2f}×", price_note),
         (i18n.t("exit.tile.rise", lang), _exit_rise(info),
          f"{html.escape(i18n.t('exit.tile.approach_from', lang))} "
          f"{_exit_money(info['approach_price'], ticker)}"),

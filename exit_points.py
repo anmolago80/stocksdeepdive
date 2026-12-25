@@ -67,6 +67,35 @@ def _at_least(price, level):
     return price >= level or math.isclose(price, level, rel_tol=1e-9)
 
 
+def normalize_price_unit(price, workbook_price):
+    """(adjusted_price, unit) - TASK 112 Director fix (25 Dec 2026): a
+    London (.L) or other sub-unit listing's workbook DCF/price (column
+    P/H) are typed in the listing's own minor unit (pence), while the
+    fetched price (snapshot_store/live) comes back in the major unit
+    (pounds) - a ~100x mismatch that would silently wreck the exit-
+    point comparison. The workbook's own figures (DCF, workbook price)
+    are NEVER adjusted - only the fetched price is, to match whichever
+    unit the workbook was typed in, by comparing price/workbook_price:
+      - in [50, 200]: price reads ~100x too BIG (pence) vs the
+        workbook's pounds -> divide by 100 ("div100").
+      - in [0.005, 0.02]: price reads ~100x too SMALL (pounds) vs the
+        workbook's pence -> multiply by 100 ("mul100").
+      - anything else (including a missing price or workbook_price,
+        or an ordinary same-unit ratio near 1): left unchanged -
+        "native", no guard fired.
+    `unit` is a plain key, not display text - compounder_ui.py maps it
+    to an i18n string for the exit box."""
+    price, workbook_price = _positive(price), _positive(workbook_price)
+    if price is None or workbook_price is None:
+        return price, "native"
+    ratio = price / workbook_price
+    if 50 <= ratio <= 200:
+        return price / 100, "div100"
+    if 0.005 <= ratio <= 0.02:
+        return price * 100, "mul100"
+    return price, "native"
+
+
 def evaluate(grade, dcf, price, uploaded_at, now):
     """Everything the display needs for one company. A figure that can't
     be worked out is None, never a stand-in number."""
