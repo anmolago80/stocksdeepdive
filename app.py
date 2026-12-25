@@ -35889,6 +35889,137 @@ def _render_temp_setback_108b_admin_test_panel():
         st.code(_temp_setback_108b_summary_text(_ts2_result), language=None)
 
 
+_TEMP_SETBACK_V2_DEFAULT_TICKERS = _TEMPORARY_SETBACK_ADMIN_DEFAULT_TICKERS
+
+
+def _temp_setback_v2_admin_run(tickers, as_of):
+    """TASK 115B (Director-directed, 25 Dec 2026, Part B item 7) -
+    "Temporary setback V2 - test as of date": temp_setback_v2_ai_
+    engine.run_as_of_test_v2()'s own real run (Step 1 as of `as_of`,
+    then the V2 AI using ONLY GDELT's own date-bounded search up to
+    that date - never current news). SAVES NOTHING LIVE (that
+    function's own docstring) - a pure preview tool, same posture as
+    every other admin 'as of' test on this page."""
+    import temp_setback_v2_ai_engine
+
+    results = temp_setback_v2_ai_engine.run_as_of_test_v2(tickers, as_of)
+    return {"results": results, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+
+
+def _temp_setback_v2_admin_summary_text(result):
+    lines = [f"Temporary Setback V2 'as of' admin run - {result['run_at_utc']} UTC"]
+    for ticker, entry in result["results"].items():
+        lines.append("")
+        lines.append(f"{ticker}:")
+        lines.append(f"  Step 1: {entry['step1'].get('overall')}")
+        if entry["step1"].get("overall") != "pass":
+            lines.append("  Step 2: not run (Step 1 did not pass)")
+            continue
+        if entry.get("searchable") is False:
+            lines.append(f"  Step 2: refused - {entry['step2'].get('error')}")
+            continue
+        step2 = entry.get("step2") or {}
+        if not step2.get("ok"):
+            lines.append(f"  Step 2: rejected - {step2.get('error')}")
+            continue
+        ai = step2["ai_output"]
+        lines.append(f"  Colour: {step2.get('colour_label')} ({step2.get('colour')})")
+        lines.append(f"  Trigger: {ai.get('trigger_sentence')} [{', '.join(ai.get('trigger_tags') or [])}]")
+        lines.append(f"  Scope: {ai.get('scope')} - {ai.get('scope_sentence')}")
+        lines.append(f"  Damage: {ai.get('damage_to_long_term_earnings')} - {ai.get('damage_sentence')}")
+        lines.append(f"  Can absorb: {ai.get('can_absorb_sentence')}")
+        lines.append(f"  Earning power: {ai.get('earning_power_sentence')}")
+        lines.append(f"  Precedent: {ai.get('precedent_sentence')}")
+        lines.append(f"  Verdict: {ai.get('verdict')} ({ai.get('confidence')})")
+        for s in (ai.get("recovery_signals") or []):
+            lines.append(f"    recovery signal: {s.get('signal')} - {s.get('expected_timing')}")
+        lines.append(f"  Permanent if: {ai.get('permanent_if')}")
+        lines.append(f"  Cost: ${step2.get('cost_usd') or 0:.4f}")
+    return "\n".join(lines)
+
+
+def _render_temp_setback_v2_admin_test_panel():
+    """Owner-only "Temporary setback V2 - test as of date" admin
+    section (TASK 115B, Director-directed, Part B item 7): ticker(s) +
+    an as-of date; runs Step 1 as of that date and the V2 AI using
+    ONLY news genuinely date-searchable as of that date (GDELT) -
+    refuses the AI call outright (never falls back to current news)
+    when GDELT itself can't be reached. Shows the full card + analysis
+    + colour + cost. Saves nothing to the live tab. Same two-step UI
+    conventions (date_input + ticker multi-input, button -> result in
+    session_state, copyable summary) as _render_temporary_setback_
+    admin_test_panel()/_render_temp_setback_108b_admin_test_panel()
+    above - no new interaction style invented for this panel."""
+    if not _is_owner_for_temporary_setback_admin():
+        return
+    import temp_setback_v2_ai_engine
+
+    st.markdown("### Temporary setback V2 - test as of date")
+    st.caption(
+        "Owner-only, on demand - runs Step 1 as of the chosen date, then (for anything that "
+        "passes) a REAL V2 AI call (Opus, full price, counted against the $"
+        f"{temp_setback_v2_ai_engine.TEMP_SETBACK_V2_MONTHLY_CAP_USD:.2f}/month cap - this month so "
+        f"far: ${temp_setback_v2_ai_engine.cost_this_month_usd():.4f}), using ONLY news GDELT can "
+        "genuinely search as of that date - never today's news. Saves nothing to the live tab. "
+        "Refuses while a nightly scan lock is held."
+    )
+    _tsv2_reason = _temporary_setback_admin_refusal_reason()
+    if _tsv2_reason:
+        st.info(_tsv2_reason)
+
+    _tsv2_tickers_raw = st.text_input(
+        "Tickers (comma-separated)", value=_TEMP_SETBACK_V2_DEFAULT_TICKERS, key="admin_tsv2_tickers_input",
+    )
+    _tsv2_as_of = st.date_input("As of", value=_date.today(), key="admin_tsv2_as_of_input")
+
+    if st.button("Show cost estimate", key="admin_tsv2_estimate_btn", disabled=bool(_tsv2_reason)):
+        st.session_state["_tsv2_pending"] = True
+
+    if st.session_state.get("_tsv2_pending"):
+        _tsv2_tickers = [t.strip() for t in _tsv2_tickers_raw.split(",") if t.strip()]
+        _tsv2_est_cost = temp_setback_v2_ai_engine.estimate_admin_run_cost_usd(len(_tsv2_tickers))
+        st.warning(
+            f"{len(_tsv2_tickers)} ticker(s) - worst-case cost estimate: ${_tsv2_est_cost:.2f} at Opus's "
+            "own full synchronous price (the run still stops at the "
+            f"${temp_setback_v2_ai_engine.TEMP_SETBACK_V2_MONTHLY_CAP_USD:.2f}/month cap regardless). "
+            "Confirm to actually run the 'as of' test."
+        )
+        if st.button("Confirm and run", key="admin_tsv2_confirm_btn", disabled=bool(_tsv2_reason)):
+            if not _is_owner_for_temporary_setback_admin():
+                st.error("This action isn't available.")
+            elif _temporary_setback_admin_refusal_reason():
+                st.warning(_temporary_setback_admin_refusal_reason())
+            else:
+                with st.spinner(f"Running the 'as of {_tsv2_as_of}' V2 test for {len(_tsv2_tickers)} ticker(s)..."):
+                    st.session_state["_tsv2_admin_result"] = _temp_setback_v2_admin_run(_tsv2_tickers, _tsv2_as_of)
+                del st.session_state["_tsv2_pending"]
+
+    _tsv2_result = st.session_state.get("_tsv2_admin_result")
+    if _tsv2_result:
+        st.caption(f"Last run: {_tsv2_result['run_at_utc']} UTC")
+        for ticker, entry in _tsv2_result["results"].items():
+            step1 = entry["step1"]
+            if step1.get("overall") != "pass":
+                st.info(f"{ticker}: Step 1 did not pass ({step1.get('overall')}) - V2 not run")
+                continue
+            if entry.get("searchable") is False:
+                st.error(f"{ticker}: {entry['step2'].get('error')}")
+                continue
+            step2 = entry.get("step2") or {}
+            if not step2.get("ok"):
+                st.error(f"{ticker}: rejected - {step2.get('error')}")
+                continue
+            ai = step2["ai_output"]
+            st.success(f"{ticker}: {step2.get('colour_label')} ({step2.get('colour')}) - "
+                       f"verdict {ai.get('verdict')} ({ai.get('confidence')}) - "
+                       f"cost ${step2.get('cost_usd') or 0:.4f}")
+            with st.expander(f"{ticker} full analysis"):
+                st.json(ai)
+
+        st.caption("Copyable summary for the Director:")
+        st.code(_temp_setback_v2_admin_summary_text(_tsv2_result), language=None)
+
+
 def _render_resubmit_pause_panel():
     """Resubmission pause toggle (3 Oct 2026, owner-directed) - owner-
     only. Flips top100_engine.set_resubmit_paused(), which holds back
@@ -39821,6 +39952,12 @@ def page_admin_dashboard():
         # panel()'s own docstring. Purely additive next to the 108A panel
         # above, which it never touches.
         _render_temp_setback_108b_admin_test_panel()
+
+        # --- TEMPORARY SETBACK V2 - TEST AS OF DATE admin test (TASK
+        # 115B, Director-directed, Part B item 7) - see _render_temp_
+        # setback_v2_admin_test_panel()'s own docstring. Purely additive
+        # next to the 108A/108B panels above, which it never touches.
+        _render_temp_setback_v2_admin_test_panel()
 
         # --- INCREMENTAL OPERATING MARGIN admin test (TASK 104, Director-
         # directed, 18 Dec 2026, standing admin-test-before-public rule) -

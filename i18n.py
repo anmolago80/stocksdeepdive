@@ -5156,6 +5156,39 @@ EN = {
         "only. This is not financial advice and not a recommendation to buy "
         "or sell any security."
     ),
+    # TASK 115B (Director-directed, 25 Dec 2026, Part B) - "Temporary
+    # setback V2". Extends the existing temp_setback.* namespace above
+    # rather than a fresh one - same convention TASK 108B/108C already
+    # established for this feature.
+    "temp_setback.v2.colour.green": "Big opportunity",
+    "temp_setback.v2.colour.light_green": "Opportunity",
+    "temp_setback.v2.colour.amber": "Watch",
+    "temp_setback.v2.colour.red": "Probably lasting",
+    "temp_setback.v2.verdict.temporary": "temporary",
+    "temp_setback.v2.verdict.lasting": "lasting",
+    "temp_setback.v2.verdict.unclear": "unclear",
+    "temp_setback.v2.confidence.high": "high",
+    "temp_setback.v2.confidence.medium": "medium",
+    "temp_setback.v2.confidence.low": "low",
+    "temp_setback.v2.verdict_label": "Verdict",
+    "temp_setback.v2.watch_label": "Watch",
+    "temp_setback.v2.open_full_analysis": "Open full analysis",
+    "temp_setback.v2.trigger_label": "Trigger",
+    "temp_setback.v2.scope_label": "Company-specific or wider",
+    "temp_setback.v2.damage_label": "Damage vs drop",
+    "temp_setback.v2.can_absorb_label": "Can the business absorb it",
+    "temp_setback.v2.earning_power_label": "Long-term earning power",
+    "temp_setback.v2.precedent_label": "Precedent",
+    "temp_setback.v2.recovery_signals_label": "What would signal recovery",
+    "temp_setback.v2.permanent_if_label": "Would become permanent if",
+    "temp_setback.v2.sources_label": "Sources",
+    "temp_setback.v2.also_in_top200": "Also in Top 200",
+    "temp_setback.v2.disclaimer": (
+        "A deeper AI analysis of this setback, from the same six checks plus dated public "
+        "headlines - the opportunity colour is computed by fixed rules from the AI's own "
+        "damage/verdict/confidence answers, never chosen by the AI itself. This is not "
+        "financial advice and not a recommendation to buy or sell any security."
+    ),
 }
 
 ES = {
@@ -9387,6 +9420,36 @@ ES = {
         "parece temporal, es comentario de IA a partir de titulares públicos "
         "fechados únicamente. Esto no es asesoramiento financiero ni una "
         "recomendación de compra o venta de ningún valor."
+    ),
+    "temp_setback.v2.colour.green": "Gran oportunidad",
+    "temp_setback.v2.colour.light_green": "Oportunidad",
+    "temp_setback.v2.colour.amber": "Vigilar",
+    "temp_setback.v2.colour.red": "Probablemente duradero",
+    "temp_setback.v2.verdict.temporary": "temporal",
+    "temp_setback.v2.verdict.lasting": "duradero",
+    "temp_setback.v2.verdict.unclear": "incierto",
+    "temp_setback.v2.confidence.high": "alta",
+    "temp_setback.v2.confidence.medium": "media",
+    "temp_setback.v2.confidence.low": "baja",
+    "temp_setback.v2.verdict_label": "Veredicto",
+    "temp_setback.v2.watch_label": "Vigilar",
+    "temp_setback.v2.open_full_analysis": "Ver análisis completo",
+    "temp_setback.v2.trigger_label": "Detonante",
+    "temp_setback.v2.scope_label": "Específico de la empresa o más amplio",
+    "temp_setback.v2.damage_label": "Daño vs caída",
+    "temp_setback.v2.can_absorb_label": "¿Puede la empresa absorberlo?",
+    "temp_setback.v2.earning_power_label": "Capacidad de ganancias a largo plazo",
+    "temp_setback.v2.precedent_label": "Precedente",
+    "temp_setback.v2.recovery_signals_label": "Qué señalaría la recuperación",
+    "temp_setback.v2.permanent_if_label": "Se volvería permanente si",
+    "temp_setback.v2.sources_label": "Fuentes",
+    "temp_setback.v2.also_in_top200": "También en el Top 200",
+    "temp_setback.v2.disclaimer": (
+        "Un análisis de IA más profundo de este contratiempo, a partir de los mismos seis "
+        "controles más titulares públicos fechados - el color de oportunidad se calcula con "
+        "reglas fijas a partir de las respuestas de daño/veredicto/confianza de la IA, nunca "
+        "elegido por la IA misma. Esto no es asesoramiento financiero ni una recomendación de "
+        "compra o venta de ningún valor."
     ),
 }
 

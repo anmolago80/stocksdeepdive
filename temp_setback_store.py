@@ -197,6 +197,73 @@ def _conn():
             conn.execute(_col_sql)
         except sqlite3.OperationalError:
             pass
+
+    # TASK 115B (Director-directed, 25 Dec 2026, Part B) - "Temporary
+    # setback V2": a SEPARATE explanation/headline/batch/refresh-run
+    # set of tables, own names, own columns - never touches a single
+    # V1 table/column above. Behind TEMP_SETBACK_V2_LIVE (default
+    # off); V1's own tables/behaviour are byte-for-byte unaffected
+    # whether or not these exist or are ever written to. "colour"/
+    # "colour_label" are the CODE-computed opportunity colour (temp_
+    # setback_v2_engine.compute_colour()'s own output) - stored
+    # alongside the AI's own fields so the tab/card can sort and badge
+    # without recomputing on every read.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_v2_explanations (
+            ticker TEXT PRIMARY KEY,
+            trigger_sentence TEXT,
+            trigger_tags_json TEXT,
+            scope TEXT,
+            damage_to_long_term_earnings TEXT,
+            can_absorb_sentence TEXT,
+            earning_power_sentence TEXT,
+            precedent_sentence TEXT,
+            verdict TEXT,
+            confidence TEXT,
+            recovery_signals_json TEXT,
+            permanent_if TEXT,
+            source_ids_json TEXT,
+            colour TEXT,
+            colour_label TEXT,
+            fall_pct REAL,
+            moat_score REAL,
+            cost_usd REAL,
+            last_good_at TEXT,
+            last_attempt_at TEXT,
+            last_attempt_ok INTEGER,
+            last_attempt_error TEXT,
+            price_at_refresh REAL,
+            period_end_used TEXT
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_v2_headlines (
+            ticker TEXT PRIMARY KEY,
+            headlines_json TEXT NOT NULL,
+            updated_at TEXT
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_v2_batch_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            batch_id TEXT NOT NULL,
+            contexts_json TEXT NOT NULL,
+            submitted_at TEXT NOT NULL
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS temp_setback_v2_refresh_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticker TEXT NOT NULL,
+            at TEXT NOT NULL,
+            ok INTEGER NOT NULL,
+            error TEXT,
+            headlines_used INTEGER,
+            cost_usd REAL,
+            model TEXT,
+            batch_id TEXT
+        )"""
+    )
     return conn
 
 
@@ -711,5 +778,221 @@ def yahoo_fallback_count_today():
         cur = conn.execute(
             "SELECT COUNT(*) FROM temp_setback_yahoo_fallback_log WHERE at >= datetime('now', '-1 day')")
         return int(cur.fetchone()[0] or 0)
+    finally:
+        conn.close()
+
+
+# ----------------------------------------------------------------------
+# TASK 115B (Director-directed, 25 Dec 2026, Part B) - "Temporary
+# setback V2". Same "public keeps reading the last good text"/"keep
+# the last good state untouched on a failed attempt" conventions as
+# V1's own save_explanation_attempt()/get_explanation() above - a
+# completely separate set of tables (see _conn()'s own comment), so
+# nothing here ever reads or writes a V1 row.
+# ----------------------------------------------------------------------
+
+def save_v2_headlines(ticker, headlines):
+    conn = _conn()
+    try:
+        conn.execute(
+            "INSERT INTO temp_setback_v2_headlines (ticker, headlines_json, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(ticker) DO UPDATE SET headlines_json = excluded.headlines_json, "
+            "updated_at = excluded.updated_at",
+            (ticker, json.dumps(headlines), _now_iso()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_v2_headlines(ticker):
+    conn = _conn()
+    try:
+        cur = conn.execute("SELECT headlines_json FROM temp_setback_v2_headlines WHERE ticker = ?", (ticker,))
+        row = cur.fetchone()
+        return json.loads(row[0]) if row else []
+    finally:
+        conn.close()
+
+
+_V2_EXPLANATION_COLUMNS = (
+    "trigger_sentence", "trigger_tags_json", "scope", "damage_to_long_term_earnings",
+    "can_absorb_sentence", "earning_power_sentence", "precedent_sentence", "verdict",
+    "confidence", "recovery_signals_json", "permanent_if", "source_ids_json",
+    "colour", "colour_label", "fall_pct", "moat_score", "cost_usd",
+)
+
+
+def save_v2_explanation_attempt(ticker, ok, good_fields=None, error=None):
+    """Same convention as save_explanation_attempt(): a successful
+    attempt overwrites every good field AND last_good_at; a failed
+    attempt touches only last_attempt_at/last_attempt_ok/last_attempt_
+    error, leaving the last good V2 analysis (if any) exactly as it
+    was. `good_fields` (when ok=True) may carry "price"/"period_end"
+    (-> price_at_refresh/period_end_used, TASK 115B's own reuse of
+    TASK 108E's event-driven refresh triggers) plus every column in
+    _V2_EXPLANATION_COLUMNS above - trigger_tags/recovery_signals are
+    JSON-encoded lists, everything else is stored as given."""
+    now = _now_iso()
+    conn = _conn()
+    try:
+        if ok:
+            gf = good_fields or {}
+            set_clause = ", ".join(f"{c} = excluded.{c}" for c in _V2_EXPLANATION_COLUMNS)
+            conn.execute(
+                "INSERT INTO temp_setback_v2_explanations "
+                "(ticker, trigger_sentence, trigger_tags_json, scope, damage_to_long_term_earnings, "
+                "can_absorb_sentence, earning_power_sentence, precedent_sentence, verdict, confidence, "
+                "recovery_signals_json, permanent_if, source_ids_json, colour, colour_label, fall_pct, "
+                "moat_score, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error, "
+                "price_at_refresh, period_end_used) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?) "
+                "ON CONFLICT(ticker) DO UPDATE SET "
+                f"{set_clause}, last_good_at = excluded.last_good_at, "
+                "last_attempt_at = excluded.last_attempt_at, last_attempt_ok = 1, last_attempt_error = NULL, "
+                "price_at_refresh = excluded.price_at_refresh, period_end_used = excluded.period_end_used",
+                (ticker, gf.get("trigger_sentence"), json.dumps(gf.get("trigger_tags") or []),
+                 gf.get("scope"), gf.get("damage_to_long_term_earnings"), gf.get("can_absorb_sentence"),
+                 gf.get("earning_power_sentence"), gf.get("precedent_sentence"), gf.get("verdict"),
+                 gf.get("confidence"), json.dumps(gf.get("recovery_signals") or []), gf.get("permanent_if"),
+                 json.dumps(gf.get("source_ids") or []), gf.get("colour"), gf.get("colour_label"),
+                 gf.get("fall_pct"), gf.get("moat_score"), gf.get("cost_usd"), now, now,
+                 gf.get("price"), gf.get("period_end")),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO temp_setback_v2_explanations (ticker, last_attempt_at, last_attempt_ok, "
+                "last_attempt_error) VALUES (?, ?, 0, ?) ON CONFLICT(ticker) DO UPDATE SET "
+                "last_attempt_at = excluded.last_attempt_at, last_attempt_ok = 0, "
+                "last_attempt_error = excluded.last_attempt_error",
+                (ticker, now, error),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_v2_explanation(ticker):
+    """Same shape family as get_explanation(), V2's own richer field
+    set - None if never attempted."""
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT trigger_sentence, trigger_tags_json, scope, damage_to_long_term_earnings, "
+            "can_absorb_sentence, earning_power_sentence, precedent_sentence, verdict, confidence, "
+            "recovery_signals_json, permanent_if, source_ids_json, colour, colour_label, fall_pct, "
+            "moat_score, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error, "
+            "price_at_refresh, period_end_used "
+            "FROM temp_setback_v2_explanations WHERE ticker = ?", (ticker,))
+        row = cur.fetchone()
+        if not row:
+            return None
+        (trigger_sentence, trigger_tags_json, scope, damage, can_absorb, earning_power, precedent,
+         verdict, confidence, recovery_signals_json, permanent_if, source_ids_json, colour,
+         colour_label, fall_pct, moat_score, cost_usd, last_good_at, last_attempt_at, last_attempt_ok,
+         last_attempt_error, price_at_refresh, period_end_used) = row
+        return {
+            "trigger_sentence": trigger_sentence, "trigger_tags": json.loads(trigger_tags_json or "[]"),
+            "scope": scope, "damage_to_long_term_earnings": damage, "can_absorb_sentence": can_absorb,
+            "earning_power_sentence": earning_power, "precedent_sentence": precedent, "verdict": verdict,
+            "confidence": confidence, "recovery_signals": json.loads(recovery_signals_json or "[]"),
+            "permanent_if": permanent_if, "source_ids": json.loads(source_ids_json or "[]"),
+            "colour": colour, "colour_label": colour_label, "fall_pct": fall_pct, "moat_score": moat_score,
+            "cost_usd": cost_usd, "last_good_at": last_good_at, "last_attempt_at": last_attempt_at,
+            "last_attempt_ok": bool(last_attempt_ok), "last_attempt_error": last_attempt_error,
+            "price_at_refresh": price_at_refresh, "period_end_used": period_end_used,
+        }
+    finally:
+        conn.close()
+
+
+def get_v2_explanations_many(tickers):
+    tickers = [t for t in (tickers or []) if t]
+    if not tickers:
+        return {}
+    return {t: e for t in tickers if (e := get_v2_explanation(t)) is not None}
+
+
+def passed_step2_v2_tickers():
+    """[ticker, ...] - every ticker with a last-GOOD V2 analysis on
+    file (V2's own analogue of passed_step2_tickers())."""
+    conn = _conn()
+    try:
+        cur = conn.execute("SELECT ticker FROM temp_setback_v2_explanations WHERE last_good_at IS NOT NULL")
+        return [r[0] for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def record_v2_refresh_run(ticker, ok, error=None, headlines_used=None, cost_usd=None, model=None, batch_id=None):
+    conn = _conn()
+    try:
+        conn.execute(
+            "INSERT INTO temp_setback_v2_refresh_runs (ticker, at, ok, error, headlines_used, cost_usd, "
+            "model, batch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (ticker, _now_iso(), 1 if ok else 0, error, headlines_used, cost_usd, model, batch_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def v2_last_refresh_run(ticker):
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT at, ok FROM temp_setback_v2_refresh_runs WHERE ticker = ? ORDER BY id DESC LIMIT 1",
+            (ticker,),
+        )
+        row = cur.fetchone()
+        return {"at": row[0], "ok": bool(row[1])} if row else None
+    finally:
+        conn.close()
+
+
+def v2_ingest_cost_last_n_days(days=30):
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT COALESCE(SUM(cost_usd), 0) FROM temp_setback_v2_refresh_runs "
+            "WHERE at >= datetime('now', ?)", (f"-{int(days)} days",))
+        return float(cur.fetchone()[0] or 0.0)
+    finally:
+        conn.close()
+
+
+def save_v2_batch_state(batch_id, contexts_by_ticker):
+    conn = _conn()
+    try:
+        conn.execute("DELETE FROM temp_setback_v2_batch_state")
+        conn.execute(
+            "INSERT INTO temp_setback_v2_batch_state (id, batch_id, contexts_json, submitted_at) "
+            "VALUES (1, ?, ?, ?)",
+            (batch_id, json.dumps(contexts_by_ticker), _now_iso()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_v2_batch_state():
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT batch_id, contexts_json, submitted_at FROM temp_setback_v2_batch_state WHERE id = 1")
+        row = cur.fetchone()
+        if not row:
+            return None
+        batch_id, contexts_json, submitted_at = row
+        return {"batch_id": batch_id, "contexts": json.loads(contexts_json), "submitted_at": submitted_at}
+    finally:
+        conn.close()
+
+
+def clear_v2_batch_state():
+    conn = _conn()
+    try:
+        conn.execute("DELETE FROM temp_setback_v2_batch_state")
+        conn.commit()
     finally:
         conn.close()

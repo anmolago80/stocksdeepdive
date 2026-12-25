@@ -124,6 +124,66 @@ def assessed_universe(log=print):
     return out
 
 
+def assessed_universe_v2(log=print):
+    """TASK 115B (Director-directed, 25 Dec 2026, Part B item 1) -
+    "Temporary setback V2"'s own universe: the SAME assessed_
+    universe() union above ("everything else on the Top 200 tabs
+    stays"), MINUS a Top 200 newcomer still in its own "waiting
+    period" - a TRUE newcomer (never scored under ANY rubric version
+    at all - top100_engine._true_newcomer_gated()'s own distinction
+    from a rubric-bump entrant) that hasn't yet held its pool slot for
+    NEWCOMER_PERSISTENCE_NIGHTS consecutive nightly selections (the
+    EXACT mechanism top100_render._shelf_status() already calls this
+    a newcomer "awaiting its first score" for - reused directly, not
+    re-derived).
+
+    Judgment call (documented, pinned by tests): this exclusion is
+    applied ONLY to a ticker whose SOLE reason for being in the
+    universe is pool membership (source_tabs is a subset of {"top_200",
+    "not_rated"} - a true newcomer in the pool is, by construction,
+    always "not_rated" too, since it has no score yet). A newcomer
+    that ALSO independently qualifies via quality_on_sale/near_cutoff/
+    rising_stars is kept, unaffected - those are each their own
+    separate eligibility route, with no newcomer-persistence concept
+    of their own, and the Director's own instruction is specifically
+    about "Top 200 newcomers", not about removing a ticker another
+    route already surfaces on its own merits. "Assess them once
+    through it": once a newcomer's own presence streak clears (or it
+    gets a rubric-bump score under any OTHER rubric), it simply stops
+    being gated here and is swept into the universe like any other
+    ticker on the very next nightly run - no separate "catch-up" logic
+    is needed beyond that, since nothing about its own eligibility
+    changes other than this one gate clearing."""
+    universe = assessed_universe(log=log)
+    try:
+        model = top100_engine.MODEL_TOP100
+        presence_map = top100_store.pool_presence_map(list(universe.keys()))
+    except Exception as e:
+        log(f"[temp_setback_v2] assessed_universe_v2: presence lookup failed, "
+            f"no newcomer exclusion applied this run: {e}")
+        return universe
+
+    gated = set()
+    for ticker in universe:
+        try:
+            if top100_engine._true_newcomer_gated(ticker, model, presence_map):
+                gated.add(ticker)
+        except Exception:
+            continue
+
+    out = {}
+    skipped = []
+    for ticker, entry in universe.items():
+        if ticker in gated and set(entry["source_tabs"]) <= {"top_200", "not_rated"}:
+            skipped.append(ticker)
+            continue
+        out[ticker] = entry
+    if skipped:
+        log(f"[temp_setback_v2] assessed_universe_v2: {len(skipped)} Top 200 newcomer(s) "
+            f"still in their waiting period skipped: {', '.join(sorted(skipped))}")
+    return out
+
+
 def _weekly_raw_closes_as_price_rows(weekly_raw_closes):
     """TASK 108B Director fix (23 Dec 2026): temp_setback_store.
     get_weekly_raw_closes_many()'s own ascending [(week_ending_date,

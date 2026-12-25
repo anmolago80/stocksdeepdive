@@ -39,6 +39,27 @@ def _truthy(v):
 
 TEMP_SETBACK_PUBLIC = _truthy(os.environ.get("TEMP_SETBACK_PUBLIC"))
 
+# TASK 115B (Director-directed, 25 Dec 2026, Part B item 6) - "Temporary
+# setback V2" display switches, same unset/false=owner-only convention
+# as TEMP_SETBACK_PUBLIC above:
+#   TEMP_SETBACK_V2_LIVE   - read by temp_setback_v2_ai_engine.ai_live(),
+#                            not here - gates the real scheduled AI
+#                            call. This module only ever SHOWS a V2
+#                            analysis that already exists on file, so it
+#                            re-reads the same env var independently
+#                            (same split as TEMP_SETBACK_AI_LIVE/this
+#                            module's own TEMP_SETBACK_PUBLIC above) -
+#                            "off" here means even an existing V2 row
+#                            is never shown, matching "until the owner
+#                            switches it on, the nightly job keeps the
+#                            current display" (V2's OWN display, not
+#                            merely its own AI calls, stays off too).
+#   TEMP_SETBACK_V2_PUBLIC - unset/false: the V2 card/full analysis is
+#                            owner-only, same "owner always sees it"
+#                            rule as every other *_PUBLIC switch here.
+TEMP_SETBACK_V2_LIVE = _truthy(os.environ.get("TEMP_SETBACK_V2_LIVE"))
+TEMP_SETBACK_V2_PUBLIC = _truthy(os.environ.get("TEMP_SETBACK_V2_PUBLIC"))
+
 CAUSE_TYPES = ("leadership_change", "acquisition", "legal_regulatory", "one_off_cost",
                "market_fear", "cyclical_dip")
 SOURCE_TAB_KEYS = ("top_200", "quality_on_sale", "near_cutoff", "rising_stars")
@@ -119,6 +140,127 @@ def passed_both_steps(tickers=None):
     return sorted(both)
 
 
+def _v2_visible_to_current_viewer():
+    """TASK 115B (Part B item 6): the V2 card is shown only when the
+    switch itself is live AND (TEMP_SETBACK_V2_PUBLIC is on OR the
+    current viewer is the owner) - "owner always sees it" rule, same
+    shape as TEMP_SETBACK_PUBLIC's own check in card_box_html()
+    below."""
+    return TEMP_SETBACK_V2_LIVE and (TEMP_SETBACK_V2_PUBLIC or _is_owner())
+
+
+_V2_COLOUR_BADGE_STYLE = {
+    "green": ("#0f3d24", "#1f6f43", "#4ade80"),
+    "light_green": ("#133a26", "#2f8f5b", "#86efac"),
+    "amber": ("#3a2f0f", "#8a6d1a", "#fbbf24"),
+    "red": ("#3a1414", "#8a2a2a", "#f87171"),
+}
+
+
+def _v2_colour_badge_html(colour, colour_label):
+    bg, border, fg = _V2_COLOUR_BADGE_STYLE.get(colour, ("#1a2333", "#2a3f63", "#7f95b3"))
+    return (
+        f"<span style='background:{bg};border:1px solid {border};color:{fg};"
+        "border-radius:6px;padding:1px 8px;font-weight:700;font-size:11px;"
+        f"display:inline-block;'>{html.escape(colour_label or '')}</span>"
+    )
+
+
+def _v2_in_top200(ticker):
+    try:
+        import top100_store
+        return any(r.get("ticker") == ticker for r in
+                   top100_store.current_pool() + top100_store.current_asx_extension())
+    except Exception:
+        return False
+
+
+def v2_card_html(ticker, lang, company_name=None):
+    """TASK 115B (Part B item 6) - the V2 card: colour badge + label,
+    line 1 (fall · trigger · damage), line 2 (company vs industry/
+    peers/market numbers), line 3 (verdict + confidence + the
+    colour's own watch/opportunity text), a "Badge: Also in Top 200"
+    marker when applicable. Returns "" when there is no V2 analysis
+    for this ticker, or V2 isn't visible to the current viewer -
+    callers fall back to the V1 box in that case (see card_box_html()
+    below)."""
+    explanation = temp_setback_store.get_v2_explanation(ticker)
+    if not explanation:
+        return ""
+    colour, colour_label = explanation.get("colour"), explanation.get("colour_label")
+    fall_pct = explanation.get("fall_pct")
+    fall_text = f"-{abs(fall_pct):.0f}% " if fall_pct is not None else ""
+    trigger = explanation.get("trigger_sentence") or ""
+    damage = explanation.get("damage_to_long_term_earnings") or ""
+    verdict = explanation.get("verdict") or ""
+    confidence = explanation.get("confidence") or ""
+    verdict_label = _t(f"temp_setback.v2.verdict.{verdict}", lang) if verdict else ""
+    confidence_label = _t(f"temp_setback.v2.confidence.{confidence}", lang) if confidence else ""
+
+    line1 = " \u00b7 ".join(p for p in (fall_text.strip(), trigger, damage) if p)
+    line3 = f"{_t('temp_setback.v2.verdict_label', lang)}: {verdict_label} ({confidence_label})"
+    if colour in ("amber",):
+        line3 += f" \u00b7 {_t('temp_setback.v2.watch_label', lang)}"
+
+    badge = (
+        f"<span style='margin-left:6px;color:#fbbf24;font-size:10.5px;'>"
+        f"\u2b50 {html.escape(_t('temp_setback.v2.also_in_top200', lang))}</span>"
+        if _v2_in_top200(ticker) else ""
+    )
+
+    return (
+        "<div style='margin-top:6px;font-size:12.5px;color:#c6d3e6;border:1px solid #2a3f63;"
+        "border-radius:8px;padding:8px 10px;background:#0f1a2e;'>"
+        f"<div>{_v2_colour_badge_html(colour, colour_label)}{badge}</div>"
+        f"<div style='margin-top:4px;'>{html.escape(line1)}</div>"
+        f"<div style='margin-top:2px;color:#8aa0b8;'>{html.escape(line3)}</div>"
+        "</div>"
+    )
+
+
+def v2_full_analysis_html(ticker, lang):
+    """Part B item 6's own "Open full analysis" expansion - the five
+    answers, precedent, permanent-if, recovery signals and dated
+    sources (with links, resolved against temp_setback_v2_headlines).
+    "" if there is no V2 analysis on file."""
+    explanation = temp_setback_store.get_v2_explanation(ticker)
+    if not explanation:
+        return ""
+    headlines_by_id = {h["id"]: h for h in (temp_setback_store.get_v2_headlines(ticker) or [])}
+    sources_html = "".join(
+        f"<li><a href='{html.escape(h.get('link') or '#')}' target='_blank' rel='noopener'>"
+        f"{html.escape(h.get('title') or h['id'])}</a> ({html.escape(h.get('date') or '')})</li>"
+        for sid in (explanation.get("source_ids") or [])
+        if (h := headlines_by_id.get(sid))
+    )
+    recovery_html = "".join(
+        f"<li>{html.escape(s.get('signal', ''))} \u2014 {html.escape(s.get('expected_timing', ''))}</li>"
+        for s in (explanation.get("recovery_signals") or []) if isinstance(s, dict)
+    )
+    rows = [
+        (_t("temp_setback.v2.trigger_label", lang), explanation.get("trigger_sentence")),
+        (_t("temp_setback.v2.scope_label", lang), explanation.get("scope")),
+        (_t("temp_setback.v2.can_absorb_label", lang), explanation.get("can_absorb_sentence")),
+        (_t("temp_setback.v2.earning_power_label", lang), explanation.get("earning_power_sentence")),
+        (_t("temp_setback.v2.precedent_label", lang), explanation.get("precedent_sentence")),
+        (_t("temp_setback.v2.permanent_if_label", lang), explanation.get("permanent_if")),
+    ]
+    body = "".join(
+        f"<div style='margin-top:4px;'><b>{html.escape(label)}:</b> {html.escape(value or '')}</div>"
+        for label, value in rows
+    )
+    return (
+        "<div style='margin-top:6px;font-size:12.5px;color:#c6d3e6;'>"
+        f"{body}"
+        f"<div style='margin-top:4px;'><b>{html.escape(_t('temp_setback.v2.recovery_signals_label', lang))}:"
+        f"</b><ul>{recovery_html}</ul></div>"
+        f"<div style='margin-top:4px;'><b>{html.escape(_t('temp_setback.v2.sources_label', lang))}:"
+        f"</b><ul>{sources_html}</ul></div>"
+        f"<div style='margin-top:6px;color:#8aa0b8;'>{html.escape(_t('temp_setback.v2.disclaimer', lang))}</div>"
+        "</div>"
+    )
+
+
 def card_box_html(ticker, lang):
     """The card box every Top 200 page card shows below its own
     headwind line - "Temporary setback: <cause> · <what would make it
@@ -129,7 +271,19 @@ def card_box_html(ticker, lang):
     simply isn't drawn) when TEMP_SETBACK_PUBLIC is off and the current
     viewer isn't the owner - "Owner sees everything" per the Director's
     own instruction, read fresh here rather than threaded through every
-    caller."""
+    caller.
+
+    TASK 115B (Part B item 6): "the Top 200 commentary is never
+    repeated" - when a V2 analysis exists for this ticker AND V2 is
+    visible to the current viewer, the V2 card REPLACES this V1 box
+    entirely (never both). V1's own box (below) is otherwise byte-for-
+    byte unchanged - a ticker with no V2 analysis, or when V2 isn't
+    visible (switch off, or owner-only and viewer isn't the owner),
+    always falls back to it, exactly as before this task."""
+    if _v2_visible_to_current_viewer():
+        v2_html = v2_card_html(ticker, lang)
+        if v2_html:
+            return v2_html
     if not TEMP_SETBACK_PUBLIC and not _is_owner():
         return ""
     prefix = html.escape(_t("temp_setback.box_prefix", lang))
@@ -221,12 +375,49 @@ def _entry_card_html(entry, lang):
     )
 
 
+def v2_passed_entries():
+    """[(ticker, explanation), ...] - every ticker with a V2 analysis
+    on file, sorted green -> light green -> amber -> red, biggest fall
+    first within each colour (Part B item 5's own tab-sort rule)."""
+    import temp_setback_v2_engine as v2e
+    rows = [(t, temp_setback_store.get_v2_explanation(t)) for t in temp_setback_store.passed_step2_v2_tickers()]
+    rows = [(t, e) for t, e in rows if e]
+    rows.sort(key=lambda te: (v2e.COLOUR_SORT_ORDER.get(te[1].get("colour"), 9),
+                               -abs(te[1].get("fall_pct") or 0)))
+    return rows
+
+
+def render_v2_section(lang="en"):
+    """TASK 115B (Part B item 6) - an ADDITIVE section shown above the
+    V1 tab body below, ONLY when _v2_visible_to_current_viewer() - V1's
+    own rendering beneath this is completely untouched either way."""
+    import streamlit as st
+    rows = v2_passed_entries()
+    if not rows:
+        return
+    st.caption(_t("temp_setback.v2.disclaimer", lang))
+    for ticker, explanation in rows:
+        st.markdown(v2_card_html(ticker, lang), unsafe_allow_html=True)
+        with st.expander(f"{ticker} \u2013 {_t('temp_setback.v2.open_full_analysis', lang)}"):
+            st.markdown(v2_full_analysis_html(ticker, lang), unsafe_allow_html=True)
+
+
 def render_tab(lang="en"):
     """The "Temporary setback" tab body: filters (source tab, universe,
     cause type), the passed-both-steps list sorted by price fall, and
-    the Director's own exact empty-state text when there is none."""
+    the Director's own exact empty-state text when there is none.
+
+    TASK 115B (Part B item 6): render_v2_section() above is purely
+    ADDITIVE - called first, before any V1 logic below, and only ever
+    draws anything when _v2_visible_to_current_viewer() - every line
+    from here down is byte-for-byte what this function already was
+    before this task, so V2 off (or owner-only with a non-owner
+    viewer) leaves this tab's own V1 behaviour completely unchanged."""
     import streamlit as st
     import peer_context
+
+    if _v2_visible_to_current_viewer():
+        render_v2_section(lang)
 
     st.caption(_t("temp_setback.subtitle", lang))
     entries = passed_entries(lang)

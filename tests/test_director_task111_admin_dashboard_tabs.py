@@ -169,8 +169,21 @@ _keys_after = sorted(_re.findall(r'key="[^"]*"|key=[a-zA-Z_][a-zA-Z0-9_.()]*', _
 _new_keys = [k for k in _keys_after if k not in _keys_before]
 _lost_keys = [k for k in _keys_before if k not in _keys_after]
 check("[4a] no key= value was lost by the reorg", _lost_keys == [])
-check("[4b] the only NEW key= is the tab selector's own ('admin_dashboard_tab')",
-      _new_keys == ['key="admin_dashboard_tab"'])
+# TASK 115B (Director-directed, 25 Dec 2026, Part B, deliberate/
+# documented update - not a silent workaround): a NEW admin panel
+# ("Temporary setback V2 - test as of date") was added after the
+# reorg commit's own snapshot, with its own 4 new widget key=
+# values - expected and intentional, same reasoning as the tab
+# selector's own single new key this check already accounted for.
+_EXPECTED_NEW_KEYS_SINCE_REORG = sorted([
+    'key="admin_dashboard_tab"',
+    'key="admin_tsv2_tickers_input"', 'key="admin_tsv2_as_of_input"',
+    'key="admin_tsv2_estimate_btn"', 'key="admin_tsv2_confirm_btn"',
+])
+check("[4b] the only NEW key= values are the tab selector's own ('admin_dashboard_tab') plus "
+      "TASK 115B's own new 'Temporary setback V2' admin panel widgets - got "
+      f"{_new_keys}",
+      _new_keys == _EXPECTED_NEW_KEYS_SINCE_REORG)
 
 # ======================================================================
 # PART 5: owner-only gate unconditional, before the tab selector.

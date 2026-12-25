@@ -2682,6 +2682,56 @@ def _run_temp_setback_ai_job_if_due(state, now, log, log_error=None):
         _release_job_lock("temp_setback_ai")
 
 
+def _run_temp_setback_v2_ai_job_if_due(state, now, log, log_error=None):
+    """TASK 115B (Director-directed, 25 Dec 2026, Part B) - "Temporary
+    setback V2"'s own nightly AI job (temp_setback_v2_ai_engine.
+    run_nightly_ai_job()). SAME trigger-due gate as V1's own Step 2
+    job above (_temp_setback_ai_trigger_due() - "today's Step 1 has
+    itself already completed today", reused directly rather than a
+    second copy, since V2 depends on the EXACT same Step 1 completion
+    V1 does) and the SAME once-a-day attempts cap shape, but its OWN
+    state keys (temp_setback_v2_ai_attempts/last_temp_setback_v2_ai_
+    date) and its OWN lock ("temp_setback_v2_ai") - never colliding
+    with V1's own job, or counting against its own daily attempt
+    budget. Safe to call every tick even with TEMP_SETBACK_V2_LIVE
+    off - run_nightly_ai_job() itself is a no-op in that case (poll
+    finds no batch state, submit refuses) - "V2 off -> nightly
+    unchanged" is therefore true by construction, not by this
+    function skipping the call."""
+    log_error = log_error or log
+    if not _temp_setback_ai_trigger_due(state, now):
+        return
+    today = now.strftime("%Y-%m-%d")
+    _temp_setback_v2_ai_attempts = state.get("temp_setback_v2_ai_attempts", {})
+    _n_temp_setback_v2_ai_today = _temp_setback_v2_ai_attempts.get(today, 0)
+    if _n_temp_setback_v2_ai_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Temporary Setback V2 AI for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
+    if not _acquire_job_lock("temp_setback_v2_ai", log):
+        log("[scheduler] Temporary Setback V2 AI job skipped - another process already holds the lock")
+        return
+    try:
+        state = _load_state()
+        state["temp_setback_v2_ai_attempts"] = {today: _n_temp_setback_v2_ai_today + 1}
+        _save_state(state)
+        _mark_job_started("temp_setback_v2_ai", today, datetime.now(timezone.utc))
+        import temp_setback_v2_ai_engine
+        log(f"[scheduler] Temporary Setback V2 AI job due for {today} "
+            f"[attempt {_n_temp_setback_v2_ai_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
+        _record_job("temp_setback_v2_ai", log,
+                    lambda lg: temp_setback_v2_ai_engine.run_nightly_ai_job(now=now, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_temp_setback_v2_ai_date"] = today
+        _save_state(state)
+        _clear_job_started("temp_setback_v2_ai")
+    except Exception as e:
+        log_error(f"[scheduler] Temporary Setback V2 AI job failed: {e}")
+    finally:
+        _release_job_lock("temp_setback_v2_ai")
+
+
 def _industries_trigger_due(state, now):
     """TASK 107 (Industries, 19 Dec 2026): True on the first tick
     at/after the most recent Saturday 23:00 UTC checkpoint, if this
@@ -5726,6 +5776,12 @@ def _loop(log):
                 # and _run_temp_setback_ai_job_if_due()'s own docstrings.
                 _run_temp_setback_job_if_due(state, now, log, log_error=_log_error)
                 _run_temp_setback_ai_job_if_due(state, now, log, log_error=_log_error)
+
+                # TASK 115B (Director-directed, 25 Dec 2026, Part B) -
+                # "Temporary setback V2"'s own nightly AI job - see
+                # _run_temp_setback_v2_ai_job_if_due()'s own docstring.
+                # A no-op end to end while TEMP_SETBACK_V2_LIVE is off.
+                _run_temp_setback_v2_ai_job_if_due(state, now, log, log_error=_log_error)
 
                 # Top 100 Commit 2 (25 Sep 2026, owner-reported): hourly
                 # poll for a pending AI-scoring batch, independent of

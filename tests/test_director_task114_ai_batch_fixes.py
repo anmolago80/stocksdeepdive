@@ -51,6 +51,7 @@ import industries_config as ic
 import industries_store as istore
 import temp_setback_ai_engine as tsa
 import temp_setback_store as tss
+import temp_setback_v2_ai_engine as tsv2
 import top100_engine as t100
 
 _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -81,6 +82,12 @@ _ALL_SCHEMAS = {
     "commodities": ce._RESPONSE_SCHEMA,
     "industries": ia._RESPONSE_SCHEMA,
     "temp_setback": tsa._RESPONSE_SCHEMA,
+    # TASK 115B (Director-directed, 25 Dec 2026, Part B, deliberate/
+    # documented addition - not a silent gap): "Temporary setback V2"'s
+    # own, separate schema (temp_setback_v2_ai_engine.py) - a brand
+    # new output_config call site this audit's own generic walker
+    # picks up automatically, same as every schema already here.
+    "temp_setback_v2": tsv2._RESPONSE_SCHEMA,
     "top100 (schema_mode=legacy)": t100._response_schema(schema_mode="legacy"),
     "top100 (schema_mode=ticker_first)": t100._response_schema(schema_mode="ticker_first"),
 }
@@ -92,10 +99,15 @@ for name, schema in _ALL_SCHEMAS.items():
           not violations)
 
 # Guard against a FUTURE schema anywhere in the repo skipping this -
-# every output_config usage in the repo is exactly these four call
-# sites (grepped once, pinned here so a fifth one silently appearing
+# every output_config usage in the repo was exactly four call sites at
+# TASK 114 (grepped once, pinned here so a NEW one silently appearing
 # without this test file being updated is itself a finding, not a
-# silent gap).
+# silent gap). TASK 115B (Director-directed, 25 Dec 2026, Part B,
+# deliberate/documented update, not a silent workaround) added a
+# genuine fifth: temp_setback_v2_ai_engine.py's own new schema, now
+# itself included in _ALL_SCHEMAS above and covered by this same
+# audit - the count below is updated to 5 to match, not loosened to
+# "at least 4".
 _grep = subprocess.run(
     ["grep", "-rl", "output_config", "--include=*.py", "."],
     cwd=_repo_root, capture_output=True, text=True,
@@ -104,10 +116,10 @@ _output_config_files = {
     f.strip() for f in _grep.stdout.splitlines()
     if not f.strip().startswith("./tests/")
 }
-check(f"[1-inventory] output_config appears in exactly the 4 known files - got {_output_config_files}",
+check(f"[1-inventory] output_config appears in exactly the 5 known files - got {_output_config_files}",
       _output_config_files == {
           "./commodities_engine.py", "./industries_ai_engine.py",
-          "./temp_setback_ai_engine.py", "./top100_engine.py",
+          "./temp_setback_ai_engine.py", "./temp_setback_v2_ai_engine.py", "./top100_engine.py",
       })
 
 

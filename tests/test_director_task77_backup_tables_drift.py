@@ -205,14 +205,16 @@ check("BACKUP_TABLES['HISTORY'] is exactly the Director's named set",
       set(dbe.BACKUP_TABLES["HISTORY"]) == _HISTORY_EXPECTED)
 check("BACKUP_TABLES['AI'] contains top100_scores plus TASK 105's own commodities "
       "driver/label/commentary/log tables, TASK 107's own industries label/driver/"
-      "explanation/refresh-run tables, and TASK 108B's own temp_setback explanation/"
-      "refresh-run tables",
+      "explanation/refresh-run tables, TASK 108B's own temp_setback explanation/"
+      "refresh-run tables, and TASK 115B's own (Director-directed, 25 Dec 2026, Part "
+      "B, deliberate/documented addition) temp_setback_v2 explanation/refresh-run tables",
       set(dbe.BACKUP_TABLES["AI"]) == {
           "top100_scores", "commodities_drivers", "commodities_label_state",
           "commodities_commentary", "commodities_change_log", "commodities_refresh_runs",
           "industries_current", "industries_label_log",
           "industries_drivers", "industries_explanations", "industries_refresh_runs",
           "temp_setback_explanations", "temp_setback_refresh_runs",
+          "temp_setback_v2_explanations", "temp_setback_v2_refresh_runs",
       })
 
 _ANALYTICS_EXPECTED = {
