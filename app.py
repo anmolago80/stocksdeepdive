@@ -38674,1233 +38674,1719 @@ def page_admin_dashboard():
         "per-visitor identifiers, no browsing trails are ever stored."
     )
 
-    # --- SITE PULSE - LAST 7 DAYS -----------------------------------
-    st.markdown("### Site pulse - last 7 days")
-    try:
-        _pulse = admin_metrics_store.pulse_7d()
-    except Exception:
-        _pulse = {}
-    _req = _pulse.get("requests", {"current": 0, "previous": None})
-    # "—" when no prior-week data exists yet (e.g. the first week or two
-    # after this counter shipped - see pulse_7d()'s own docstring for why
-    # that's distinguishable from "genuinely zero requests last week"),
-    # per the instruction's own "deltas render '—' when no prior-week
-    # data exists yet - first weeks must render gracefully" rule.
-    if _req.get("previous") is None:
-        _req_delta = "—"
-    elif _req["previous"] == 0:
-        _req_delta = "new" if _req["current"] else "—"
-    else:
-        _req_delta = f"{(_req['current'] - _req['previous']) / _req['previous'] * 100:+.0f}%"
-    try:
-        _signup_stats = email_auth.signup_stats()
-    except Exception:
-        _signup_stats = {"last_7_days": 0}
-    try:
-        _new_prev = email_auth.signups_in_window(13, 6)
-    except Exception:
-        _new_prev = 0
-    _new_cur = _signup_stats.get("last_7_days", 0)
-    # Verify 5 (empty-state): a genuinely fresh site (no accounts at all
-    # yet either week) shows "—" rather than a not-quite-meaningful "+0".
-    _new_delta = "—" if (_new_cur == 0 and _new_prev == 0) else f"{_new_cur - _new_prev:+d}"
-    _signins = _pulse.get("signins", {"current": 0, "previous": 0})["current"]
-    _signins_unique = _pulse.get("signins_unique", 0)
-    _bc_energy = _pulse.get("bill_checks_energy", 0)
-    _bc_insurance = _pulse.get("bill_checks_insurance", 0)
-    try:
-        _subs = paywall_engine.subscriber_count()
-    except Exception:
-        _subs = 0
+    _admin_tab = st.radio(
+        "Admin dashboard section", [
+            "📊 Site & jobs", "🛠 Admin tools", "🔍 Code verification", "🧪 Scoring previews",
+        ], horizontal=True, key="admin_dashboard_tab", label_visibility="collapsed",
+    )
 
-    _t1, _t2, _t3, _t4, _t5 = st.columns(5)
-    with _t1:
-        st.metric("Requests", f"{_req['current']:,}", _req_delta,
-                  delta_color="off" if _req_delta in ("—", "new") else "normal")
-    with _t2:
-        st.metric("New accounts", _new_cur, _new_delta,
-                  delta_color="off" if _new_delta == "—" else "normal")
-    with _t3:
-        st.metric("Sign-ins", _signins)
-        st.caption(f"{_signins_unique} unique account(s)")
-    with _t4:
-        st.metric("Bill checks run", _bc_energy + _bc_insurance)
-        st.caption(f"{_bc_energy}⚡ energy / {_bc_insurance}🛡 insurance")
-    with _t5:
-        st.metric("Subscribers", _subs)
+    if _admin_tab == "📊 Site & jobs":
+        st.markdown("#### Site and visitors")
+        # --- SITE PULSE - LAST 7 DAYS -----------------------------------
+        st.markdown("### Site pulse - last 7 days")
+        try:
+            _pulse = admin_metrics_store.pulse_7d()
+        except Exception:
+            _pulse = {}
+        _req = _pulse.get("requests", {"current": 0, "previous": None})
+        # "—" when no prior-week data exists yet (e.g. the first week or two
+        # after this counter shipped - see pulse_7d()'s own docstring for why
+        # that's distinguishable from "genuinely zero requests last week"),
+        # per the instruction's own "deltas render '—' when no prior-week
+        # data exists yet - first weeks must render gracefully" rule.
+        if _req.get("previous") is None:
+            _req_delta = "—"
+        elif _req["previous"] == 0:
+            _req_delta = "new" if _req["current"] else "—"
+        else:
+            _req_delta = f"{(_req['current'] - _req['previous']) / _req['previous'] * 100:+.0f}%"
+        try:
+            _signup_stats = email_auth.signup_stats()
+        except Exception:
+            _signup_stats = {"last_7_days": 0}
+        try:
+            _new_prev = email_auth.signups_in_window(13, 6)
+        except Exception:
+            _new_prev = 0
+        _new_cur = _signup_stats.get("last_7_days", 0)
+        # Verify 5 (empty-state): a genuinely fresh site (no accounts at all
+        # yet either week) shows "—" rather than a not-quite-meaningful "+0".
+        _new_delta = "—" if (_new_cur == 0 and _new_prev == 0) else f"{_new_cur - _new_prev:+d}"
+        _signins = _pulse.get("signins", {"current": 0, "previous": 0})["current"]
+        _signins_unique = _pulse.get("signins_unique", 0)
+        _bc_energy = _pulse.get("bill_checks_energy", 0)
+        _bc_insurance = _pulse.get("bill_checks_insurance", 0)
+        try:
+            _subs = paywall_engine.subscriber_count()
+        except Exception:
+            _subs = 0
 
-    st.markdown("---")
-    _g1, _g2, _g3 = st.columns(3)
-    with _g1:
+        _t1, _t2, _t3, _t4, _t5 = st.columns(5)
+        with _t1:
+            st.metric("Requests", f"{_req['current']:,}", _req_delta,
+                      delta_color="off" if _req_delta in ("—", "new") else "normal")
+        with _t2:
+            st.metric("New accounts", _new_cur, _new_delta,
+                      delta_color="off" if _new_delta == "—" else "normal")
+        with _t3:
+            st.metric("Sign-ins", _signins)
+            st.caption(f"{_signins_unique} unique account(s)")
+        with _t4:
+            st.metric("Bill checks run", _bc_energy + _bc_insurance)
+            st.caption(f"{_bc_energy}⚡ energy / {_bc_insurance}🛡 insurance")
+        with _t5:
+            st.metric("Subscribers", _subs)
+
+        st.markdown("---")
+        _g1, _g2, _g3 = st.columns(3)
+        with _g1:
+            with st.container(border=True):
+                st.markdown("**Tool opens (7 days)**")
+                _opens = _pulse.get("tool_opens", {})
+                if _opens:
+                    _max_open = max(_opens.values()) or 1
+                    for _k, _v in sorted(_opens.items(), key=lambda kv: -kv[1]):
+                        st.progress(min(1.0, _v / _max_open), text=f"{_k}: {_v}")
+                else:
+                    st.caption("No tool-open data recorded yet.")
+                st.caption(
+                    "Money Tools rows count a real navigation to that tool "
+                    "(a direct link or the hub's default tab). Portfolio "
+                    "rows (Stress Test / The Toll / ETF look-through / "
+                    "Income) count a My Portfolio visit each - Streamlit "
+                    "doesn't tell the server which in-page tab a visitor is "
+                    "actually looking at, so those four move together."
+                )
+        with _g2:
+            with st.container(border=True):
+                st.markdown("**Site sections by visits (7 days)**")
+                st.markdown(_render_admin_sections_html(
+                    _admin_sections_by_visits(), _admin_sections_lang_split()),
+                    unsafe_allow_html=True)
+                st.caption(
+                    "Visits (once per session) over 7 days - the existing "
+                    "per-page counter, summed into sections - delta vs the "
+                    "prior 7 days, \"—\" where last week has no data. No new "
+                    "counter - same fail-open counting as everything else on "
+                    "this page."
+                )
+                st.caption(
+                    "17 Sep 2026: page views now count once per browser "
+                    "session per page (was: once per rerun, which inflated "
+                    "interactive pages like Deep Dive against static ones). "
+                    "Expect every number here - and the week-over-week deltas "
+                    "- to look unusual for about 7 days while this window "
+                    "still spans the old counting method."
+                )
+                st.caption(
+                    "18 Sep 2026: each row now also shows an EN/ES split "
+                    "(session language for app pages, /es/-prefixed vs "
+                    "not for the fast static/SEO pages). The split starts "
+                    "from this deploy - visits recorded before it count as "
+                    "EN, so expect the ES side to look thin for about 7 days."
+                )
+                # Part 53.2 follow-up: "what's inside Other" - makes a future
+                # mapping gap visible here instead of silently inflating
+                # Other until someone happens to notice the total looks off.
+                _other_rows = _admin_other_breakdown(limit=15)
+                with st.expander(
+                    f"What's inside Other ({sum(c for _, c in _other_rows)} views, "
+                    f"top {len(_other_rows)} raw keys)" if _other_rows
+                    else "What's inside Other"
+                ):
+                    if _other_rows:
+                        st.dataframe(
+                            pd.DataFrame(
+                                [{"Raw page key": p, "Views (7d)": c} for p, c in _other_rows]
+                            ),
+                            width='stretch', hide_index=True,
+                        )
+                        st.caption(
+                            "Raw metrics_store page keys _admin_section_key() doesn't "
+                            "map to a section yet - either a genuine minor page (fine) "
+                            "or a new key that needs adding to _ADMIN_SECTION_KEY_MAP."
+                        )
+                    else:
+                        st.caption("Nothing in Other this week.")
+        with _g3:
+            with st.container(border=True):
+                st.markdown("**Where tagged visits came from (7 days)**")
+                _srcs = _pulse.get("src_tags", {})
+                if _srcs:
+                    _max_src = max(_srcs.values()) or 1
+                    for _k, _v in sorted(_srcs.items(), key=lambda kv: -kv[1]):
+                        st.progress(min(1.0, _v / _max_src), text=f"{_k}: {_v}")
+                else:
+                    st.caption("No tagged (src=) visits recorded yet.")
+                st.caption("Untagged direct/organic visits aren't shown here - "
+                           "only links carrying a src= tag are.")
+                st.markdown("---")
+                st.markdown("**Most-viewed research (7 days)**")
+                try:
+                    _mv = metrics_store.stats(days=7)["by_ticker"][:5]
+                except Exception:
+                    _mv = []
+                if _mv:
+                    for _tk, _v in _mv:
+                        st.markdown(f"- {_tk}: **{_v}**")
+                else:
+                    st.caption("No ticker-view data yet.")
+
+        # --- SIGN-INS BY ACCOUNT (Part 53.3) ------------------------------
+        st.markdown("---")
+        st.markdown("### Sign-ins by account (7 days)")
+        st.caption(
+            "A real per-account counter - not the anonymous day-rotated "
+            "hashes the \"Sign-ins\" tile above uses. Deliberate, owner-"
+            "approved exception to the events-never-people rule this page "
+            "otherwise follows (Option A of the acceptance mock): see "
+            "admin_metrics_store.py's module docstring for the full scope of "
+            "that exception. Shown only here, on this owner-gated page."
+        )
         with st.container(border=True):
-            st.markdown("**Tool opens (7 days)**")
-            _opens = _pulse.get("tool_opens", {})
-            if _opens:
-                _max_open = max(_opens.values()) or 1
-                for _k, _v in sorted(_opens.items(), key=lambda kv: -kv[1]):
-                    st.progress(min(1.0, _v / _max_open), text=f"{_k}: {_v}")
+            try:
+                _acct_rows, _acct_total = admin_metrics_store.signins_by_account(limit=50)
+            except Exception:
+                _acct_rows, _acct_total = [], 0
+            if _acct_rows:
+                _acct_table = [{
+                    "Account": r["email"] + (" (you)" if ai_gate.is_owner(r["email"]) else ""),
+                    "Sign-ins (7d)": r["count_7d"],
+                    "Last seen": _admin_fmt_last_seen(r["last_seen"]),
+                } for r in _acct_rows]
+                st.dataframe(pd.DataFrame(_acct_table), width='stretch', hide_index=True)
+                if _acct_total > len(_acct_rows):
+                    st.caption(f"+{_acct_total - len(_acct_rows)} more")
             else:
-                st.caption("No tool-open data recorded yet.")
+                st.caption("No sign-ins recorded yet this week.")
+
+        # --- VISITOR ANALYTICS ("the panel", 26 Sep 2026 - the final
+        # deliverable of Admin Dashboard Analytics Commits 1-6) -------------
+        # Reads admin_metrics_store.visitor_panel_for_day() - see that
+        # function's own docstring for exactly what each figure is and where
+        # its write path lives (visitor_classify.py + server.py's
+        # _pulse_counting_middleware). Owner-gated the same way every other
+        # section on this page is - this whole page function already
+        # returned early above if ai_gate.is_owner() failed, so no separate
+        # check is needed here.
+        st.markdown("---")
+        st.markdown("### Visitor analytics")
+        _va_today = datetime.now(timezone.utc).date()
+        _va_day_options = [(_va_today - timedelta(days=_n)).strftime("%Y-%m-%d") for _n in range(7)]
+
+        def _va_day_label(_d):
+            if _d == _va_day_options[0]:
+                return f"{_d} (today, so far)"
+            if _d == _va_day_options[1]:
+                return f"{_d} (yesterday)"
+            return _d
+
+        _va_day = st.selectbox(
+            "Day (UTC)", _va_day_options, index=1, format_func=_va_day_label,
+            key="admin_dash_visitor_analytics_day",
+        )
+        try:
+            _va = admin_metrics_store.visitor_panel_for_day(_va_day)
+        except Exception:
+            _va = None
+        if not _va:
+            st.caption("Visitor analytics unavailable.")
+        else:
+            _va_v1, _va_v2, _va_v3 = st.columns(3)
+            with _va_v1:
+                st.metric("Unique visitors", _va["unique_visitors"])
+                st.caption(
+                    "A day-rotated hash of IP address + user-agent - not a "
+                    "person. One shared connection (a household, an office, "
+                    "a mobile carrier's NAT) can collapse several real "
+                    "visitors into one hash; one person on a mobile "
+                    "connection that rotates its address during the day can "
+                    "split into several. Read this as \"distinct "
+                    "device+browser combinations seen today\", not a "
+                    "precise headcount."
+                )
+            with _va_v2:
+                st.metric("Human visitors", _va["human_visitors"])
+                st.caption(
+                    "This day's count of unique human sessions: the subset "
+                    "of unique visitors (left) whose hash showed both a real "
+                    "page view and a browser-issued subresource fetch "
+                    "(manifest/icon/service worker) the same day. A browser "
+                    "that blocks those subresource requests is counted as "
+                    "automated_unknown below, never dropped from either "
+                    "figure - this number can only undercount real humans, "
+                    "never overcount them."
+                )
+            with _va_v3:
+                st.metric("Owner requests", _va["owner_requests"])
+                st.caption(
+                    "Owner traffic (OWNER_TRAFFIC_IPS), shown separately "
+                    "rather than merged into or hidden from the figures "
+                    "above - excluded from both by default "
+                    "(OWNER_TRAFFIC_EXCLUDE). This is a raw request count, "
+                    "not a deduplicated session count: the owner's traffic "
+                    "is deliberately kept out of the hash tables both "
+                    "figures above are built from, so there is no owner-"
+                    "session count to show here."
+                )
+
+            st.markdown("---")
+            _va_c1, _va_c2, _va_c3 = st.columns(3)
+            with _va_c1:
+                st.markdown("**Known crawlers**")
+                st.metric("Hits", _va["req_class"]["known_crawler"])
+            with _va_c2:
+                st.markdown("**Vulnerability scanners**")
+                st.metric("Hits", _va["req_class"]["vuln_scanner"])
+            with _va_c3:
+                st.markdown("**Automated / unknown**")
+                st.metric("Hits", _va["req_class"]["automated_unknown"])
             st.caption(
-                "Money Tools rows count a real navigation to that tool "
-                "(a direct link or the hub's default tab). Portfolio "
-                "rows (Stress Test / The Toll / ETF look-through / "
-                "Income) count a My Portfolio visit each - Streamlit "
-                "doesn't tell the server which in-page tab a visitor is "
-                "actually looking at, so those four move together."
+                "Per-request hit counts, not deduplicated by visitor - a "
+                "single crawler or scanner can register many hits in one day."
             )
-    with _g2:
+
+            st.markdown("---")
+            _va_p1, _va_p2 = st.columns(2)
+            with _va_p1:
+                st.markdown("**Top pages by human traffic**")
+                _va_pages = _va["top_human_pages"]
+                if _va_pages:
+                    _va_max_page = max(_r["count"] for _r in _va_pages) or 1
+                    for _r in _va_pages:
+                        st.progress(min(1.0, _r["count"] / _va_max_page),
+                                    text=f"{_r['page']}: {_r['count']}")
+                else:
+                    st.caption("No human-attributed page views yet today.")
+                st.caption(
+                    "Credits a page the moment its visitor hash is known "
+                    "human (see the Human visitors caption above) - "
+                    "including a session's very first page, held in a "
+                    "small in-memory buffer (never written to disk, never "
+                    "logged) until that hash either confirms human the same "
+                    "day, crediting every page genuinely buffered for it, "
+                    "or the day rolls over with the buffer discarded "
+                    "unused. Capped at 5 distinct pages per unconfirmed "
+                    "hash and 500 unconfirmed hashes at once, so a session "
+                    "is never credited for more pages than it actually "
+                    "showed, and a session that never confirms human "
+                    "contributes nothing here, same as everywhere else on "
+                    "this panel."
+                )
+            with _va_p2:
+                st.markdown("**Referrer buckets**")
+                _va_ref = _va["referrer"]
+                _va_ref_total = sum(_va_ref.values()) or 1
+                for _b in ("x", "google", "reddit", "linkedin", "direct", "other"):
+                    st.progress(min(1.0, _va_ref[_b] / _va_ref_total),
+                                text=f"{_b}: {_va_ref[_b]}")
+                st.caption(
+                    "Every request regardless of classification, not "
+                    "filtered to human traffic only."
+                )
+
+        # --- RETURNING VISITORS (TASK 30, Director-directed, 4 Nov 2026,
+        # Part B - test stage, pending owner approval before go-live) -------
+        # Reads admin_metrics_store.returning_visitor_stats() - a completely
+        # SEPARATE hash/table from visitor_panel_for_day() above (see
+        # admin_metrics_store._visitor_hash_30d()'s own docstring for why):
+        # a 30-day ROTATING salt, not a per-day one, so the SAME (ip, ua)
+        # pair hashes the same across ~30 days, making "did the same
+        # visitor come back" answerable for the first time - the EXISTING
+        # day-rotated figures above are completely unchanged by this
+        # section (Part B3). The owner's own signed-in session (ai_gate.
+        # is_owner(), any device/network - see the recording hook near
+        # restore_email_session() above) is excluded from every figure
+        # below, IN ADDITION to server.py's IP-only OWNER_TRAFFIC_IPS
+        # exclusion that already keeps owner traffic out of the figures
+        # above. Owner-only, same as this entire page - measurement only
+        # per the task's own instruction: nothing here changes site
+        # behavior, and it is not yet promoted anywhere public.
+        st.markdown("---")
+        st.markdown("### Returning visitors (test stage)")
+        st.caption(
+            "New measurement, pending owner review before any further "
+            "rollout - not yet a permanent fixture of this dashboard. Owner "
+            "sessions are excluded from every number below."
+        )
+        try:
+            _rv = admin_metrics_store.returning_visitor_stats()
+        except Exception:
+            _rv = None
+        if not _rv:
+            st.caption("Returning-visitor data unavailable.")
+        else:
+            _rv_c1, _rv_c2, _rv_c3 = st.columns(3)
+            with _rv_c1:
+                st.metric("Unique visitors (7d)", _rv["unique_visitors_7d"])
+            with _rv_c2:
+                st.metric("Unique visitors (30d)", _rv["unique_visitors_30d"])
+            with _rv_c3:
+                st.metric("Returned on 2+ days (30d)", _rv["returning_2plus_days"])
+            st.caption(
+                "Same IP+user-agent hash construction as \"Unique visitors\" "
+                "above, but salted to a window that rotates every ~30 days "
+                "instead of every day - the same (device, browser) pair "
+                "hashes the same for that whole window, then to an "
+                "unrelated value. Still no IP or user-agent is ever stored "
+                "- only this one-way digest."
+            )
+            _rv_daily = _rv["daily"]
+            if _rv_daily:
+                _rv_df = pd.DataFrame(_rv_daily).rename(
+                    columns={"day": "Day", "new": "New", "returning": "Returning"}
+                )
+                st.bar_chart(_rv_df.set_index("Day")[["New", "Returning"]])
+            else:
+                st.caption("No returning-visitor data yet.")
+
+        # --- NEWSLETTER (Mega-batch Part 36.3) ------------------------------
+        # Counts only - no subscriber-list UI anywhere on this page, per the
+        # instruction's own hard rule (the data lives in the DB the owner
+        # already controls). Named "Email list" rather than "Subscribers" to
+        # avoid colliding with the SITE PULSE row's own "Subscribers" tile
+        # above, which is the unrelated paid-Stripe-subscription count
+        # (paywall_engine.subscriber_count()) - flagged in the deployment
+        # report as a naming collision worth the owner's attention.
+        st.markdown("---")
+        st.markdown("### Email list")
+        _n1, _n2, _n3 = st.columns(3)
+        with _n1:
+            try:
+                st.metric("Confirmed", newsletter_store.confirmed_count())
+            except Exception:
+                st.metric("Confirmed", "unavailable")
+        with _n2:
+            try:
+                st.metric("Pending confirmation", newsletter_store.pending_count())
+            except Exception:
+                st.metric("Pending confirmation", "unavailable")
+        with _n3:
+            try:
+                _last_send = newsletter_store.last_send_summary()
+            except Exception:
+                _last_send = None
+            if _last_send:
+                st.metric("Last send", _admin_fmt_dt(_last_send["sent_at"]) or "-")
+                st.caption(
+                    f"“{_last_send.get('title', '')}” - "
+                    f"{_last_send['recipient_count']} sent"
+                    + (f", {_last_send['failed_count']} failed"
+                       if _last_send["failed_count"] else "")
+                )
+            else:
+                st.metric("Last send", "none yet")
+
+        # --- SHARE LINKS (TASK 60, 15 Nov 2026, Director-directed/owner-
+        # approved) - list/Revoke for every owner-minted share link, across
+        # every gated page. Creation itself happens on each gated page's
+        # own "Create share link" expander (_render_create_share_link_
+        # control) - this section is read/revoke only, same division as
+        # the rest of this dashboard (each panel above either reports or
+        # acts, never duplicates a control that already lives elsewhere).
+        st.markdown("---")
+        _render_share_links_admin_panel()
+
+        # --- DATA & CONTENT ----------------------------------------------
+        st.markdown("---")
+        st.markdown("### Data & content")
         with st.container(border=True):
-            st.markdown("**Site sections by visits (7 days)**")
-            st.markdown(_render_admin_sections_html(
-                _admin_sections_by_visits(), _admin_sections_lang_split()),
-                unsafe_allow_html=True)
-            st.caption(
-                "Visits (once per session) over 7 days - the existing "
-                "per-page counter, summed into sections - delta vs the "
-                "prior 7 days, \"—\" where last week has no data. No new "
-                "counter - same fail-open counting as everything else on "
-                "this page."
+            try:
+                _cp_data = _load_compounder_data()
+            except Exception:
+                _cp_data = None
+            _snap_label = _admin_fmt_dt((_cp_data or {}).get("generated_at"))
+            st.markdown(
+                f"**Workbook snapshot:** {_snap_label or 'not built yet'}"
+            )
+            try:
+                _archives = build_compounder_data.list_archived_snapshots()
+                _last_rebuild = _archives[0]["label"] if _archives else None
+            except Exception:
+                _last_rebuild = None
+            st.markdown(f"**Last rebuild:** {_last_rebuild or 'no archived rebuilds yet'}")
+            try:
+                _published = blog_store.count_posts(include_drafts=False)
+                _all_posts = blog_store.count_posts(include_drafts=True)
+                _drafts = _all_posts - _published
+            except Exception:
+                _published, _drafts = 0, 0
+            st.markdown(f"**Blog posts:** {_published} published, {_drafts} draft")
+            try:
+                _statuses = card_blurb_store.all_research_statuses()
+                _terminated = [t for t, (s, _r) in _statuses.items() if s == "terminated"]
+                _filled = [t for t in _terminated if _statuses[t][1].strip()]
+                _missing = [t for t in _terminated if not _statuses[t][1].strip()]
+            except Exception:
+                _terminated, _filled, _missing = [], [], []
+            st.markdown(
+                f"**Terminated research reasons:** {len(_filled)} of "
+                f"{len(_terminated)} filled in"
+                + (f" - missing: {', '.join(_missing)}" if _missing else "")
             )
             st.caption(
-                "17 Sep 2026: page views now count once per browser "
-                "session per page (was: once per rerun, which inflated "
-                "interactive pages like Deep Dive against static ones). "
-                "Expect every number here - and the week-over-week deltas "
-                "- to look unusual for about 7 days while this window "
-                "still spans the old counting method."
+                "No general \"junk labels\" data-quality metric exists in the "
+                "codebase to check against, so that line from the mock is "
+                "left out here rather than shown with invented numbers."
             )
+            _d1, _d2, _d3, _d4 = st.columns(4)
+            with _d1:
+                if st.button("⬆ Upload workbook & rebuild", key="admin_dash_go_rebuild",
+                             width='stretch'):
+                    st.switch_page(PG_RESEARCH)
+            with _d2:
+                if st.button("Manage blog", key="admin_dash_go_blog", width='stretch'):
+                    st.switch_page(PG_BLOG_ADMIN)
+            with _d3:
+                if st.button("Typical deal rates tables", key="admin_dash_go_rates",
+                             width='stretch'):
+                    st.session_state["tools_jump_tool"] = "utilities"
+                    st.switch_page(PG_TOOLS)
+            with _d4:
+                if st.button("Card blurbs", key="admin_dash_go_blurbs", width='stretch'):
+                    st.switch_page(PG_RESEARCH)
             st.caption(
-                "18 Sep 2026: each row now also shows an EN/ES split "
-                "(session language for app pages, /es/-prefixed vs "
-                "not for the fast static/SEO pages). The split starts "
-                "from this deploy - visits recorded before it count as "
-                "EN, so expect the ES side to look thin for about 7 days."
+                "\"Upload workbook & rebuild\" and \"Card blurbs\" both open the "
+                "same admin panel (the ☰ menu) on the Rational Compounder "
+                "Analysis page - Streamlit has no way to deep-link straight "
+                "into an already-open popover's expanded state from a "
+                "different page, so both buttons navigate there rather than "
+                "duplicating that panel's logic."
             )
-            # Part 53.2 follow-up: "what's inside Other" - makes a future
-            # mapping gap visible here instead of silently inflating
-            # Other until someone happens to notice the total looks off.
-            _other_rows = _admin_other_breakdown(limit=15)
-            with st.expander(
-                f"What's inside Other ({sum(c for _, c in _other_rows)} views, "
-                f"top {len(_other_rows)} raw keys)" if _other_rows
-                else "What's inside Other"
-            ):
-                if _other_rows:
-                    st.dataframe(
-                        pd.DataFrame(
-                            [{"Raw page key": p, "Views (7d)": c} for p, c in _other_rows]
-                        ),
-                        width='stretch', hide_index=True,
-                    )
-                    st.caption(
-                        "Raw metrics_store page keys _admin_section_key() doesn't "
-                        "map to a section yet - either a genuine minor page (fine) "
-                        "or a new key that needs adding to _ADMIN_SECTION_KEY_MAP."
+
+        # --- ACCOUNTS & TRAFFIC DETAIL (everything the old Stats popover
+        # showed that doesn't have its own tile above - kept in full so
+        # nothing from it was lost, per the instruction's hard rule) --------
+        st.markdown("---")
+        with st.expander("Accounts & traffic detail (from the old Stats popover)"):
+            try:
+                _s = email_auth.signup_stats()
+                st.markdown(f"#### {_s['total']} accounts")
+                st.markdown(
+                    f"- **{_s['last_7_days']}** new in the last 7 days\n"
+                    f"- **{_s['last_30_days']}** new in the last 30 days\n"
+                    f"- **{_s['active_7_days']}** signed in within 7 days\n"
+                    f"- Google **{_s['google']}** · Email **{_s['email']}**"
+                )
+            except Exception:
+                st.caption("No sign-up data yet.")
+
+            if st.checkbox("Show email list", key="admin_dash_show_signup_emails"):
+                try:
+                    _signup_rows = email_auth.list_signups()
+                except Exception:
+                    _signup_rows = []
+                if _signup_rows:
+                    _signup_df = pd.DataFrame(_signup_rows)
+                    st.dataframe(_signup_df, width='stretch', hide_index=True)
+                    st.download_button(
+                        "Download as CSV",
+                        _signup_df.to_csv(index=False).encode("utf-8"),
+                        file_name="stocksdeepdive_signups.csv",
+                        mime="text/csv",
+                        key="admin_dash_download_signup_emails",
                     )
                 else:
-                    st.caption("Nothing in Other this week.")
-    with _g3:
-        with st.container(border=True):
-            st.markdown("**Where tagged visits came from (7 days)**")
-            _srcs = _pulse.get("src_tags", {})
-            if _srcs:
-                _max_src = max(_srcs.values()) or 1
-                for _k, _v in sorted(_srcs.items(), key=lambda kv: -kv[1]):
-                    st.progress(min(1.0, _v / _max_src), text=f"{_k}: {_v}")
-            else:
-                st.caption("No tagged (src=) visits recorded yet.")
-            st.caption("Untagged direct/organic visits aren't shown here - "
-                       "only links carrying a src= tag are.")
+                    st.caption("No sign-up data yet.")
+
             st.markdown("---")
-            st.markdown("**Most-viewed research (7 days)**")
+            st.markdown("#### Page views (metrics_store)")
             try:
-                _mv = metrics_store.stats(days=7)["by_ticker"][:5]
+                _m = metrics_store.stats(days=30)
+                st.markdown(
+                    f"- **{_m['total_7d']}** views in the last 7 days\n"
+                    f"- **{_m['total_30d']}** views in the last 30 days"
+                )
+                if _m["by_page"]:
+                    st.markdown("**Top pages (30d)**")
+                    for _p, _v in _m["by_page"][:5]:
+                        st.markdown(f"- {_p}: **{_v}**")
+                if _m["by_src"]:
+                    _signup_by_src = {}
+                    try:
+                        _signup_by_src = email_auth.signup_counts_by_src()
+                    except Exception:
+                        pass
+                    st.markdown("**Top src (30d) - views / sign-ups**")
+                    for _src, _v in _m["by_src"][:5]:
+                        st.markdown(
+                            f"- {_src}: **{_v}** views / "
+                            f"**{_signup_by_src.get(_src, 0)}** sign-ups"
+                        )
             except Exception:
-                _mv = []
-            if _mv:
-                for _tk, _v in _mv:
-                    st.markdown(f"- {_tk}: **{_v}**")
-            else:
-                st.caption("No ticker-view data yet.")
+                st.caption("No page-view data yet.")
 
-    # --- SIGN-INS BY ACCOUNT (Part 53.3) ------------------------------
-    st.markdown("---")
-    st.markdown("### Sign-ins by account (7 days)")
-    st.caption(
-        "A real per-account counter - not the anonymous day-rotated "
-        "hashes the \"Sign-ins\" tile above uses. Deliberate, owner-"
-        "approved exception to the events-never-people rule this page "
-        "otherwise follows (Option A of the acceptance mock): see "
-        "admin_metrics_store.py's module docstring for the full scope of "
-        "that exception. Shown only here, on this owner-gated page."
-    )
-    with st.container(border=True):
-        try:
-            _acct_rows, _acct_total = admin_metrics_store.signins_by_account(limit=50)
-        except Exception:
-            _acct_rows, _acct_total = [], 0
-        if _acct_rows:
-            _acct_table = [{
-                "Account": r["email"] + (" (you)" if ai_gate.is_owner(r["email"]) else ""),
-                "Sign-ins (7d)": r["count_7d"],
-                "Last seen": _admin_fmt_last_seen(r["last_seen"]),
-            } for r in _acct_rows]
-            st.dataframe(pd.DataFrame(_acct_table), width='stretch', hide_index=True)
-            if _acct_total > len(_acct_rows):
-                st.caption(f"+{_acct_total - len(_acct_rows)} more")
-        else:
-            st.caption("No sign-ins recorded yet this week.")
+            st.markdown("---")
+            st.markdown("#### Sign-ups by src (30d / all time)")
+            try:
+                _src_30d = email_auth.signup_counts_by_src(days=30)
+                _src_all = email_auth.signup_counts_by_src()
+                _all_srcs = sorted(_src_all, key=lambda s: _src_all[s], reverse=True)
+                if _all_srcs:
+                    for _src in _all_srcs[:10]:
+                        st.markdown(
+                            f"- {_src}: **{_src_30d.get(_src, 0)}** / "
+                            f"**{_src_all[_src]}**"
+                        )
+                else:
+                    st.caption("No sign-ups with a recorded src yet.")
+            except Exception:
+                st.caption("No sign-up-by-src data yet.")
 
-    # --- DATA & CONTENT ----------------------------------------------
-    st.markdown("---")
-    st.markdown("### Data & content")
-    with st.container(border=True):
-        try:
-            _cp_data = _load_compounder_data()
-        except Exception:
-            _cp_data = None
-        _snap_label = _admin_fmt_dt((_cp_data or {}).get("generated_at"))
-        st.markdown(
-            f"**Workbook snapshot:** {_snap_label or 'not built yet'}"
-        )
-        try:
-            _archives = build_compounder_data.list_archived_snapshots()
-            _last_rebuild = _archives[0]["label"] if _archives else None
-        except Exception:
-            _last_rebuild = None
-        st.markdown(f"**Last rebuild:** {_last_rebuild or 'no archived rebuilds yet'}")
-        try:
-            _published = blog_store.count_posts(include_drafts=False)
-            _all_posts = blog_store.count_posts(include_drafts=True)
-            _drafts = _all_posts - _published
-        except Exception:
-            _published, _drafts = 0, 0
-        st.markdown(f"**Blog posts:** {_published} published, {_drafts} draft")
-        try:
-            _statuses = card_blurb_store.all_research_statuses()
-            _terminated = [t for t, (s, _r) in _statuses.items() if s == "terminated"]
-            _filled = [t for t in _terminated if _statuses[t][1].strip()]
-            _missing = [t for t in _terminated if not _statuses[t][1].strip()]
-        except Exception:
-            _terminated, _filled, _missing = [], [], []
-        st.markdown(
-            f"**Terminated research reasons:** {len(_filled)} of "
-            f"{len(_terminated)} filled in"
-            + (f" - missing: {', '.join(_missing)}" if _missing else "")
-        )
-        st.caption(
-            "No general \"junk labels\" data-quality metric exists in the "
-            "codebase to check against, so that line from the mock is "
-            "left out here rather than shown with invented numbers."
-        )
-        _d1, _d2, _d3, _d4 = st.columns(4)
-        with _d1:
-            if st.button("⬆ Upload workbook & rebuild", key="admin_dash_go_rebuild",
-                         width='stretch'):
-                st.switch_page(PG_RESEARCH)
-        with _d2:
-            if st.button("Manage blog", key="admin_dash_go_blog", width='stretch'):
-                st.switch_page(PG_BLOG_ADMIN)
-        with _d3:
-            if st.button("Typical deal rates tables", key="admin_dash_go_rates",
-                         width='stretch'):
-                st.session_state["tools_jump_tool"] = "utilities"
-                st.switch_page(PG_TOOLS)
-        with _d4:
-            if st.button("Card blurbs", key="admin_dash_go_blurbs", width='stretch'):
-                st.switch_page(PG_RESEARCH)
-        st.caption(
-            "\"Upload workbook & rebuild\" and \"Card blurbs\" both open the "
-            "same admin panel (the ☰ menu) on the Rational Compounder "
-            "Analysis page - Streamlit has no way to deep-link straight "
-            "into an already-open popover's expanded state from a "
-            "different page, so both buttons navigate there rather than "
-            "duplicating that panel's logic."
-        )
-
-    # --- IMPORTED SCREEN (TRADINGVIEW) --------------------------------
-    # Owner-reported (28 Sep 2026): this section used to render on the
-    # Compare tab - moved here, its own section, so Comparison (and
-    # Scanner, where it lived before that) show nothing from it. See
-    # _render_screen_import_admin()'s own docstring for the full history
-    # and why it no longer self-gates on _factual().
-    st.markdown("---")
-    _render_screen_import_admin()
-
-    # --- INTERRUPTED JOBS BANNER (TASK 110, Director-directed, urgent,
-    # 24 Dec 2026) - see scheduler_engine.interrupted_jobs_banner_items()'s
-    # own docstring. Only ever shows a job that's genuinely stuck (started,
-    # not cleared, lock not live) - a job that's actively running right
-    # now never appears here, and this whole block renders nothing on a
-    # normal night. -----------------------------------------------------
-    try:
-        import scheduler_engine
-        _interrupted_jobs = scheduler_engine.interrupted_jobs_banner_items()
-    except Exception:
-        _interrupted_jobs = []
-    if _interrupted_jobs:
         st.markdown("---")
-        st.markdown("### Interrupted jobs")
-        for _ij in _interrupted_jobs:
-            st.warning(
-                f"**{_ADMIN_JOB_LABELS.get(_ij['job'], _ij['job'])}** started at "
-                f"{_admin_fmt_dt(_ij['started_at']) or _ij['started_at']} UTC and never "
-                f"finished - {_ij['what_is_left']}."
-            )
-
-    # --- NIGHTLY JOBS - LAST RUN --------------------------------------
-    st.markdown("---")
-    st.markdown("### Nightly jobs - last run")
-    with st.container(border=True):
-        try:
-            _jobs = admin_metrics_store.all_job_statuses()
-        except Exception:
-            _jobs = []
-        if _jobs:
-            _job_rows = []
-            for _j in _jobs:
-                _icon = {"ok": "✓ ok", "warn": "⚠ warn", "error": "✗ error", "timeout": "⏱ timeout"}.get(
-                    _j["result"], _j["result"])
-                _job_rows.append({
-                    "Job": _ADMIN_JOB_LABELS.get(_j["job"], _j["job"]),
-                    "When (UTC)": _admin_fmt_dt(_j["last_run_at"]) or "-",
-                    "Result": _icon,
-                    "Duration": (f"{_j['duration_seconds']:.0f}s"
-                                 if _j.get("duration_seconds") is not None else "-"),
-                    "Detail": _j.get("detail") or "",
-                })
-            st.dataframe(pd.DataFrame(_job_rows), width='stretch', hide_index=True)
-        else:
-            st.caption("No job runs recorded yet since this feature shipped - "
-                      "each job's row appears here after its next scheduled run.")
+        st.markdown("#### Jobs and data health")
+        # --- INTERRUPTED JOBS BANNER (TASK 110, Director-directed, urgent,
+        # 24 Dec 2026) - see scheduler_engine.interrupted_jobs_banner_items()'s
+        # own docstring. Only ever shows a job that's genuinely stuck (started,
+        # not cleared, lock not live) - a job that's actively running right
+        # now never appears here, and this whole block renders nothing on a
+        # normal night. -----------------------------------------------------
         try:
             import scheduler_engine
-            _hb_age = scheduler_engine.heartbeat_age_seconds()
+            _interrupted_jobs = scheduler_engine.interrupted_jobs_banner_items()
         except Exception:
-            _hb_age = None
-        if _hb_age is None:
-            st.caption("Scheduler heartbeat: not recorded yet.")
-        elif _hb_age < 300:
-            st.caption(f"Scheduler heartbeat: alive - last tick {_hb_age:.0f}s ago.")
-        else:
-            st.markdown(
-                f":red[**Scheduler may be stuck**] - last tick {_hb_age / 60:.0f} "
-                "min ago (expected every few minutes). A redeploy restarts it."
-            )
+            _interrupted_jobs = []
+        if _interrupted_jobs:
+            st.markdown("---")
+            st.markdown("### Interrupted jobs")
+            for _ij in _interrupted_jobs:
+                st.warning(
+                    f"**{_ADMIN_JOB_LABELS.get(_ij['job'], _ij['job'])}** started at "
+                    f"{_admin_fmt_dt(_ij['started_at']) or _ij['started_at']} UTC and never "
+                    f"finished - {_ij['what_is_left']}."
+                )
 
-        # TASK 110 (Director-directed, urgent, 24 Dec 2026): owner-only
-        # "Run Top 200 job now" - queues Top 100 (then Rising Stars +
-        # support levels as normal, via the EXISTING trigger chain) for
-        # the latest completed scan, without waiting for tonight's own
-        # 23:00 UTC trigger. Same two-step confirm pattern as TASK 108B's
-        # own admin cost-confirm flow above (_ts2_full_estimate_tickers)
-        # - see scheduler_engine.queue_top100_job_now()'s own docstring
-        # for exactly what it refuses on (a live lock, an abandoned
-        # worker, or a latest scan that isn't fully saved yet).
-        if st.button("Run Top 200 job now", key="admin_queue_top100_btn"):
-            st.session_state["_admin_queue_top100_pending"] = True
-        if st.session_state.get("_admin_queue_top100_pending"):
-            st.warning(
-                "Queues the Top 200 selection job for the latest completed scan "
-                "(then Rising Stars and support levels run as normal). Refused "
-                "while a scan or the Top 200 job is currently running."
-            )
-            if st.button("Confirm and queue", key="admin_queue_top100_confirm_btn"):
-                if not ai_gate.is_owner(paywall_engine.current_user_email()):
-                    st.error("This action isn't available.")
-                else:
-                    import scheduler_engine as _se_queue
-                    _queued_ok, _queued_detail = _se_queue.queue_top100_job_now(_se_queue._cfg())
-                    if _queued_ok:
-                        st.success(f"Top 200 job queued for {_queued_detail} - it will "
-                                   "run on the scheduler's next tick.")
-                    else:
-                        st.warning(f"Not queued: {_queued_detail}")
-                del st.session_state["_admin_queue_top100_pending"]
-
-    # --- TOP 100 SCORING COST (honest cost accounting, 1 Oct 2026,
-    # owner-directed) - last-7-days cost from top100_ingest_log, the
-    # in-app number to compare against the Anthropic Console's own
-    # usage page for the same window. See top100_engine.poll_and_
-    # ingest_batch()'s own docstring for what writes that table. -----
-    st.markdown("### Top 200 scoring cost")
-    with st.container(border=True):
-        try:
-            _t100_cost = top100_store.ingest_cost_last_n_days(7)
-        except Exception:
-            _t100_cost = None
-        if _t100_cost and _t100_cost["batches"]:
-            _t100_c1, _t100_c2, _t100_c3 = st.columns(3)
-            _t100_c1.metric("Est. cost, last 7 days", f"${_t100_cost['cost_usd']:.2f}")
-            _t100_c2.metric("Batches ingested", _t100_cost["batches"])
-            _t100_c3.metric("Companies scored", _t100_cost["scored"])
-            st.caption(
-                f"{_t100_cost['cache_creation_tokens']:,} cache-write + "
-                f"{_t100_cost['cache_read_tokens']:,} cache-read input tokens in that "
-                "window - compare the cost figure above with the Anthropic Console's "
-                "own usage page for the same 7 days."
-            )
-        else:
-            st.caption("No batch ingested in the last 7 days yet.")
-        # Newcomer persistence filter (1 Oct 2026, owner decision, v6
-        # cost task) - how many pooled tickers are CURRENTLY true
-        # newcomers held back by top100_engine._true_newcomer_gated()
-        # until they hold their pool slot for NEWCOMER_PERSISTENCE_
-        # NIGHTS consecutive nightly selections. See top100_engine.
-        # _count_persistence_deferred()'s own docstring.
-        try:
-            _t100_deferred_pool = top100_store.current_pool() + top100_store.current_asx_extension()
-            _t100_deferred = top100_engine._count_persistence_deferred(_t100_deferred_pool, top100_engine.MODEL_TOP100)
-        except Exception:
-            _t100_deferred = None
-        if _t100_deferred is not None:
-            st.caption(
-                f"Deferred (newcomer persistence filter): {_t100_deferred} ticker"
-                f"{'s' if _t100_deferred != 1 else ''} currently held back, waiting to hold "
-                f"their pool slot for {top100_engine.NEWCOMER_PERSISTENCE_NIGHTS} consecutive nights."
-            )
-
-    # --- WEEKLY SCAN CALENDAR (Part 53.1) -----------------------------
-    st.markdown("### Weekly scan calendar")
-    st.caption(
-        "Rows = every universe; columns = the last 7 days (UTC). ✓ = a "
-        "full scan was saved that night, ◦ = prices were refreshed by "
-        "the reprice pass only, blank = nothing happened that night. ⧉ "
-        "marks a derived universe (built by filtering/union of an "
-        "already-scanned parent - it never gets a nightly scan slot of "
-        "its own, so it has no ✓/◦ of its own to show). Scheduled comes "
-        "from NIGHTLY_UNIVERSES (falling back to the code default when "
-        "that env var is unset) - a night a universe was scheduled for "
-        "but has no ✓ renders with a red outline. This grid only fills "
-        "from the day this feature shipped forward - there's no back-"
-        "dated history for nights before that."
-    )
-    with st.container(border=True):
-        try:
-            _cal = admin_metrics_store.scan_calendar_grid(days=7)
-        except Exception:
-            _cal = {}
-        try:
-            import scheduler_engine as _sched_cal
-            _cadence = _sched_cal.nightly_universe_cadence()
-        except Exception:
-            _cadence = {}
-        _today_utc = datetime.now(timezone.utc).date()
-        _cal_day_list = [
-            ((_today_utc - timedelta(days=_n)).strftime("%Y-%m-%d"),
-             (_today_utc - timedelta(days=_n)).strftime("%a %d"))
-            for _n in range(6, -1, -1)
-        ]
-        st.markdown(
-            _render_scan_calendar_html(_cal, _cadence, _cal_day_list),
-            unsafe_allow_html=True,
-        )
-
-    # --- SOURCE HEALTH (Commit 2, 20 Sep 2026; Commit D added the market- --
-    # cap ranking; Commit G added the live ASX 200 scrape, 20 Sep 2026) ----
-    st.markdown("### Source health")
-    st.caption(
-        "Health checks for scanner_engine.py's live data fetches that "
-        "have last-known-good tracking: the live ASX 200 (Wikipedia), "
-        "the ASX Listed Companies CSV fetch_asx300()/fetch_allords() rank "
-        "against, and the nightly market-cap ranking built from it (the "
-        "pricing pass that fills out their tail past the live ASX 200 - "
-        "computed once overnight, never on a visitor's request). Without "
-        "this, Wikipedia was a single point of failure for three "
-        "universes at once (ASX 200 directly, plus ASX 300/All "
-        "Ordinaries, which both derive their tail from it) with nothing "
-        "to fall back to. A row-count guard alone only proves a fetch is "
-        "well-formed, not that it's current - asx300list.com/"
-        "allordslist.com both passed one for five years while frozen on "
-        "a 28 April 2021 snapshot, and a partial, throttled market-cap "
-        "pass would look just as well-formed while silently mis-ranking "
-        "or dropping names. 🔴 Stale means the fresh attempt or one of "
-        "its checks failed (row-count/sector-coverage for ASX 200; "
-        "cross-source/drift/canary/freshness-canary for the CSV - "
-        "wikipedia-delistings is informational only, it never fails the "
-        "CSV on its own; priced-ratio/row-count for the ranking), and "
-        "the site is serving the last known-good snapshot instead of "
-        "the fresh (bad) one - you'll also have gotten an email/push "
-        "about it the moment that first happened."
-    )
-    with st.container(border=True):
-        import source_health_store
-        try:
-            _health = source_health_store.list_all(scanner_engine.TRACKED_HEALTH_SOURCES)
-        except Exception:
-            _health = {}
-        if not _health:
-            st.caption("No tracked sources.")
-        for _i, (_src, _rec) in enumerate(_health.items()):
-            if _i:
-                st.markdown("---")
-            if not _rec:
-                st.markdown(f"**{_src}**")
-                st.caption("Never checked yet")
-                continue
-            _stale = bool(_rec.get("stale"))
-            _hc1, _hc2, _hc3 = st.columns([3, 2, 5])
-            with _hc1:
-                st.markdown(f"**{_src}**")
-                st.caption("🔴 Stale - serving last-known-good" if _stale else "🟢 Healthy")
-                if _stale:
-                    st.caption(f"{_rec.get('consecutive_failures', 0)} consecutive failure(s)")
-            with _hc2:
-                _last_good = _rec.get("last_good_at")
-                st.caption("Last good fetch")
-                st.write(_last_good[:19].replace("T", " ") + " UTC" if _last_good else "never")
-                st.caption(f"{_rec.get('last_good_row_count', '-')} rows")
-            with _hc3:
-                st.caption("Last check results")
-                _checks = _rec.get("last_checks") or {}
-                if not _checks:
-                    st.write("-")
-                else:
-                    for _cname, _cres in _checks.items():
-                        _icon = "✅" if _cres.get("ok") else "❌"
-                        st.write(f"{_icon} **{_cname}**: {_cres.get('detail')}")
-
-    # --- UNIVERSE SCAN SIZES (Commit 1, 23 Sep 2026, owner-reported) ---
-    # A direct read of what's CURRENTLY on disk for the 7 ASX
-    # containment-chain/derived universes, independent of whether a
-    # Source health check has ever run against it - the "Universe
-    # integrity: X" rows in the panel above only show up once a scan
-    # or the boot-time cleanup has actually evaluated one; this table
-    # answers "what does the site have right now" directly, every
-    # load, which is what actually caught the ASX Small Ordinaries
-    # bug in the first place (a 79-ticker scan from 20 Sep 2026 that
-    # should have self-corrected and hadn't - see scanner_engine.
-    # verify_universe_before_save()'s own docstring for the guard this
-    # table's own "guard" column re-runs live, right here, so this
-    # table is never stale itself - it always reflects THIS load).
-    st.markdown("### Universe scan sizes")
-    st.caption(
-        "What's currently saved for each ASX containment-chain/derived "
-        "universe - row count, when it was generated, and a live "
-        "re-check of scanner_engine.verify_universe_before_save() "
-        "against those exact stored tickers (not a cached verdict)."
-    )
-    with st.container(border=True):
-        for _uname in scanner_engine.UNIVERSE_INTEGRITY_TRACKED_UNIVERSES:
+        # --- NIGHTLY JOBS - LAST RUN --------------------------------------
+        st.markdown("---")
+        st.markdown("### Nightly jobs - last run")
+        with st.container(border=True):
             try:
-                _upayload = scan_store.load_scan_raw(_uname)
+                _jobs = admin_metrics_store.all_job_statuses()
             except Exception:
-                _upayload = None
-            _urows = (_upayload or {}).get("rows") or []
-            _ugen = (_upayload or {}).get("generated_at")
-            _uc1, _uc2, _uc3 = st.columns([3, 3, 6])
-            with _uc1:
-                st.markdown(f"**{_uname}**")
-            with _uc2:
-                if _ugen:
-                    st.write(f"{_ugen[:19].replace('T', ' ')} UTC")
-                else:
-                    st.write("no saved scan")
-                st.caption(f"{len(_urows)} row(s)")
-            with _uc3:
-                if not _urows:
-                    st.write("-")
-                else:
-                    try:
-                        _utickers = [r.get("Ticker") for r in _urows if r.get("Ticker")]
-                        _uok, _ureason = scanner_engine.verify_universe_before_save(_uname, _utickers)
-                        _uicon = "✅" if _uok else "❌"
-                        st.write(f"{_uicon} {_ureason}")
-                    except Exception as e:
-                        st.write(f"check failed: {e}")
-
-    # --- RESCAN NOW (URGENT COMMIT 3, 25 Sep 2026, owner-reported) -----
-    # The manual override for exactly today's situation (see COMMIT 2
-    # right above this in the same task - the automatic "nothing
-    # servable bypasses the daily cap" fix): a universe picker + button
-    # so a stuck universe never again has to wait on the scheduler's own
-    # clock, whatever the reason it's stuck. Placed right after the
-    # "Universe scan sizes" table above, which already shows exactly
-    # which universes need this.
-    _render_rescan_now_control()
-
-    # --- RECOMPUTE QUALITY V2 FOR ALL STORED ROWS (TASK 56, 13 Nov 2026,
-    # Director-directed) - one-off refresh so the go-live preview no
-    # longer shows stale pre-TASK-51 Quality v2 values for universes not
-    # yet rescanned since that fix. Placed right after Rescan now: both
-    # are owner-only, on-demand tools that queue work for the scheduler's
-    # next tick rather than running in this request thread.
-    _render_quality_v2_refresh_control()
-
-    # --- DATA AUDIT CHECKS (data-correctness audit item 5, 27 Sep 2026,
-    # owner-directed) - see _render_data_audit_checks_panel()'s own
-    # docstring. Placed right after Rescan now: both are owner-only,
-    # on-demand, network-using tools guarded by the same scan-lock/
-    # schedule refusal.
-    _render_data_audit_checks_panel()
-
-    # --- INCREMENTAL OPERATING MARGIN admin test (TASK 104, Director-
-    # directed, 18 Dec 2026, standing admin-test-before-public rule) -
-    # see _render_incremental_margin_admin_test_panel()'s own docstring.
-    _render_incremental_margin_admin_test_panel()
-
-    # --- COMMODITIES admin test (TASK 105, Director-directed, 18 Dec
-    # 2026, standing admin-test-before-public rule) - see _render_
-    # commodities_admin_test_panel()'s own docstring.
-    _render_commodities_admin_test_panel()
-
-    # --- INDUSTRIES admin test (TASK 107, Director-directed, 19 Dec
-    # 2026, standing admin-test-before-public rule) - see _render_
-    # industries_admin_test_panel()'s own docstring.
-    _render_industries_admin_test_panel()
-
-    # --- TEMPORARY SETBACK CHECK admin test (TASK 108A, Director-
-    # directed) - see _render_temporary_setback_admin_test_panel()'s own
-    # docstring. Admin-only by design - no public-facing version exists.
-    _render_temporary_setback_admin_test_panel()
-
-    # --- TEMPORARY SETBACK - BOTH STEPS admin test (TASK 108B,
-    # Director-directed) - see _render_temp_setback_108b_admin_test_
-    # panel()'s own docstring. Purely additive next to the 108A panel
-    # above, which it never touches.
-    _render_temp_setback_108b_admin_test_panel()
-
-    # --- A6: MARKET-CAP DISCOUNT-RATE TIERS, BULK ACROSS SAVED UNIVERSES
-    # (27 Sep 2026, owner-directed, FINAL SPEC). DESIGN + DRY RUN ONLY -
-    # answers the spec's "how many tickers across the saved universes
-    # move by more than 10 points of MOS" question. Same cache-only
-    # pattern as the Operating-income audit below (fundamentals_data.
-    # peek_cached_bundle() - NEVER a live fetch; a ticker with nothing
-    # cached is skipped and listed), for the same reason: auditing every
-    # saved universe live would be far too slow and would hammer Yahoo
-    # for a read-only diagnostic. Nothing here changes the live site -
-    # both dcf_intrinsic_value() calls below read from the cached
-    # bundle only.
-    #
-    # Stale-caption fix (audit fixes Commit 4, 30 Sep 2026, owner-
-    # directed): capm_engine.resolve_discount_rate_by_market_cap() IS
-    # the live discount-rate model as of A6's own 28 Sep 2026 rollout
-    # (resolve_discount_rate() is now a thin wrapper around it) - see
-    # check_a6_discount_tiers()'s own updated docstring in admin_data_
-    # audit.py for the full "what do the two columns actually compare
-    # now" explanation, which applies here identically.
-    st.markdown("### A6 - discount-rate tiers, auto vs explicit override, bulk (dry-run, DESIGN ONLY)")
-    st.caption(
-        "For every ticker in the selected universe(s) with a cached fundamentals bundle: MOS "
-        "under dcf_intrinsic_value()'s own auto discount-rate resolution vs an explicit market-"
-        "cap-tier override, both from the SAME dcf_intrinsic_value() call differing only in the "
-        "discount rate passed in - both already resolve through the same live tiered model (no "
-        "beta anywhere), so this isolates call-path/rounding differences, not two different "
-        "models. Counts how many move by more than 10 points of MOS, and how many of "
-        "those are in the CURRENT Top 200 pool (top100_store.current_pool()) - a directional "
-        "signal for how much this could reshuffle Top 200, not a full re-selection (Value Score "
-        "also depends on components other than MOS, which this audit does not re-run)."
-    )
-    with st.container(border=True):
-        _a6_candidate_universes = (
-            list(scanner_engine.AUSTRALIA_UNIVERSES) + list(scanner_engine.USA_UNIVERSES)
-            + [nightly_scan.IMPORTED_UNIVERSE]
-        )
-        _a6_saved_universes = sorted(
-            _u for _u in _a6_candidate_universes if os.path.exists(scan_store._path(_u))
-        )
-        _a6_universe_choice = st.selectbox(
-            "Universe", ["All saved universes"] + _a6_saved_universes,
-            key="admin_dash_a6_audit_universe",
-        )
-        if st.button("Run audit", key="admin_dash_a6_audit_btn"):
-            _a6_target_universes = (
-                _a6_saved_universes if _a6_universe_choice == "All saved universes"
-                else [_a6_universe_choice]
-            )
-            _a6_ticker_universes = {}
-            for _uni in _a6_target_universes:
-                try:
-                    _a6_payload = scan_store.load_scan_raw(_uni)
-                except Exception:
-                    _a6_payload = None
-                for _row in (_a6_payload or {}).get("rows", []):
-                    _tk = _row.get("Ticker")
-                    if _tk:
-                        _a6_ticker_universes.setdefault(_tk, set()).add(_uni)
-
-            _a6_unique_tickers = sorted(_a6_ticker_universes.keys())
-            _a6_total = len(_a6_unique_tickers)
-            _a6_progress_bar = st.progress(0.0)
-            _a6_progress_caption = st.empty()
-
-            _a6_rows = []
-            _a6_skipped_no_cache = []
-            _a6_CHUNK = 25
-            for _i, _tk in enumerate(_a6_unique_tickers):
-                _bundle = fundamentals_data.peek_cached_bundle(_tk)
-                if _bundle is None:
-                    _a6_skipped_no_cache.append(_tk)
-                else:
-                    try:
-                        _info = (_bundle or {}).get("info") or {}
-                        _cashflow_df = (_bundle or {}).get("cashflow")
-                        # Stage 1a (3 Oct 2026, Director-directed):
-                        # trading_currency_for() adds the .L/.TO suffix
-                        # fallback this bare info.get() never had.
-                        _currency = fcf_valuation_engine.trading_currency_for(_tk, _info)
-                        _price = _info.get("currentPrice")
-                        # TASK 102 Part C (18 Dec 2026, Director/owner-
-                        # directed): reuse the bundle's own already-
-                        # computed fx decision instead of letting
-                        # dcf_intrinsic_value() re-derive a fresh one
-                        # (income_df=None here) that could disagree
-                        # with what the real Deep Dive/nightly path
-                        # used for this same bundle.
-                        _fx_decision = (((_bundle or {}).get("meta") or {}).get("fx_check") or {}).get("decision")
-
-                        _iv_old, _, _meta_old = fcf_valuation_engine.dcf_intrinsic_value(
-                            _tk, info=_info, cashflow_df=_cashflow_df, currency=_currency,
-                            fx_decision=_fx_decision,
-                        )
-                        _mos_old = ((_iv_old - _price) / _iv_old * 100.0) if (_iv_old and _price) else None
-
-                        _tier_rate, _tier_meta = capm_engine.resolve_discount_rate_by_market_cap(_info, _currency)
-                        _iv_new, _, _meta_new = fcf_valuation_engine.dcf_intrinsic_value(
-                            _tk, info=_info, cashflow_df=_cashflow_df, currency=_currency,
-                            discount_rate=_tier_rate, fx_decision=_fx_decision,
-                        )
-                        _mos_new = ((_iv_new - _price) / _iv_new * 100.0) if (_iv_new and _price) else None
-
-                        if _mos_old is not None and _mos_new is not None:
-                            _a6_rows.append({
-                                "ticker": _tk,
-                                "universe": ", ".join(sorted(_a6_ticker_universes[_tk])),
-                                "tier": _tier_meta.get("tier_label"),
-                                "mos_old": round(_mos_old, 2),
-                                "mos_new": round(_mos_new, 2),
-                                "mos_delta": round(_mos_new - _mos_old, 2),
-                            })
-                    except Exception:
-                        pass  # same "silently excluded" convention as the EBIT audit below for an unscoreable ticker
-                if (_i + 1) % _a6_CHUNK == 0 or (_i + 1) == _a6_total:
-                    _a6_progress_bar.progress((_i + 1) / _a6_total if _a6_total else 1.0)
-                    _a6_progress_caption.caption(f"Processed {_i + 1}/{_a6_total} ticker(s) - {_tk}")
-
-            _a6_progress_bar.empty()
-            _a6_progress_caption.empty()
-
-            st.session_state["admin_dash_a6_audit_rows"] = _a6_rows
-            st.session_state["admin_dash_a6_audit_skipped"] = _a6_skipped_no_cache
-
-        _a6_rows = st.session_state.get("admin_dash_a6_audit_rows")
-        _a6_skipped_no_cache = st.session_state.get("admin_dash_a6_audit_skipped") or []
-
-        if _a6_skipped_no_cache:
-            with st.expander(f"{len(_a6_skipped_no_cache)} ticker(s) skipped - no cached fundamentals on file"):
-                st.dataframe(pd.DataFrame({"ticker": _a6_skipped_no_cache}), hide_index=True, width='stretch')
-
-        if _a6_rows:
-            _a6_df = pd.DataFrame(_a6_rows)
-            _a6_big_movers = _a6_df[_a6_df["mos_delta"].abs() > 10]
-            st.markdown(
-                f"**{len(_a6_df)} ticker(s) audited** (deduped across selected universes, cached "
-                f"data only) - **{len(_a6_big_movers)} move by more than 10 points of MOS**."
-            )
-
+                _jobs = []
+            if _jobs:
+                _job_rows = []
+                for _j in _jobs:
+                    _icon = {"ok": "✓ ok", "warn": "⚠ warn", "error": "✗ error", "timeout": "⏱ timeout"}.get(
+                        _j["result"], _j["result"])
+                    _job_rows.append({
+                        "Job": _ADMIN_JOB_LABELS.get(_j["job"], _j["job"]),
+                        "When (UTC)": _admin_fmt_dt(_j["last_run_at"]) or "-",
+                        "Result": _icon,
+                        "Duration": (f"{_j['duration_seconds']:.0f}s"
+                                     if _j.get("duration_seconds") is not None else "-"),
+                        "Detail": _j.get("detail") or "",
+                    })
+                st.dataframe(pd.DataFrame(_job_rows), width='stretch', hide_index=True)
+            else:
+                st.caption("No job runs recorded yet since this feature shipped - "
+                          "each job's row appears here after its next scheduled run.")
             try:
-                _a6_pool_tickers = {r["ticker"] for r in top100_store.current_pool()}
+                import scheduler_engine
+                _hb_age = scheduler_engine.heartbeat_age_seconds()
             except Exception:
-                _a6_pool_tickers = set()
-            _a6_pool_big_movers = (
-                set(_a6_big_movers["ticker"]) & _a6_pool_tickers if _a6_pool_tickers else set()
-            )
-            if _a6_pool_tickers:
+                _hb_age = None
+            if _hb_age is None:
+                st.caption("Scheduler heartbeat: not recorded yet.")
+            elif _hb_age < 300:
+                st.caption(f"Scheduler heartbeat: alive - last tick {_hb_age:.0f}s ago.")
+            else:
                 st.markdown(
-                    f"Of those, **{len(_a6_pool_big_movers)} are in the current Top 200 pool** "
-                    f"({len(_a6_pool_tickers)} tickers) - a directional signal only (see caption "
-                    "above), not a re-run of the actual selection."
-                )
-                # Worst-case scoring-cost bound: EVERY current pool ticker
-                # rescored fresh (an upper bound - in practice, a ticker
-                # already scored for this quarter/model/rubric costs
-                # nothing again; only a genuinely new pool entrant would).
-                # Token estimate is NOT from a real batch log (none
-                # available from this sandbox) - it's the measured length
-                # of top100_engine._SYSTEM_PROMPT (~4 chars/token, a
-                # standard rough approximation) plus a documented
-                # estimate for the small per-ticker user prompt and a
-                # ten-dimension structured-JSON output. Labelled as an
-                # ESTIMATE, not a measured figure.
-                _a6_est_input_tokens = (len(top100_engine._SYSTEM_PROMPT) // 4) + 150
-                _a6_est_output_tokens = 700
-                _a6_est_cost_per_ticker = top100_engine.estimate_batch_cost_usd(
-                    _a6_est_input_tokens, _a6_est_output_tokens
-                )
-                _a6_est_full_pool_cost = _a6_est_cost_per_ticker * len(_a6_pool_tickers)
-                st.caption(
-                    f"Estimated worst-case scoring cost if the ENTIRE current pool "
-                    f"({len(_a6_pool_tickers)} tickers) needed fresh scoring: "
-                    f"~${_a6_est_full_pool_cost:.2f} (~${_a6_est_cost_per_ticker:.4f}/ticker, "
-                    f"batch-priced, based on an estimated ~{_a6_est_input_tokens:,} input / "
-                    f"~{_a6_est_output_tokens:,} output tokens per ticker - NOT a measured "
-                    "figure, see caption above). In practice only a genuinely new pool entrant "
-                    "would cost anything - a ticker already scored this quarter/model/rubric is "
-                    "free to re-rank."
+                    f":red[**Scheduler may be stuck**] - last tick {_hb_age / 60:.0f} "
+                    "min ago (expected every few minutes). A redeploy restarts it."
                 )
 
-            if not _a6_big_movers.empty:
-                st.markdown("**Tickers moving by more than 10 points of MOS:**")
-                st.dataframe(
-                    _a6_big_movers.sort_values("mos_delta", key=abs, ascending=False),
-                    hide_index=True, width='stretch',
-                )
-
-    # --- STALE-PRICED TICKERS (Commit J, 21 Sep 2026, owner-reported) --
-    # A per-TICKER condition, not a data-SOURCE health check - the
-    # source_health_store pass/fail pattern right above doesn't fit an
-    # open-ended, variable-length ticker list, so this uses the same
-    # plain bullet-list pattern the "Top pages"/"Top src" panels further
-    # down this page already use for their own open-ended lists.
-    st.markdown("### Stale-priced tickers")
-    st.caption(
-        "Tickers nightly_scan.py's ghost-price guard has flagged: no "
-        "evidence of real trading (neither a moving close nor any "
-        "volume) over their last 5 scanned trading days - yfinance kept "
-        "returning the SAME frozen price every night (QUB.AX/Qube, "
-        "taken over: an exact 5.11 close every day from 2026-08-20 to "
-        "2026-09-17; LSF.AX/L1 Long Short Fund, merged into L1G.AX: "
-        "unchanged across its last several scans too - both found live "
-        "in a 2026-09-20 DB backup, LSF still ranking #12 in the ASX "
-        "200 scanner table with mos_pct 95.2 before this fix). Excluded "
-        "from every ranking/valuation surface site-wide while flagged - "
-        "see nightly_scan.analyze_ticker_lite()'s own comment for the "
-        "full list of what reads this flag. Clears itself the next "
-        "night real trading evidence returns (a halt lifting, say) - "
-        "nothing here needs a manual reset."
-    )
-    with st.container(border=True):
-        try:
-            _flagged = snapshot_store.flagged_stale_tickers()
-        except Exception:
-            _flagged = []
-        if not _flagged:
-            st.caption("None currently flagged.")
-        else:
-            for _ft in _flagged:
-                _ft_label = f"{_ft['ticker']}"
-                if _ft.get("company_name"):
-                    _ft_label += f" — {_ft['company_name']}"
-                if _ft.get("universe"):
-                    _ft_label += f" ({_ft['universe']})"
-                st.markdown(f"- {_ft_label}")
-
-    # --- QUOTE SNAPSHOTS (Trading Cost tab, Commit 1) - read-only view
-    # into quote_snapshot_store.py, the twice-daily (ASX-local/US-local)
-    # mid-session bid/ask recorder wired into scheduler_engine.py. This
-    # is how the owner confirms the recorder is actually working before
-    # anything built on top of it (Commit 2's estimator, Commit 3's tab)
-    # ships - the recorder itself runs regardless of ENABLE_TRADING_COST,
-    # so this panel can show real data well before that switch is on.
-    st.markdown("### Quote snapshots")
-    st.caption(
-        "The Trading Cost tab's daily real-quote recorder (quote_"
-        "recorder.py) - one bid/ask sample per ticker per day, taken "
-        "mid-session (13:00 local, ASX/US separately) so it's never "
-        "Yahoo's after-hours snapshot. Runs regardless of the Trading "
-        "Cost tab's own on/off switch."
-    )
-    with st.container(border=True):
-        try:
-            _qs_rows_per_day = quote_snapshot_store.rows_per_day(days=14)
-        except Exception:
-            _qs_rows_per_day = []
-        st.markdown("**Rows captured per day (last 14 days)**")
-        if not _qs_rows_per_day:
-            st.caption("No snapshots captured yet.")
-        else:
-            st.dataframe(pd.DataFrame(_qs_rows_per_day), width='stretch', hide_index=True)
-
-        try:
-            _qs_rejections = quote_snapshot_store.rejection_counts(days=14)
-        except Exception:
-            _qs_rejections = {}
-        st.markdown("**Rejection counts by reason (last 14 days)**")
-        if not _qs_rejections or not any(_qs_rejections.values()):
-            st.caption("No rejections logged.")
-        else:
-            _qs_rej_rows = [{"reason": k, "count": v} for k, v in _qs_rejections.items()]
-            st.dataframe(pd.DataFrame(_qs_rej_rows), width='stretch', hide_index=True)
-
-        try:
-            _qs_recent = quote_snapshot_store.recent_rows(limit=20)
-        except Exception:
-            _qs_recent = []
-        st.markdown("**20 most recent rows**")
-        if not _qs_recent:
-            st.caption("No snapshots captured yet.")
-        else:
-            st.dataframe(pd.DataFrame(_qs_recent), width='stretch', hide_index=True)
-
-    # --- OPERATING-INCOME AUDIT (Commit O, 21 Sep 2026; formula replaced
-    # by Commit Q, 21 Sep 2026; widened beyond ASX 200 + S&P 500 to every
-    # saved scan by Commit S, 21 Sep 2026, owner-reported - the EBIT
-    # correction applies to every stock scored, not just the two
-    # flagship universes; Commit Q's per-ticker gate replaced by Commit
-    # 2's per-YEAR one, 23 Sep 2026, owner-reported - see auto_
-    # compounder_engine.ebit_year_rows()'s own docstring). Pure dry-run: reads through
-    # moat_engine.compute_moat_dry_run() and auto_compounder_engine.
-    # ebit_ttm()/ebit_year_rows()(..., force_switch=...), none of which
-    # ever read/write the 24h moat_cache or auto_cv_sections cache, or
-    # touch the EBIT_FROM_PRETAX module-level global - see compute_moat_
-    # dry_run()'s own comment for why a forced computation must never go
-    # anywhere near either cache on a live multi-user site. Nothing here
-    # changes until EBIT_FROM_PRETAX is actually set in Railway.
-    #
-    # Commit S also switched every bundle fetch here to fundamentals_
-    # data.peek_cached_bundle() (cache-only, ignores the 24h TTL, NEVER
-    # fetches live) instead of get_bundle() (which falls through to a
-    # live yfinance/EODHD call on a miss) - auditing ~2,000+ tickers is
-    # only fast enough to run from a button click because it's pure local
-    # cache reads; a ticker with nothing cached is skipped and listed,
-    # never fetched. Each ticker's bundle is fetched exactly ONCE and
-    # reused for both the old and new force_switch computations (see
-    # compute_moat_dry_run()'s own `bundle=` parameter).
-    st.markdown("### Operating-income audit (dry-run)")
-    st.caption(
-        "Compares today's live figure (yfinance's own \"Operating "
-        "Income\" row) against the Commit 2 per-YEAR verify-then-correct "
-        "EBIT for every non-financials ticker in the selected "
-        "universe(s), using only already-cached fundamentals (never a "
-        "live yfinance/EODHD call - a ticker with nothing cached is "
-        "skipped and listed below). Per ticker-year: P = Pretax Income - "
-        "Net Non Operating Interest Income Expense - Other Income "
-        "Expense. If P matches yfinance's Operating Income within 3%, "
-        "there's no bug that year and EBIT = P (~= Operating Income "
-        "already). If it instead matches Operating Income + Reconciled "
-        "Depreciation within 3%, the D&A double-count is confirmed for "
-        "that year and EBIT = P (~= Operating Income + Reconciled "
-        "Depreciation). Neither -> EBIT stays at raw Operating Income, "
-        "flagged unverified. Each year stands on its own reconciliation "
-        "test now (Commit 2 removed the old ticker-level \"newest year "
-        "AND 2 others must match the SAME identity\" gate, which is what "
-        "rejected XRO.AX - its early years only ever verify via the "
-        "plain Operating Income match, its later years only via "
-        "Operating Income + Reconciled Depreciation, so no 3 years ever "
-        "shared one identity) - mixing two independently-verified years "
-        "is safe since each reconciled against its own year's pretax "
-        "income; an unverified year is still never mixed in. \"status\" "
-        "below: corrected = at least one verified year's EBIT actually "
-        "moved (>1% from its own raw Operating Income); unverified = not "
-        "corrected, but at least one year matched neither identity; "
-        "unchanged = every year already agreed with Operating Income (or "
-        "had no Pretax Income to test against). A ticker scanned under "
-        "more than one universe is counted once in the totals below (its "
-        "own row lists every universe it appeared in) but toward each "
-        "universe's own per-universe count. Quality is deliberately not "
-        "shown - quality_engine.py never reads operating income at all, "
-        "so this fix cannot move it, on any ticker."
-    )
-    with st.container(border=True):
-        _ebit_audit_candidate_universes = (
-            list(scanner_engine.AUSTRALIA_UNIVERSES) + list(scanner_engine.USA_UNIVERSES)
-            + [nightly_scan.IMPORTED_UNIVERSE]
+        # --- WEEKLY SCAN CALENDAR (Part 53.1) -----------------------------
+        st.markdown("### Weekly scan calendar")
+        st.caption(
+            "Rows = every universe; columns = the last 7 days (UTC). ✓ = a "
+            "full scan was saved that night, ◦ = prices were refreshed by "
+            "the reprice pass only, blank = nothing happened that night. ⧉ "
+            "marks a derived universe (built by filtering/union of an "
+            "already-scanned parent - it never gets a nightly scan slot of "
+            "its own, so it has no ✓/◦ of its own to show). Scheduled comes "
+            "from NIGHTLY_UNIVERSES (falling back to the code default when "
+            "that env var is unset) - a night a universe was scheduled for "
+            "but has no ✓ renders with a red outline. This grid only fills "
+            "from the day this feature shipped forward - there's no back-"
+            "dated history for nights before that."
         )
-        _ebit_audit_saved_universes = sorted(
-            _u for _u in _ebit_audit_candidate_universes
-            if os.path.exists(scan_store._path(_u))
-        )
-        _ebit_audit_universe_choice = st.selectbox(
-            "Universe", ["All saved universes"] + _ebit_audit_saved_universes,
-            key="admin_dash_ebit_audit_universe",
-        )
-        if st.button("Run audit", key="admin_dash_ebit_audit_btn"):
-            _target_universes = (
-                _ebit_audit_saved_universes if _ebit_audit_universe_choice == "All saved universes"
-                else [_ebit_audit_universe_choice]
+        with st.container(border=True):
+            try:
+                _cal = admin_metrics_store.scan_calendar_grid(days=7)
+            except Exception:
+                _cal = {}
+            try:
+                import scheduler_engine as _sched_cal
+                _cadence = _sched_cal.nightly_universe_cadence()
+            except Exception:
+                _cadence = {}
+            _today_utc = datetime.now(timezone.utc).date()
+            _cal_day_list = [
+                ((_today_utc - timedelta(days=_n)).strftime("%Y-%m-%d"),
+                 (_today_utc - timedelta(days=_n)).strftime("%a %d"))
+                for _n in range(6, -1, -1)
+            ]
+            st.markdown(
+                _render_scan_calendar_html(_cal, _cadence, _cal_day_list),
+                unsafe_allow_html=True,
             )
-            # ticker -> {universe, ...} it was scanned under (dedup point -
-            # every ticker is computed exactly once below regardless of how
-            # many of these universes it appears in); universe -> [ticker,
-            # ...] as-scanned (NOT deduped - this is what the per-universe
-            # counts below tally against, so a multi-universe ticker counts
-            # toward each of its own universes, same as any per-universe
-            # metric would).
-            _ticker_universes, _universe_tickers = {}, {}
-            for _uni in _target_universes:
+
+        # --- SOURCE HEALTH (Commit 2, 20 Sep 2026; Commit D added the market- --
+        # cap ranking; Commit G added the live ASX 200 scrape, 20 Sep 2026) ----
+        st.markdown("### Source health")
+        st.caption(
+            "Health checks for scanner_engine.py's live data fetches that "
+            "have last-known-good tracking: the live ASX 200 (Wikipedia), "
+            "the ASX Listed Companies CSV fetch_asx300()/fetch_allords() rank "
+            "against, and the nightly market-cap ranking built from it (the "
+            "pricing pass that fills out their tail past the live ASX 200 - "
+            "computed once overnight, never on a visitor's request). Without "
+            "this, Wikipedia was a single point of failure for three "
+            "universes at once (ASX 200 directly, plus ASX 300/All "
+            "Ordinaries, which both derive their tail from it) with nothing "
+            "to fall back to. A row-count guard alone only proves a fetch is "
+            "well-formed, not that it's current - asx300list.com/"
+            "allordslist.com both passed one for five years while frozen on "
+            "a 28 April 2021 snapshot, and a partial, throttled market-cap "
+            "pass would look just as well-formed while silently mis-ranking "
+            "or dropping names. 🔴 Stale means the fresh attempt or one of "
+            "its checks failed (row-count/sector-coverage for ASX 200; "
+            "cross-source/drift/canary/freshness-canary for the CSV - "
+            "wikipedia-delistings is informational only, it never fails the "
+            "CSV on its own; priced-ratio/row-count for the ranking), and "
+            "the site is serving the last known-good snapshot instead of "
+            "the fresh (bad) one - you'll also have gotten an email/push "
+            "about it the moment that first happened."
+        )
+        with st.container(border=True):
+            import source_health_store
+            try:
+                _health = source_health_store.list_all(scanner_engine.TRACKED_HEALTH_SOURCES)
+            except Exception:
+                _health = {}
+            if not _health:
+                st.caption("No tracked sources.")
+            for _i, (_src, _rec) in enumerate(_health.items()):
+                if _i:
+                    st.markdown("---")
+                if not _rec:
+                    st.markdown(f"**{_src}**")
+                    st.caption("Never checked yet")
+                    continue
+                _stale = bool(_rec.get("stale"))
+                _hc1, _hc2, _hc3 = st.columns([3, 2, 5])
+                with _hc1:
+                    st.markdown(f"**{_src}**")
+                    st.caption("🔴 Stale - serving last-known-good" if _stale else "🟢 Healthy")
+                    if _stale:
+                        st.caption(f"{_rec.get('consecutive_failures', 0)} consecutive failure(s)")
+                with _hc2:
+                    _last_good = _rec.get("last_good_at")
+                    st.caption("Last good fetch")
+                    st.write(_last_good[:19].replace("T", " ") + " UTC" if _last_good else "never")
+                    st.caption(f"{_rec.get('last_good_row_count', '-')} rows")
+                with _hc3:
+                    st.caption("Last check results")
+                    _checks = _rec.get("last_checks") or {}
+                    if not _checks:
+                        st.write("-")
+                    else:
+                        for _cname, _cres in _checks.items():
+                            _icon = "✅" if _cres.get("ok") else "❌"
+                            st.write(f"{_icon} **{_cname}**: {_cres.get('detail')}")
+
+        # --- UNIVERSE SCAN SIZES (Commit 1, 23 Sep 2026, owner-reported) ---
+        # A direct read of what's CURRENTLY on disk for the 7 ASX
+        # containment-chain/derived universes, independent of whether a
+        # Source health check has ever run against it - the "Universe
+        # integrity: X" rows in the panel above only show up once a scan
+        # or the boot-time cleanup has actually evaluated one; this table
+        # answers "what does the site have right now" directly, every
+        # load, which is what actually caught the ASX Small Ordinaries
+        # bug in the first place (a 79-ticker scan from 20 Sep 2026 that
+        # should have self-corrected and hadn't - see scanner_engine.
+        # verify_universe_before_save()'s own docstring for the guard this
+        # table's own "guard" column re-runs live, right here, so this
+        # table is never stale itself - it always reflects THIS load).
+        st.markdown("### Universe scan sizes")
+        st.caption(
+            "What's currently saved for each ASX containment-chain/derived "
+            "universe - row count, when it was generated, and a live "
+            "re-check of scanner_engine.verify_universe_before_save() "
+            "against those exact stored tickers (not a cached verdict)."
+        )
+        with st.container(border=True):
+            for _uname in scanner_engine.UNIVERSE_INTEGRITY_TRACKED_UNIVERSES:
                 try:
-                    _scan_payload = scan_store.load_scan_raw(_uni)
+                    _upayload = scan_store.load_scan_raw(_uname)
                 except Exception:
-                    _scan_payload = None
-                _tix = [r.get("Ticker") for r in (_scan_payload or {}).get("rows", []) if r.get("Ticker")]
-                _universe_tickers[_uni] = _tix
-                for _tk in _tix:
-                    _ticker_universes.setdefault(_tk, set()).add(_uni)
-
-            _unique_tickers = sorted(_ticker_universes.keys())
-            _total = len(_unique_tickers)
-            _progress_bar = st.progress(0.0)
-            _progress_caption = st.empty()
-
-            # Commit 2 (23 Sep 2026, owner-reported): per-pillar old/new
-            # points, not just the Moat total - reads compute_moat_dry_
-            # run()'s own "components" list (the SAME pillar functions
-            # compute_moat() itself calls, never a second reimplementation)
-            # - None for a pillar that didn't score at all for this
-            # ticker (dropped/not applicable), never a fabricated 0.
-            def _pillar_points(_result, _name):
-                for _c in (_result or {}).get("components") or []:
-                    if _c.get("pillar") == _name:
-                        return _c.get("points")
-                return None
-
-            _audit_rows = []
-            _skipped_no_cache = []
-            _CHUNK = 25
-            for _i, _tk in enumerate(_unique_tickers):
-                _bundle = fundamentals_data.peek_cached_bundle(_tk)
-                if _bundle is None:
-                    _skipped_no_cache.append(_tk)
-                else:
-                    _old = moat_engine.compute_moat_dry_run(_tk, force_switch=False, bundle=_bundle)
-                    _new = moat_engine.compute_moat_dry_run(_tk, force_switch=True, bundle=_bundle)
-                    if _old and _new and not _old.get("is_financials"):
+                    _upayload = None
+                _urows = (_upayload or {}).get("rows") or []
+                _ugen = (_upayload or {}).get("generated_at")
+                _uc1, _uc2, _uc3 = st.columns([3, 3, 6])
+                with _uc1:
+                    st.markdown(f"**{_uname}**")
+                with _uc2:
+                    if _ugen:
+                        st.write(f"{_ugen[:19].replace('T', ' ')} UTC")
+                    else:
+                        st.write("no saved scan")
+                    st.caption(f"{len(_urows)} row(s)")
+                with _uc3:
+                    if not _urows:
+                        st.write("-")
+                    else:
                         try:
-                            _ebit_old, _ = auto_compounder_engine.ebit_ttm(_bundle, False, force_switch=False)
-                            _ebit_new, _ = auto_compounder_engine.ebit_ttm(_bundle, False, force_switch=True)
-                            _q_rows = auto_compounder_engine.ebit_year_rows(_bundle, False, force_switch=True)
-                            _ticker_corrected = bool(_q_rows) and next(iter(_q_rows.values()))["ticker_corrected"]
-                            _unverified_years = [y for y, r in _q_rows.items() if r.get("year_status") == "unverified"]
-                        except Exception:
-                            _ebit_old = _ebit_new = None
-                            _ticker_corrected = False
-                            _unverified_years = []
-                        _status = "corrected" if _ticker_corrected else ("unverified" if _unverified_years else "unchanged")
-                        _moat_old, _moat_new = _old.get("score"), _new.get("score")
-                        _moat_delta = (
-                            (_moat_new - _moat_old) if (_moat_old is not None and _moat_new is not None) else None
-                        )
-                        # Commit 2 (23 Sep 2026, owner-reported): per-
-                        # pillar old/new, not just the Moat total - every
-                        # moat-affecting commit's own report needs "all
-                        # four pillar scores" per ticker, and pillar-
-                        # level detail was previously only visible one
-                        # ticker at a time via the Moat diagnostics panel
-                        # below, not across a whole audited universe here
-                        # (see _pillar_points()'s own definition above the
-                        # loop).
-                        _audit_rows.append({
-                            "ticker": _tk,
-                            "country": "AU" if _tk.upper().endswith(".AX") else "US",
-                            "universe": ", ".join(sorted(_ticker_universes[_tk])),
-                            "ebit_old": _ebit_old, "ebit_new": _ebit_new,
-                            "roic_old": _old.get("ttm_return"), "roic_new": _new.get("ttm_return"),
-                            "moat_old": _moat_old, "moat_new": _moat_new,
-                            "moat_delta": _moat_delta,
-                            "spread_old": _pillar_points(_old, "Excess-return spread"),
-                            "spread_new": _pillar_points(_new, "Excess-return spread"),
-                            "persistence_old": _pillar_points(_old, "Persistence"),
-                            "persistence_new": _pillar_points(_new, "Persistence"),
-                            "pricing_power_old": _pillar_points(_old, "Pricing power"),
-                            "pricing_power_new": _pillar_points(_new, "Pricing power"),
-                            "reinvestment_old": _pillar_points(_old, "Reinvestment"),
-                            "reinvestment_new": _pillar_points(_new, "Reinvestment"),
-                            "status": _status,
-                            "unverified_years": ", ".join(_unverified_years) if _unverified_years else "",
-                        })
-                    # else: financials mode, or fewer than 2 usable
-                    # statement years - silently excluded, same as before
-                    # Commit S (not "skipped - no cache", which is only
-                    # for a ticker with nothing cached at all).
-                if (_i + 1) % _CHUNK == 0 or (_i + 1) == _total:
-                    _progress_bar.progress((_i + 1) / _total if _total else 1.0)
-                    _progress_caption.caption(f"Processed {_i + 1}/{_total} ticker(s) - {_tk}")
+                            _utickers = [r.get("Ticker") for r in _urows if r.get("Ticker")]
+                            _uok, _ureason = scanner_engine.verify_universe_before_save(_uname, _utickers)
+                            _uicon = "✅" if _uok else "❌"
+                            st.write(f"{_uicon} {_ureason}")
+                        except Exception as e:
+                            st.write(f"check failed: {e}")
 
-            _progress_bar.empty()
-            _progress_caption.empty()
+        # --- STALE-PRICED TICKERS (Commit J, 21 Sep 2026, owner-reported) --
+        # A per-TICKER condition, not a data-SOURCE health check - the
+        # source_health_store pass/fail pattern right above doesn't fit an
+        # open-ended, variable-length ticker list, so this uses the same
+        # plain bullet-list pattern the "Top pages"/"Top src" panels further
+        # down this page already use for their own open-ended lists.
+        st.markdown("### Stale-priced tickers")
+        st.caption(
+            "Tickers nightly_scan.py's ghost-price guard has flagged: no "
+            "evidence of real trading (neither a moving close nor any "
+            "volume) over their last 5 scanned trading days - yfinance kept "
+            "returning the SAME frozen price every night (QUB.AX/Qube, "
+            "taken over: an exact 5.11 close every day from 2026-08-20 to "
+            "2026-09-17; LSF.AX/L1 Long Short Fund, merged into L1G.AX: "
+            "unchanged across its last several scans too - both found live "
+            "in a 2026-09-20 DB backup, LSF still ranking #12 in the ASX "
+            "200 scanner table with mos_pct 95.2 before this fix). Excluded "
+            "from every ranking/valuation surface site-wide while flagged - "
+            "see nightly_scan.analyze_ticker_lite()'s own comment for the "
+            "full list of what reads this flag. Clears itself the next "
+            "night real trading evidence returns (a halt lifting, say) - "
+            "nothing here needs a manual reset."
+        )
+        with st.container(border=True):
+            try:
+                _flagged = snapshot_store.flagged_stale_tickers()
+            except Exception:
+                _flagged = []
+            if not _flagged:
+                st.caption("None currently flagged.")
+            else:
+                for _ft in _flagged:
+                    _ft_label = f"{_ft['ticker']}"
+                    if _ft.get("company_name"):
+                        _ft_label += f" — {_ft['company_name']}"
+                    if _ft.get("universe"):
+                        _ft_label += f" ({_ft['universe']})"
+                    st.markdown(f"- {_ft_label}")
 
-            st.session_state["admin_dash_ebit_audit_rows"] = _audit_rows
-            st.session_state["admin_dash_ebit_audit_skipped"] = _skipped_no_cache
-            st.session_state["admin_dash_ebit_audit_universe_tickers"] = _universe_tickers
+        # --- QUOTE SNAPSHOTS (Trading Cost tab, Commit 1) - read-only view
+        # into quote_snapshot_store.py, the twice-daily (ASX-local/US-local)
+        # mid-session bid/ask recorder wired into scheduler_engine.py. This
+        # is how the owner confirms the recorder is actually working before
+        # anything built on top of it (Commit 2's estimator, Commit 3's tab)
+        # ships - the recorder itself runs regardless of ENABLE_TRADING_COST,
+        # so this panel can show real data well before that switch is on.
+        st.markdown("### Quote snapshots")
+        st.caption(
+            "The Trading Cost tab's daily real-quote recorder (quote_"
+            "recorder.py) - one bid/ask sample per ticker per day, taken "
+            "mid-session (13:00 local, ASX/US separately) so it's never "
+            "Yahoo's after-hours snapshot. Runs regardless of the Trading "
+            "Cost tab's own on/off switch."
+        )
+        with st.container(border=True):
+            try:
+                _qs_rows_per_day = quote_snapshot_store.rows_per_day(days=14)
+            except Exception:
+                _qs_rows_per_day = []
+            st.markdown("**Rows captured per day (last 14 days)**")
+            if not _qs_rows_per_day:
+                st.caption("No snapshots captured yet.")
+            else:
+                st.dataframe(pd.DataFrame(_qs_rows_per_day), width='stretch', hide_index=True)
 
-        _audit_rows = st.session_state.get("admin_dash_ebit_audit_rows")
-        _skipped_no_cache = st.session_state.get("admin_dash_ebit_audit_skipped") or []
-        _universe_tickers = st.session_state.get("admin_dash_ebit_audit_universe_tickers") or {}
+            try:
+                _qs_rejections = quote_snapshot_store.rejection_counts(days=14)
+            except Exception:
+                _qs_rejections = {}
+            st.markdown("**Rejection counts by reason (last 14 days)**")
+            if not _qs_rejections or not any(_qs_rejections.values()):
+                st.caption("No rejections logged.")
+            else:
+                _qs_rej_rows = [{"reason": k, "count": v} for k, v in _qs_rejections.items()]
+                st.dataframe(pd.DataFrame(_qs_rej_rows), width='stretch', hide_index=True)
 
-        if _skipped_no_cache:
-            with st.expander(f"{len(_skipped_no_cache)} ticker(s) skipped - no cached fundamentals on file"):
-                st.dataframe(pd.DataFrame({"ticker": _skipped_no_cache}), hide_index=True, width='stretch')
+            try:
+                _qs_recent = quote_snapshot_store.recent_rows(limit=20)
+            except Exception:
+                _qs_recent = []
+            st.markdown("**20 most recent rows**")
+            if not _qs_recent:
+                st.caption("No snapshots captured yet.")
+            else:
+                st.dataframe(pd.DataFrame(_qs_recent), width='stretch', hide_index=True)
 
-        if _audit_rows:
-            _audit_df = pd.DataFrame(_audit_rows)
-            _au_n = int((_audit_df["country"] == "AU").sum())
-            _us_n = int((_audit_df["country"] == "US").sum())
-            st.markdown(f"**{len(_audit_df)} non-financials ticker(s) audited** (deduped across universes) — AU {_au_n} · US {_us_n}")
-
-            _status_counts = _audit_df.groupby(["status", "country"]).size().unstack(fill_value=0)
-            for _c in ("AU", "US"):
-                if _c not in _status_counts.columns:
-                    _status_counts[_c] = 0
-            _status_lines = []
-            for _st_name in ("corrected", "unverified", "unchanged"):
-                _row_au = int(_status_counts.loc[_st_name, "AU"]) if _st_name in _status_counts.index else 0
-                _row_us = int(_status_counts.loc[_st_name, "US"]) if _st_name in _status_counts.index else 0
-                _status_lines.append(f"- **{_st_name}**: {_row_au + _row_us} (AU {_row_au} · US {_row_us})")
-            st.markdown("**Overall:**\n" + "\n".join(_status_lines))
-
-            if _universe_tickers:
-                _status_by_ticker = dict(zip(_audit_df["ticker"], _audit_df["status"]))
-                _per_universe_rows = []
-                for _uni, _tix in _universe_tickers.items():
-                    _counts = {"corrected": 0, "unverified": 0, "unchanged": 0, "skipped_or_financials": 0}
-                    for _tk in _tix:
-                        _counts[_status_by_ticker.get(_tk, "skipped_or_financials")] += 1
-                    _per_universe_rows.append({"universe": _uni, "tickers": len(_tix), **_counts})
-                st.markdown("**Per-universe counts:**")
-                st.dataframe(
-                    pd.DataFrame(_per_universe_rows).sort_values("universe"),
-                    hide_index=True, width='stretch',
-                )
-
-            _unverified_df = _audit_df[_audit_df["unverified_years"] != ""]
-            if not _unverified_df.empty:
-                st.markdown(f"**{len(_unverified_df)} ticker(s) with at least one unverified year** (kept at yfinance's Operating Income, not corrected):")
-                st.dataframe(
-                    _unverified_df[["ticker", "country", "universe", "status", "unverified_years"]],
-                    hide_index=True, width='stretch',
-                )
-                st.download_button(
-                    "Download unverified as CSV",
-                    _unverified_df.to_csv(index=False).encode("utf-8"),
-                    file_name="stocksdeepdive_ebit_audit_unverified.csv",
-                    mime="text/csv",
-                    key="admin_dash_download_ebit_audit_unverified",
+        # --- TOP 100 SCORING COST (honest cost accounting, 1 Oct 2026,
+        # owner-directed) - last-7-days cost from top100_ingest_log, the
+        # in-app number to compare against the Anthropic Console's own
+        # usage page for the same window. See top100_engine.poll_and_
+        # ingest_batch()'s own docstring for what writes that table. -----
+        st.markdown("### Top 200 scoring cost")
+        with st.container(border=True):
+            try:
+                _t100_cost = top100_store.ingest_cost_last_n_days(7)
+            except Exception:
+                _t100_cost = None
+            if _t100_cost and _t100_cost["batches"]:
+                _t100_c1, _t100_c2, _t100_c3 = st.columns(3)
+                _t100_c1.metric("Est. cost, last 7 days", f"${_t100_cost['cost_usd']:.2f}")
+                _t100_c2.metric("Batches ingested", _t100_cost["batches"])
+                _t100_c3.metric("Companies scored", _t100_cost["scored"])
+                st.caption(
+                    f"{_t100_cost['cache_creation_tokens']:,} cache-write + "
+                    f"{_t100_cost['cache_read_tokens']:,} cache-read input tokens in that "
+                    "window - compare the cost figure above with the Anthropic Console's "
+                    "own usage page for the same 7 days."
                 )
             else:
-                st.caption("No ticker had an unverified year.")
-
-            _movable = _audit_df.dropna(subset=["moat_delta"]).copy()
-            if not _movable.empty:
-                _movable["abs_delta"] = _movable["moat_delta"].abs()
-                _movers = _movable.sort_values("abs_delta", ascending=False).head(30).drop(columns="abs_delta")
-                st.markdown("**30 biggest Moat-score movers (old vs new):**")
-                st.dataframe(_movers, hide_index=True, width='stretch')
-                st.download_button(
-                    "Download movers as CSV",
-                    _movers.to_csv(index=False).encode("utf-8"),
-                    file_name="stocksdeepdive_ebit_audit_movers.csv",
-                    mime="text/csv",
-                    key="admin_dash_download_ebit_audit_movers",
+                st.caption("No batch ingested in the last 7 days yet.")
+            # Newcomer persistence filter (1 Oct 2026, owner decision, v6
+            # cost task) - how many pooled tickers are CURRENTLY true
+            # newcomers held back by top100_engine._true_newcomer_gated()
+            # until they hold their pool slot for NEWCOMER_PERSISTENCE_
+            # NIGHTS consecutive nightly selections. See top100_engine.
+            # _count_persistence_deferred()'s own docstring.
+            try:
+                _t100_deferred_pool = top100_store.current_pool() + top100_store.current_asx_extension()
+                _t100_deferred = top100_engine._count_persistence_deferred(_t100_deferred_pool, top100_engine.MODEL_TOP100)
+            except Exception:
+                _t100_deferred = None
+            if _t100_deferred is not None:
+                st.caption(
+                    f"Deferred (newcomer persistence filter): {_t100_deferred} ticker"
+                    f"{'s' if _t100_deferred != 1 else ''} currently held back, waiting to hold "
+                    f"their pool slot for {top100_engine.NEWCOMER_PERSISTENCE_NIGHTS} consecutive nights."
                 )
-            else:
-                st.caption("No ticker had both an old and a new Moat score to compare.")
-        elif "admin_dash_ebit_audit_rows" in st.session_state:
-            st.caption("No non-financials tickers with cached fundamentals were found for the selected universe(s).")
 
-    # --- PRICING POWER - LEVEL DRY-RUN (Commit 3, 23 Sep 2026, owner-
-    # reported): same pure dry-run contract as the Operating-income
-    # audit above - reads through moat_engine.compute_moat_dry_run(
-    # force_pricing_level=...), never touches the live MOAT_PRICING_
-    # LEVEL env var or the 24h moat_cache (see that function's own
-    # comment). Reuses fundamentals_data.peek_cached_bundle() the same
-    # way and for the same reason (auditing a whole saved universe from
-    # a button click has to stay pure local-cache reads, never a live
-    # yfinance/EODHD call). This is the tool Commit 3's own report
-    # leans on for the REAL median-margin distribution the proposed
-    # level bands (moat_engine._PRICING_LEVEL_BANDS_GROSS/_OPERATING)
-    # should be checked against before MOAT_PRICING_LEVEL is ever set
-    # in Railway - unlike the EBIT audit above, this one is NOT
-    # restricted to non-financials, since the pricing-power pillar
-    # applies in financials mode too.
-    st.markdown("### Pricing power - level dry-run (MOAT_PRICING_LEVEL preview)")
-    st.caption(
-        "Compares today's Pricing power pillar (held/stability/growth "
-        "only, 25 pts) against the Commit 3 version with a \"level\" "
-        "sub-component added: the MEDIAN of the same margin series the "
-        "pillar already uses (gross margin, or operating margin on the "
-        "documented no-Gross-Profit-row fallback path), banded "
-        "separately per path, worth 10 of the pillar's 25 points - "
-        "held/stability/growth rescale to 8/4/3 so the pillar's own "
-        "max is unchanged. Proposed bands (a starting proposal, NOT "
-        "yet checked against a real distribution - see moat_engine."
-        "_PRICING_LEVEL_BANDS_GROSS/_OPERATING's own comment): gross "
-        "median >=60%/40-60%/25-40%/<25% -> 10/6/3/0 pts; operating "
-        "median >=25%/12-25%/5-12%/<5% -> 10/6/3/0 pts (operating "
-        "margins sit structurally lower than gross margins, hence the "
-        "separate ladder). Fewer than 3 usable years of margin data "
-        "drops the level component only (never scores it 0) and "
-        "reweights the pillar to /15. This panel reports the real "
-        "median-margin distribution for both paths across the selected "
-        "universe(s), plus up/down/flat counts and the biggest Moat-"
-        "score movers, so the bands above can be confirmed or adjusted "
-        "before the switch is ever set."
-    )
-    with st.container(border=True):
-        _pl_candidate_universes = (
-            list(scanner_engine.AUSTRALIA_UNIVERSES) + list(scanner_engine.USA_UNIVERSES)
-            + [nightly_scan.IMPORTED_UNIVERSE]
+        # --- SYSTEM --------------------------------------------------------
+        st.markdown("---")
+        st.markdown("### System")
+        _s1, _s2, _s3, _s4 = st.columns(4)
+        with _s1:
+            try:
+                _usage = volume_monitor.disk_usage()
+            except Exception:
+                _usage = None
+            if _usage:
+                _gb_used = _usage["used_bytes"] / (1024 ** 3)
+                _gb_total = _usage["total_bytes"] / (1024 ** 3)
+                st.metric("Volume disk", f"{_gb_used:.1f} GB",
+                          f"of {_gb_total:.1f} GB", delta_color="off")
+            else:
+                st.metric("Volume disk", "unavailable")
+        with _s2:
+            try:
+                _spend = ai_usage_store.spend_this_month()
+                _calls = sum(v["count"] for v in
+                            ai_usage_store.usage_by_feature_this_month().values())
+                st.metric("AI spend (month)", f"US${_spend:,.2f}", f"{_calls} calls",
+                          delta_color="off")
+            except Exception:
+                st.metric("AI spend (month)", "unavailable")
+        with _s3:
+            _req_total = _req.get("current", 0)
+            _req_5xx = _pulse.get("requests_5xx", {"current": 0})["current"]
+            _err_pct = (_req_5xx / _req_total * 100) if _req_total else 0.0
+            st.metric("5xx errors (7d)", f"{_err_pct:.1f}%", f"{_req_5xx} of {_req_total}",
+                      delta_color="off")
+        with _s4:
+            try:
+                _push = push_store.subscription_count()
+                st.metric("Push subscribers", _push["emails"], f"{_push['devices']} device(s)",
+                          delta_color="off")
+            except Exception:
+                st.metric("Push subscribers", "unavailable")
+
+
+    elif _admin_tab == "🛠 Admin tools":
+        st.markdown("#### Run now")
+        # --- RESCAN NOW (URGENT COMMIT 3, 25 Sep 2026, owner-reported) -----
+        # The manual override for exactly today's situation (see COMMIT 2
+        # right above this in the same task - the automatic "nothing
+        # servable bypasses the daily cap" fix): a universe picker + button
+        # so a stuck universe never again has to wait on the scheduler's own
+        # clock, whatever the reason it's stuck. Placed right after the
+        # "Universe scan sizes" table above, which already shows exactly
+        # which universes need this.
+        _render_rescan_now_control()
+
+        with st.container(border=True):
+            # TASK 110 (Director-directed, urgent, 24 Dec 2026): owner-only
+            # "Run Top 200 job now" - queues Top 100 (then Rising Stars +
+            # support levels as normal, via the EXISTING trigger chain) for
+            # the latest completed scan, without waiting for tonight's own
+            # 23:00 UTC trigger. Same two-step confirm pattern as TASK 108B's
+            # own admin cost-confirm flow above (_ts2_full_estimate_tickers)
+            # - see scheduler_engine.queue_top100_job_now()'s own docstring
+            # for exactly what it refuses on (a live lock, an abandoned
+            # worker, or a latest scan that isn't fully saved yet).
+            if st.button("Run Top 200 job now", key="admin_queue_top100_btn"):
+                st.session_state["_admin_queue_top100_pending"] = True
+            if st.session_state.get("_admin_queue_top100_pending"):
+                st.warning(
+                    "Queues the Top 200 selection job for the latest completed scan "
+                    "(then Rising Stars and support levels run as normal). Refused "
+                    "while a scan or the Top 200 job is currently running."
+                )
+                if st.button("Confirm and queue", key="admin_queue_top100_confirm_btn"):
+                    if not ai_gate.is_owner(paywall_engine.current_user_email()):
+                        st.error("This action isn't available.")
+                    else:
+                        import scheduler_engine as _se_queue
+                        _queued_ok, _queued_detail = _se_queue.queue_top100_job_now(_se_queue._cfg())
+                        if _queued_ok:
+                            st.success(f"Top 200 job queued for {_queued_detail} - it will "
+                                       "run on the scheduler's next tick.")
+                        else:
+                            st.warning(f"Not queued: {_queued_detail}")
+                    del st.session_state["_admin_queue_top100_pending"]
+
+        # --- RECOMPUTE THIS TICKER NOW (3 Oct 2026, owner-directed) - see
+        # _render_recompute_ticker_panel()'s own docstring. Same "no gate
+        # of its own, final section of this page" pattern as every panel
+        # above.
+        st.markdown("---")
+        _render_recompute_ticker_panel()
+
+        # --- RECOMPUTE QUALITY V2 FOR ALL STORED ROWS (TASK 56, 13 Nov 2026,
+        # Director-directed) - one-off refresh so the go-live preview no
+        # longer shows stale pre-TASK-51 Quality v2 values for universes not
+        # yet rescanned since that fix. Placed right after Rescan now: both
+        # are owner-only, on-demand tools that queue work for the scheduler's
+        # next tick rather than running in this request thread.
+        _render_quality_v2_refresh_control()
+
+        # --- TOP 100 RESUBMISSION PAUSE + BATCH INSPECTOR (3 Oct 2026,
+        # owner-directed, resubmission-loop investigation) - see each
+        # panel's own docstring. Same "no gate of its own, final sections
+        # of this page" pattern as the valuation audit panel just above.
+        st.markdown("---")
+        _render_resubmit_pause_panel()
+        st.markdown("---")
+        st.markdown("#### Features")
+        # --- IMPORTED SCREEN (TRADINGVIEW) --------------------------------
+        # Owner-reported (28 Sep 2026): this section used to render on the
+        # Compare tab - moved here, its own section, so Comparison (and
+        # Scanner, where it lived before that) show nothing from it. See
+        # _render_screen_import_admin()'s own docstring for the full history
+        # and why it no longer self-gates on _factual().
+        st.markdown("---")
+        _render_screen_import_admin()
+
+        # --- COMMODITIES admin test (TASK 105, Director-directed, 18 Dec
+        # 2026, standing admin-test-before-public rule) - see _render_
+        # commodities_admin_test_panel()'s own docstring.
+        _render_commodities_admin_test_panel()
+
+        # --- INDUSTRIES admin test (TASK 107, Director-directed, 19 Dec
+        # 2026, standing admin-test-before-public rule) - see _render_
+        # industries_admin_test_panel()'s own docstring.
+        _render_industries_admin_test_panel()
+
+        st.markdown("---")
+        st.markdown("#### Settings")
+        # --- PRIVATE UNIVERSES (Stage 1b, 3 Oct 2026, Director-directed) -
+        # see _render_private_universes_panel()'s own docstring. Same "no
+        # gate of its own, final section of this page" pattern as every
+        # panel above.
+        st.markdown("---")
+        _render_private_universes_panel()
+
+        # --- MARKET READINESS (PART 3 STEP 3.1 of instruction_health_
+        # fixes_chart_and_new_markets.md, 8 Oct 2026, Director-directed) -
+        # see _render_market_readiness_panel()'s own docstring. Same "no
+        # gate of its own" pattern as every panel above.
+        st.markdown("---")
+        _render_market_readiness_panel()
+
+        # --- TOP 200 SCHEMA MODE (COMMIT 4 of instruction_top200_unrated_
+        # and_blank_replies_combined.md, 5 Oct 2026, Director-directed) -
+        # see _render_top200_schema_mode_panel()'s own docstring. Same "no
+        # gate of its own, final section of this page" pattern as every
+        # panel above.
+        st.markdown("---")
+        _render_top200_schema_mode_panel()
+
+
+    elif _admin_tab == "🔍 Code verification":
+        st.markdown("#### Feature tests")
+        # --- TEMPORARY SETBACK CHECK admin test (TASK 108A, Director-
+        # directed) - see _render_temporary_setback_admin_test_panel()'s own
+        # docstring. Admin-only by design - no public-facing version exists.
+        _render_temporary_setback_admin_test_panel()
+
+        # --- TEMPORARY SETBACK - BOTH STEPS admin test (TASK 108B,
+        # Director-directed) - see _render_temp_setback_108b_admin_test_
+        # panel()'s own docstring. Purely additive next to the 108A panel
+        # above, which it never touches.
+        _render_temp_setback_108b_admin_test_panel()
+
+        # --- INCREMENTAL OPERATING MARGIN admin test (TASK 104, Director-
+        # directed, 18 Dec 2026, standing admin-test-before-public rule) -
+        # see _render_incremental_margin_admin_test_panel()'s own docstring.
+        _render_incremental_margin_admin_test_panel()
+
+        st.markdown("---")
+        st.markdown("#### Top 200 checks")
+        # --- TOP 100 BATCH INSPECTOR - split from the resubmission-pause
+        # panel above by TASK 111's own admin-dashboard reorg; same panel,
+        # same function call, different tab. ------------------------------
+        st.markdown("---")
+        _render_batch_inspector_panel()
+        # --- STORED SCORE VIEWER (3 Oct 2026, owner-directed, degenerate-
+        # response guard task) - see _render_stored_score_viewer_panel()'s
+        # own docstring. Same "no gate of its own, final section of this
+        # page" pattern as every panel above.
+        st.markdown("---")
+        _render_stored_score_viewer_panel()
+
+        # --- COMPANIES LOCKED OUT BY A DEGENERATE RESPONSE (Commit A2, 5
+        # Oct 2026, owner-directed) - see _render_degenerate_accepted_
+        # panel()'s own docstring. Same "no gate of its own, final section
+        # of this page" pattern as every panel above.
+        st.markdown("---")
+        _render_degenerate_accepted_panel()
+
+        # --- TOP 200 COVERAGE (COMMIT 1 of instruction_top200_unrated_and_
+        # blank_replies_combined.md, 5 Oct 2026, Director-directed) - see
+        # _render_top200_coverage_panel()'s own docstring. Same "no gate of
+        # its own, final section of this page" pattern as every panel above.
+        st.markdown("---")
+        _render_top200_coverage_panel()
+
+        # --- RATING ON WHAT IS KNOWN (COMMIT 5 of instruction_top200_
+        # unrated_and_blank_replies_combined.md, 5 Oct 2026, Director-
+        # directed, PART C) - see _render_top200_partial_rating_dry_run_
+        # panel()'s own docstring. Placed right beside the COMMIT 1 panel
+        # per the task's own instruction. Same "no gate of its own, final
+        # section of this page" pattern as every panel above.
+        st.markdown("---")
+        _render_top200_partial_rating_dry_run_panel()
+
+        # --- TOP 200 BACKFILL PREVIEW (COMMIT 3 of instruction_top200_
+        # unrated_and_blank_replies_combined.md, 5 Oct 2026, Director-
+        # directed) - see _render_top200_backfill_preview_panel()'s own
+        # docstring. Same "no gate of its own, final section of this page"
+        # pattern as every panel above.
+        st.markdown("---")
+        _render_top200_backfill_preview_panel()
+
+        # --- REPLAY AT DATE (TASK 38, Director-directed, 7 Nov 2026) - see
+        # _render_replay_at_date_panel()'s own docstring. Same "no gate of
+        # its own, final section of this page" pattern as every panel above.
+        st.markdown("---")
+        _render_replay_at_date_panel()
+
+        # --- TOP 200 PREVIEW (PART 5 STEP 5.2 of instruction_health_fixes_
+        # chart_and_new_markets.md, 8 Oct 2026, Director-directed) - see
+        # _render_top200_preview_panel()'s own docstring. Same "no gate of
+        # its own beyond its own switch" pattern as every panel above.
+        st.markdown("---")
+        _render_top200_preview_panel()
+
+        st.markdown("---")
+        st.markdown("#### Data audits")
+        # --- DATA AUDIT CHECKS (data-correctness audit item 5, 27 Sep 2026,
+        # owner-directed) - see _render_data_audit_checks_panel()'s own
+        # docstring. Placed right after Rescan now: both are owner-only,
+        # on-demand, network-using tools guarded by the same scan-lock/
+        # schedule refusal.
+        _render_data_audit_checks_panel()
+
+        # --- VALUATION CHANGE AUDIT (2 Oct 2026, owner-directed, Commit 2 of
+        # the 23:00 UTC incident response) - see _render_valuation_change_
+        # audit_panel()'s own docstring. Read-only against score_history/
+        # saved scan rows (no network, no scan/batch trigger) - placed as
+        # the final section of this page, same pattern as every other
+        # owner-only diagnostic panel above.
+        st.markdown("---")
+        _render_valuation_change_audit_panel()
+
+        # --- FINANCIALS DRY RUN (Commit 5 of instruction_financials_
+        # income_store_and_top200_guard.md, 4 Oct 2026, Director-directed) -
+        # inside the Valuation change audit area, see _render_financials_
+        # dry_run_panel()'s own docstring. Same "no gate of its own" pattern
+        # as every panel on this page.
+        _render_financials_dry_run_panel()
+
+        # --- OPERATING-INCOME AUDIT (Commit O, 21 Sep 2026; formula replaced
+        # by Commit Q, 21 Sep 2026; widened beyond ASX 200 + S&P 500 to every
+        # saved scan by Commit S, 21 Sep 2026, owner-reported - the EBIT
+        # correction applies to every stock scored, not just the two
+        # flagship universes; Commit Q's per-ticker gate replaced by Commit
+        # 2's per-YEAR one, 23 Sep 2026, owner-reported - see auto_
+        # compounder_engine.ebit_year_rows()'s own docstring). Pure dry-run: reads through
+        # moat_engine.compute_moat_dry_run() and auto_compounder_engine.
+        # ebit_ttm()/ebit_year_rows()(..., force_switch=...), none of which
+        # ever read/write the 24h moat_cache or auto_cv_sections cache, or
+        # touch the EBIT_FROM_PRETAX module-level global - see compute_moat_
+        # dry_run()'s own comment for why a forced computation must never go
+        # anywhere near either cache on a live multi-user site. Nothing here
+        # changes until EBIT_FROM_PRETAX is actually set in Railway.
+        #
+        # Commit S also switched every bundle fetch here to fundamentals_
+        # data.peek_cached_bundle() (cache-only, ignores the 24h TTL, NEVER
+        # fetches live) instead of get_bundle() (which falls through to a
+        # live yfinance/EODHD call on a miss) - auditing ~2,000+ tickers is
+        # only fast enough to run from a button click because it's pure local
+        # cache reads; a ticker with nothing cached is skipped and listed,
+        # never fetched. Each ticker's bundle is fetched exactly ONCE and
+        # reused for both the old and new force_switch computations (see
+        # compute_moat_dry_run()'s own `bundle=` parameter).
+        st.markdown("### Operating-income audit (dry-run)")
+        st.caption(
+            "Compares today's live figure (yfinance's own \"Operating "
+            "Income\" row) against the Commit 2 per-YEAR verify-then-correct "
+            "EBIT for every non-financials ticker in the selected "
+            "universe(s), using only already-cached fundamentals (never a "
+            "live yfinance/EODHD call - a ticker with nothing cached is "
+            "skipped and listed below). Per ticker-year: P = Pretax Income - "
+            "Net Non Operating Interest Income Expense - Other Income "
+            "Expense. If P matches yfinance's Operating Income within 3%, "
+            "there's no bug that year and EBIT = P (~= Operating Income "
+            "already). If it instead matches Operating Income + Reconciled "
+            "Depreciation within 3%, the D&A double-count is confirmed for "
+            "that year and EBIT = P (~= Operating Income + Reconciled "
+            "Depreciation). Neither -> EBIT stays at raw Operating Income, "
+            "flagged unverified. Each year stands on its own reconciliation "
+            "test now (Commit 2 removed the old ticker-level \"newest year "
+            "AND 2 others must match the SAME identity\" gate, which is what "
+            "rejected XRO.AX - its early years only ever verify via the "
+            "plain Operating Income match, its later years only via "
+            "Operating Income + Reconciled Depreciation, so no 3 years ever "
+            "shared one identity) - mixing two independently-verified years "
+            "is safe since each reconciled against its own year's pretax "
+            "income; an unverified year is still never mixed in. \"status\" "
+            "below: corrected = at least one verified year's EBIT actually "
+            "moved (>1% from its own raw Operating Income); unverified = not "
+            "corrected, but at least one year matched neither identity; "
+            "unchanged = every year already agreed with Operating Income (or "
+            "had no Pretax Income to test against). A ticker scanned under "
+            "more than one universe is counted once in the totals below (its "
+            "own row lists every universe it appeared in) but toward each "
+            "universe's own per-universe count. Quality is deliberately not "
+            "shown - quality_engine.py never reads operating income at all, "
+            "so this fix cannot move it, on any ticker."
         )
-        _pl_saved_universes = sorted(
-            _u for _u in _pl_candidate_universes
-            if os.path.exists(scan_store._path(_u))
-        )
-        _pl_universe_choice = st.selectbox(
-            "Universe", ["All saved universes"] + _pl_saved_universes,
-            key="admin_dash_pricing_level_universe",
-        )
-        if st.button("Run pricing-level dry run", key="admin_dash_pricing_level_btn"):
-            _pl_target_universes = (
-                _pl_saved_universes if _pl_universe_choice == "All saved universes"
-                else [_pl_universe_choice]
+        with st.container(border=True):
+            _ebit_audit_candidate_universes = (
+                list(scanner_engine.AUSTRALIA_UNIVERSES) + list(scanner_engine.USA_UNIVERSES)
+                + [nightly_scan.IMPORTED_UNIVERSE]
             )
-            _pl_ticker_universes, _pl_universe_tickers = {}, {}
-            for _uni in _pl_target_universes:
-                try:
-                    _scan_payload = scan_store.load_scan_raw(_uni)
-                except Exception:
-                    _scan_payload = None
-                _tix = [r.get("Ticker") for r in (_scan_payload or {}).get("rows", []) if r.get("Ticker")]
-                _pl_universe_tickers[_uni] = _tix
-                for _tk in _tix:
-                    _pl_ticker_universes.setdefault(_tk, set()).add(_uni)
+            _ebit_audit_saved_universes = sorted(
+                _u for _u in _ebit_audit_candidate_universes
+                if os.path.exists(scan_store._path(_u))
+            )
+            _ebit_audit_universe_choice = st.selectbox(
+                "Universe", ["All saved universes"] + _ebit_audit_saved_universes,
+                key="admin_dash_ebit_audit_universe",
+            )
+            if st.button("Run audit", key="admin_dash_ebit_audit_btn"):
+                _target_universes = (
+                    _ebit_audit_saved_universes if _ebit_audit_universe_choice == "All saved universes"
+                    else [_ebit_audit_universe_choice]
+                )
+                # ticker -> {universe, ...} it was scanned under (dedup point -
+                # every ticker is computed exactly once below regardless of how
+                # many of these universes it appears in); universe -> [ticker,
+                # ...] as-scanned (NOT deduped - this is what the per-universe
+                # counts below tally against, so a multi-universe ticker counts
+                # toward each of its own universes, same as any per-universe
+                # metric would).
+                _ticker_universes, _universe_tickers = {}, {}
+                for _uni in _target_universes:
+                    try:
+                        _scan_payload = scan_store.load_scan_raw(_uni)
+                    except Exception:
+                        _scan_payload = None
+                    _tix = [r.get("Ticker") for r in (_scan_payload or {}).get("rows", []) if r.get("Ticker")]
+                    _universe_tickers[_uni] = _tix
+                    for _tk in _tix:
+                        _ticker_universes.setdefault(_tk, set()).add(_uni)
 
-            _pl_unique_tickers = sorted(_pl_ticker_universes.keys())
-            _pl_total = len(_pl_unique_tickers)
-            _pl_progress_bar = st.progress(0.0)
-            _pl_progress_caption = st.empty()
+                _unique_tickers = sorted(_ticker_universes.keys())
+                _total = len(_unique_tickers)
+                _progress_bar = st.progress(0.0)
+                _progress_caption = st.empty()
 
-            def _pp_points(_result):
-                for _c in (_result or {}).get("components") or []:
-                    if _c.get("pillar") == "Pricing power":
-                        return _c.get("points")
-                return None
+                # Commit 2 (23 Sep 2026, owner-reported): per-pillar old/new
+                # points, not just the Moat total - reads compute_moat_dry_
+                # run()'s own "components" list (the SAME pillar functions
+                # compute_moat() itself calls, never a second reimplementation)
+                # - None for a pillar that didn't score at all for this
+                # ticker (dropped/not applicable), never a fabricated 0.
+                def _pillar_points(_result, _name):
+                    for _c in (_result or {}).get("components") or []:
+                        if _c.get("pillar") == _name:
+                            return _c.get("points")
+                    return None
 
-            _pl_rows = []
-            _pl_skipped_no_cache = []
-            _CHUNK = 25
-            for _i, _tk in enumerate(_pl_unique_tickers):
-                _bundle = fundamentals_data.peek_cached_bundle(_tk)
-                if _bundle is None:
-                    _pl_skipped_no_cache.append(_tk)
-                else:
-                    _old_detail, _new_detail = {}, {}
-                    _old = moat_engine.compute_moat_dry_run(
-                        _tk, force_switch=None, bundle=_bundle,
-                        force_pricing_level=False, pricing_detail=_old_detail,
-                    )
-                    _new = moat_engine.compute_moat_dry_run(
-                        _tk, force_switch=None, bundle=_bundle,
-                        force_pricing_level=True, pricing_detail=_new_detail,
-                    )
-                    if _old and _new:
-                        _pp_old, _pp_new = _pp_points(_old), _pp_points(_new)
-                        if _pp_old is not None and _pp_new is not None:
-                            _path = "operating (fallback)" if _new_detail.get("used_fallback") else "gross"
-                            _delta = round(_pp_new - _pp_old, 1)
-                            _direction = "up" if _delta > 0.05 else ("down" if _delta < -0.05 else "flat")
+                _audit_rows = []
+                _skipped_no_cache = []
+                _CHUNK = 25
+                for _i, _tk in enumerate(_unique_tickers):
+                    _bundle = fundamentals_data.peek_cached_bundle(_tk)
+                    if _bundle is None:
+                        _skipped_no_cache.append(_tk)
+                    else:
+                        _old = moat_engine.compute_moat_dry_run(_tk, force_switch=False, bundle=_bundle)
+                        _new = moat_engine.compute_moat_dry_run(_tk, force_switch=True, bundle=_bundle)
+                        if _old and _new and not _old.get("is_financials"):
+                            try:
+                                _ebit_old, _ = auto_compounder_engine.ebit_ttm(_bundle, False, force_switch=False)
+                                _ebit_new, _ = auto_compounder_engine.ebit_ttm(_bundle, False, force_switch=True)
+                                _q_rows = auto_compounder_engine.ebit_year_rows(_bundle, False, force_switch=True)
+                                _ticker_corrected = bool(_q_rows) and next(iter(_q_rows.values()))["ticker_corrected"]
+                                _unverified_years = [y for y, r in _q_rows.items() if r.get("year_status") == "unverified"]
+                            except Exception:
+                                _ebit_old = _ebit_new = None
+                                _ticker_corrected = False
+                                _unverified_years = []
+                            _status = "corrected" if _ticker_corrected else ("unverified" if _unverified_years else "unchanged")
                             _moat_old, _moat_new = _old.get("score"), _new.get("score")
-                            _pl_rows.append({
+                            _moat_delta = (
+                                (_moat_new - _moat_old) if (_moat_old is not None and _moat_new is not None) else None
+                            )
+                            # Commit 2 (23 Sep 2026, owner-reported): per-
+                            # pillar old/new, not just the Moat total - every
+                            # moat-affecting commit's own report needs "all
+                            # four pillar scores" per ticker, and pillar-
+                            # level detail was previously only visible one
+                            # ticker at a time via the Moat diagnostics panel
+                            # below, not across a whole audited universe here
+                            # (see _pillar_points()'s own definition above the
+                            # loop).
+                            _audit_rows.append({
                                 "ticker": _tk,
                                 "country": "AU" if _tk.upper().endswith(".AX") else "US",
-                                "universe": ", ".join(sorted(_pl_ticker_universes[_tk])),
-                                "path": _path,
-                                "pricing_power_old": _pp_old,
-                                "pricing_power_new": _pp_new,
-                                "direction": _direction,
-                                "level_median": _new_detail.get("level_median"),
-                                "level_years": _new_detail.get("level_years"),
-                                "level_points": _new_detail.get("level_points"),
+                                "universe": ", ".join(sorted(_ticker_universes[_tk])),
+                                "ebit_old": _ebit_old, "ebit_new": _ebit_new,
+                                "roic_old": _old.get("ttm_return"), "roic_new": _new.get("ttm_return"),
+                                "moat_old": _moat_old, "moat_new": _moat_new,
+                                "moat_delta": _moat_delta,
+                                "spread_old": _pillar_points(_old, "Excess-return spread"),
+                                "spread_new": _pillar_points(_new, "Excess-return spread"),
+                                "persistence_old": _pillar_points(_old, "Persistence"),
+                                "persistence_new": _pillar_points(_new, "Persistence"),
+                                "pricing_power_old": _pillar_points(_old, "Pricing power"),
+                                "pricing_power_new": _pillar_points(_new, "Pricing power"),
+                                "reinvestment_old": _pillar_points(_old, "Reinvestment"),
+                                "reinvestment_new": _pillar_points(_new, "Reinvestment"),
+                                "status": _status,
+                                "unverified_years": ", ".join(_unverified_years) if _unverified_years else "",
+                            })
+                        # else: financials mode, or fewer than 2 usable
+                        # statement years - silently excluded, same as before
+                        # Commit S (not "skipped - no cache", which is only
+                        # for a ticker with nothing cached at all).
+                    if (_i + 1) % _CHUNK == 0 or (_i + 1) == _total:
+                        _progress_bar.progress((_i + 1) / _total if _total else 1.0)
+                        _progress_caption.caption(f"Processed {_i + 1}/{_total} ticker(s) - {_tk}")
+
+                _progress_bar.empty()
+                _progress_caption.empty()
+
+                st.session_state["admin_dash_ebit_audit_rows"] = _audit_rows
+                st.session_state["admin_dash_ebit_audit_skipped"] = _skipped_no_cache
+                st.session_state["admin_dash_ebit_audit_universe_tickers"] = _universe_tickers
+
+            _audit_rows = st.session_state.get("admin_dash_ebit_audit_rows")
+            _skipped_no_cache = st.session_state.get("admin_dash_ebit_audit_skipped") or []
+            _universe_tickers = st.session_state.get("admin_dash_ebit_audit_universe_tickers") or {}
+
+            if _skipped_no_cache:
+                with st.expander(f"{len(_skipped_no_cache)} ticker(s) skipped - no cached fundamentals on file"):
+                    st.dataframe(pd.DataFrame({"ticker": _skipped_no_cache}), hide_index=True, width='stretch')
+
+            if _audit_rows:
+                _audit_df = pd.DataFrame(_audit_rows)
+                _au_n = int((_audit_df["country"] == "AU").sum())
+                _us_n = int((_audit_df["country"] == "US").sum())
+                st.markdown(f"**{len(_audit_df)} non-financials ticker(s) audited** (deduped across universes) — AU {_au_n} · US {_us_n}")
+
+                _status_counts = _audit_df.groupby(["status", "country"]).size().unstack(fill_value=0)
+                for _c in ("AU", "US"):
+                    if _c not in _status_counts.columns:
+                        _status_counts[_c] = 0
+                _status_lines = []
+                for _st_name in ("corrected", "unverified", "unchanged"):
+                    _row_au = int(_status_counts.loc[_st_name, "AU"]) if _st_name in _status_counts.index else 0
+                    _row_us = int(_status_counts.loc[_st_name, "US"]) if _st_name in _status_counts.index else 0
+                    _status_lines.append(f"- **{_st_name}**: {_row_au + _row_us} (AU {_row_au} · US {_row_us})")
+                st.markdown("**Overall:**\n" + "\n".join(_status_lines))
+
+                if _universe_tickers:
+                    _status_by_ticker = dict(zip(_audit_df["ticker"], _audit_df["status"]))
+                    _per_universe_rows = []
+                    for _uni, _tix in _universe_tickers.items():
+                        _counts = {"corrected": 0, "unverified": 0, "unchanged": 0, "skipped_or_financials": 0}
+                        for _tk in _tix:
+                            _counts[_status_by_ticker.get(_tk, "skipped_or_financials")] += 1
+                        _per_universe_rows.append({"universe": _uni, "tickers": len(_tix), **_counts})
+                    st.markdown("**Per-universe counts:**")
+                    st.dataframe(
+                        pd.DataFrame(_per_universe_rows).sort_values("universe"),
+                        hide_index=True, width='stretch',
+                    )
+
+                _unverified_df = _audit_df[_audit_df["unverified_years"] != ""]
+                if not _unverified_df.empty:
+                    st.markdown(f"**{len(_unverified_df)} ticker(s) with at least one unverified year** (kept at yfinance's Operating Income, not corrected):")
+                    st.dataframe(
+                        _unverified_df[["ticker", "country", "universe", "status", "unverified_years"]],
+                        hide_index=True, width='stretch',
+                    )
+                    st.download_button(
+                        "Download unverified as CSV",
+                        _unverified_df.to_csv(index=False).encode("utf-8"),
+                        file_name="stocksdeepdive_ebit_audit_unverified.csv",
+                        mime="text/csv",
+                        key="admin_dash_download_ebit_audit_unverified",
+                    )
+                else:
+                    st.caption("No ticker had an unverified year.")
+
+                _movable = _audit_df.dropna(subset=["moat_delta"]).copy()
+                if not _movable.empty:
+                    _movable["abs_delta"] = _movable["moat_delta"].abs()
+                    _movers = _movable.sort_values("abs_delta", ascending=False).head(30).drop(columns="abs_delta")
+                    st.markdown("**30 biggest Moat-score movers (old vs new):**")
+                    st.dataframe(_movers, hide_index=True, width='stretch')
+                    st.download_button(
+                        "Download movers as CSV",
+                        _movers.to_csv(index=False).encode("utf-8"),
+                        file_name="stocksdeepdive_ebit_audit_movers.csv",
+                        mime="text/csv",
+                        key="admin_dash_download_ebit_audit_movers",
+                    )
+                else:
+                    st.caption("No ticker had both an old and a new Moat score to compare.")
+            elif "admin_dash_ebit_audit_rows" in st.session_state:
+                st.caption("No non-financials tickers with cached fundamentals were found for the selected universe(s).")
+
+        # --- EVOLUTION SINCE PURCHASE, SHADOW (TASK 16, Director-directed,
+        # 19 Oct 2026) - see _render_evolution_shadow_panel()'s own docstring.
+        # Placed here, directly after Market readiness and BEFORE the slow
+        # Top 200 preview panel below, per the Director's own instruction ("that
+        # panel is slow and delays everything below it"). Same "no gate of its
+        # own" pattern as every panel above.
+        st.markdown("---")
+        _render_evolution_shadow_panel()
+
+        # --- HEALTH SCORE: NEWS METHOD COMPARISON (PART B STEP B2 of
+        # instruction_portfolio_scoring_and_currency_table.md, 6 Oct 2026,
+        # Director-directed) - see _render_portfolio_health_news_v2_
+        # comparison_panel()'s own docstring. Same "no gate of its own,
+        # final section of this page" pattern as every panel above.
+        st.markdown("---")
+        _render_portfolio_health_news_v2_comparison_panel()
+
+
+    elif _admin_tab == "🧪 Scoring previews":
+        # --- QUALITY V2 PREVIEW (TASK 32, Director-directed, owner request,
+        # 5 Nov 2026, SHADOW MODE / TEST ONLY) - see _render_quality_v2_
+        # preview_panel()'s own docstring. Same "no gate of its own, final
+        # section of this page" pattern as every panel above.
+        st.markdown("---")
+        _render_quality_v2_preview_panel()
+
+        # --- PRICING POWER - LEVEL DRY-RUN (Commit 3, 23 Sep 2026, owner-
+        # reported): same pure dry-run contract as the Operating-income
+        # audit above - reads through moat_engine.compute_moat_dry_run(
+        # force_pricing_level=...), never touches the live MOAT_PRICING_
+        # LEVEL env var or the 24h moat_cache (see that function's own
+        # comment). Reuses fundamentals_data.peek_cached_bundle() the same
+        # way and for the same reason (auditing a whole saved universe from
+        # a button click has to stay pure local-cache reads, never a live
+        # yfinance/EODHD call). This is the tool Commit 3's own report
+        # leans on for the REAL median-margin distribution the proposed
+        # level bands (moat_engine._PRICING_LEVEL_BANDS_GROSS/_OPERATING)
+        # should be checked against before MOAT_PRICING_LEVEL is ever set
+        # in Railway - unlike the EBIT audit above, this one is NOT
+        # restricted to non-financials, since the pricing-power pillar
+        # applies in financials mode too.
+        st.markdown("### Pricing power - level dry-run (MOAT_PRICING_LEVEL preview)")
+        st.caption(
+            "Compares today's Pricing power pillar (held/stability/growth "
+            "only, 25 pts) against the Commit 3 version with a \"level\" "
+            "sub-component added: the MEDIAN of the same margin series the "
+            "pillar already uses (gross margin, or operating margin on the "
+            "documented no-Gross-Profit-row fallback path), banded "
+            "separately per path, worth 10 of the pillar's 25 points - "
+            "held/stability/growth rescale to 8/4/3 so the pillar's own "
+            "max is unchanged. Proposed bands (a starting proposal, NOT "
+            "yet checked against a real distribution - see moat_engine."
+            "_PRICING_LEVEL_BANDS_GROSS/_OPERATING's own comment): gross "
+            "median >=60%/40-60%/25-40%/<25% -> 10/6/3/0 pts; operating "
+            "median >=25%/12-25%/5-12%/<5% -> 10/6/3/0 pts (operating "
+            "margins sit structurally lower than gross margins, hence the "
+            "separate ladder). Fewer than 3 usable years of margin data "
+            "drops the level component only (never scores it 0) and "
+            "reweights the pillar to /15. This panel reports the real "
+            "median-margin distribution for both paths across the selected "
+            "universe(s), plus up/down/flat counts and the biggest Moat-"
+            "score movers, so the bands above can be confirmed or adjusted "
+            "before the switch is ever set."
+        )
+        with st.container(border=True):
+            _pl_candidate_universes = (
+                list(scanner_engine.AUSTRALIA_UNIVERSES) + list(scanner_engine.USA_UNIVERSES)
+                + [nightly_scan.IMPORTED_UNIVERSE]
+            )
+            _pl_saved_universes = sorted(
+                _u for _u in _pl_candidate_universes
+                if os.path.exists(scan_store._path(_u))
+            )
+            _pl_universe_choice = st.selectbox(
+                "Universe", ["All saved universes"] + _pl_saved_universes,
+                key="admin_dash_pricing_level_universe",
+            )
+            if st.button("Run pricing-level dry run", key="admin_dash_pricing_level_btn"):
+                _pl_target_universes = (
+                    _pl_saved_universes if _pl_universe_choice == "All saved universes"
+                    else [_pl_universe_choice]
+                )
+                _pl_ticker_universes, _pl_universe_tickers = {}, {}
+                for _uni in _pl_target_universes:
+                    try:
+                        _scan_payload = scan_store.load_scan_raw(_uni)
+                    except Exception:
+                        _scan_payload = None
+                    _tix = [r.get("Ticker") for r in (_scan_payload or {}).get("rows", []) if r.get("Ticker")]
+                    _pl_universe_tickers[_uni] = _tix
+                    for _tk in _tix:
+                        _pl_ticker_universes.setdefault(_tk, set()).add(_uni)
+
+                _pl_unique_tickers = sorted(_pl_ticker_universes.keys())
+                _pl_total = len(_pl_unique_tickers)
+                _pl_progress_bar = st.progress(0.0)
+                _pl_progress_caption = st.empty()
+
+                def _pp_points(_result):
+                    for _c in (_result or {}).get("components") or []:
+                        if _c.get("pillar") == "Pricing power":
+                            return _c.get("points")
+                    return None
+
+                _pl_rows = []
+                _pl_skipped_no_cache = []
+                _CHUNK = 25
+                for _i, _tk in enumerate(_pl_unique_tickers):
+                    _bundle = fundamentals_data.peek_cached_bundle(_tk)
+                    if _bundle is None:
+                        _pl_skipped_no_cache.append(_tk)
+                    else:
+                        _old_detail, _new_detail = {}, {}
+                        _old = moat_engine.compute_moat_dry_run(
+                            _tk, force_switch=None, bundle=_bundle,
+                            force_pricing_level=False, pricing_detail=_old_detail,
+                        )
+                        _new = moat_engine.compute_moat_dry_run(
+                            _tk, force_switch=None, bundle=_bundle,
+                            force_pricing_level=True, pricing_detail=_new_detail,
+                        )
+                        if _old and _new:
+                            _pp_old, _pp_new = _pp_points(_old), _pp_points(_new)
+                            if _pp_old is not None and _pp_new is not None:
+                                _path = "operating (fallback)" if _new_detail.get("used_fallback") else "gross"
+                                _delta = round(_pp_new - _pp_old, 1)
+                                _direction = "up" if _delta > 0.05 else ("down" if _delta < -0.05 else "flat")
+                                _moat_old, _moat_new = _old.get("score"), _new.get("score")
+                                _pl_rows.append({
+                                    "ticker": _tk,
+                                    "country": "AU" if _tk.upper().endswith(".AX") else "US",
+                                    "universe": ", ".join(sorted(_pl_ticker_universes[_tk])),
+                                    "path": _path,
+                                    "pricing_power_old": _pp_old,
+                                    "pricing_power_new": _pp_new,
+                                    "direction": _direction,
+                                    "level_median": _new_detail.get("level_median"),
+                                    "level_years": _new_detail.get("level_years"),
+                                    "level_points": _new_detail.get("level_points"),
+                                    "moat_old": _moat_old,
+                                    "moat_new": _moat_new,
+                                    "moat_delta": (
+                                        round(_moat_new - _moat_old, 1)
+                                        if (_moat_old is not None and _moat_new is not None) else None
+                                    ),
+                                })
+                    if (_i + 1) % _CHUNK == 0 or (_i + 1) == _pl_total:
+                        _pl_progress_bar.progress((_i + 1) / _pl_total if _pl_total else 1.0)
+                        _pl_progress_caption.caption(f"Processed {_i + 1}/{_pl_total} ticker(s) - {_tk}")
+
+                _pl_progress_bar.empty()
+                _pl_progress_caption.empty()
+
+                st.session_state["admin_dash_pricing_level_rows"] = _pl_rows
+                st.session_state["admin_dash_pricing_level_skipped"] = _pl_skipped_no_cache
+
+            _pl_rows = st.session_state.get("admin_dash_pricing_level_rows")
+            _pl_skipped_no_cache = st.session_state.get("admin_dash_pricing_level_skipped") or []
+
+            if _pl_skipped_no_cache:
+                with st.expander(f"{len(_pl_skipped_no_cache)} ticker(s) skipped - no cached fundamentals on file"):
+                    st.dataframe(pd.DataFrame({"ticker": _pl_skipped_no_cache}), hide_index=True, width='stretch')
+
+            if _pl_rows:
+                _pl_df = pd.DataFrame(_pl_rows)
+                st.markdown(f"**{len(_pl_df)} ticker(s) audited** (deduped across universes)")
+
+                for _path_name in ("gross", "operating (fallback)"):
+                    _path_df = _pl_df[_pl_df["path"] == _path_name]
+                    if _path_df.empty:
+                        continue
+                    _up = int((_path_df["direction"] == "up").sum())
+                    _down = int((_path_df["direction"] == "down").sum())
+                    _flat = int((_path_df["direction"] == "flat").sum())
+                    st.markdown(f"**{_path_name} path** ({len(_path_df)} ticker(s)): up {_up} · down {_down} · flat {_flat}")
+
+                    _medians = _path_df["level_median"].dropna()
+                    if not _medians.empty:
+                        _q = _medians.quantile([0.10, 0.25, 0.5, 0.75, 0.90])
+                        st.caption(
+                            f"Median-margin distribution ({len(_medians)} ticker(s) with "
+                            f">=3 usable years): p10 {_q[0.10]:.1%} · p25 {_q[0.25]:.1%} "
+                            f"· median {_q[0.5]:.1%} · p75 {_q[0.75]:.1%} · "
+                            f"p90 {_q[0.90]:.1%}"
+                        )
+                    else:
+                        st.caption("No ticker on this path had >=3 usable years to form a median.")
+
+                _pl_movable = _pl_df.dropna(subset=["moat_delta"]).copy()
+                if not _pl_movable.empty:
+                    _pl_movable["abs_delta"] = _pl_movable["moat_delta"].abs()
+                    _pl_movers = _pl_movable.sort_values("abs_delta", ascending=False).head(10).drop(columns="abs_delta")
+                    st.markdown("**10 biggest Moat-score movers (old vs new):**")
+                    st.dataframe(_pl_movers, hide_index=True, width='stretch')
+                    st.download_button(
+                        "Download pricing-level movers as CSV",
+                        _pl_movers.to_csv(index=False).encode("utf-8"),
+                        file_name="stocksdeepdive_pricing_level_movers.csv",
+                        mime="text/csv",
+                        key="admin_dash_download_pricing_level_movers",
+                    )
+                else:
+                    st.caption("No ticker had both an old and a new Moat score to compare.")
+
+                st.download_button(
+                    "Download full pricing-level dry-run as CSV",
+                    _pl_df.to_csv(index=False).encode("utf-8"),
+                    file_name="stocksdeepdive_pricing_level_dryrun.csv",
+                    mime="text/csv",
+                    key="admin_dash_download_pricing_level_full",
+                )
+            elif "admin_dash_pricing_level_rows" in st.session_state:
+                st.caption("No tickers with cached fundamentals were found for the selected universe(s).")
+
+        # --- RETURN ON TANGIBLE CAPITAL DRY-RUN (Commit 4, 23 Sep 2026,
+        # owner-reported): same pure dry-run contract as the two panels
+        # above - reads through moat_engine.compute_moat_dry_run(force_
+        # tangible_roic=...), never touches the live MOAT_TANGIBLE_ROIC env
+        # var or the 24h moat_cache. ROTC itself is computed unconditionally
+        # by moat_engine (see _year_return_series()'s own comment) and is
+        # ALSO shown, always, in the per-ticker Moat diagnostics expander
+        # above on the Deep Dive page - this panel is specifically the
+        # "count of tickers whose ROTC exceeds ROIC by 5+ points, AU vs US"
+        # report this commit's own task asks for, across a whole saved
+        # universe rather than one ticker at a time.
+        st.markdown("### Return on tangible capital - dry-run (MOAT_TANGIBLE_ROIC preview)")
+        st.caption(
+            "ROTC = NOPAT / (average invested capital - goodwill and other "
+            "intangibles) - the same invested-capital base ROIC already "
+            "uses, minus what an acquisition premium added to it. Computed "
+            "for every ticker regardless of the switch (None wherever the "
+            "goodwill/intangibles row isn't on file). MOAT_TANGIBLE_ROIC, "
+            "when set, only changes the Persistence pillar: a year counts if "
+            "ROIC > 12% OR ROTC > 20% (Excess-return spread keeps using ROIC "
+            "alone either way - paying for an acquisition is a real cost of "
+            "capital and isn't waived there). \"Exceeds ROIC by 5+pts\" below "
+            "compares each ticker's own TTM figures."
+        )
+        with st.container(border=True):
+            _tr_candidate_universes = (
+                list(scanner_engine.AUSTRALIA_UNIVERSES) + list(scanner_engine.USA_UNIVERSES)
+                + [nightly_scan.IMPORTED_UNIVERSE]
+            )
+            _tr_saved_universes = sorted(
+                _u for _u in _tr_candidate_universes
+                if os.path.exists(scan_store._path(_u))
+            )
+            _tr_universe_choice = st.selectbox(
+                "Universe", ["All saved universes"] + _tr_saved_universes,
+                key="admin_dash_tangible_roic_universe",
+            )
+            if st.button("Run tangible-ROIC dry run", key="admin_dash_tangible_roic_btn"):
+                _tr_target_universes = (
+                    _tr_saved_universes if _tr_universe_choice == "All saved universes"
+                    else [_tr_universe_choice]
+                )
+                _tr_ticker_universes, _tr_universe_tickers = {}, {}
+                for _uni in _tr_target_universes:
+                    try:
+                        _scan_payload = scan_store.load_scan_raw(_uni)
+                    except Exception:
+                        _scan_payload = None
+                    _tix = [r.get("Ticker") for r in (_scan_payload or {}).get("rows", []) if r.get("Ticker")]
+                    _tr_universe_tickers[_uni] = _tix
+                    for _tk in _tix:
+                        _tr_ticker_universes.setdefault(_tk, set()).add(_uni)
+
+                _tr_unique_tickers = sorted(_tr_ticker_universes.keys())
+                _tr_total = len(_tr_unique_tickers)
+                _tr_progress_bar = st.progress(0.0)
+                _tr_progress_caption = st.empty()
+
+                def _tr_points(_result):
+                    for _c in (_result or {}).get("components") or []:
+                        if _c.get("pillar") == "Persistence":
+                            return _c.get("points")
+                    return None
+
+                _tr_rows = []
+                _tr_skipped_no_cache = []
+                _CHUNK = 25
+                for _i, _tk in enumerate(_tr_unique_tickers):
+                    _bundle = fundamentals_data.peek_cached_bundle(_tk)
+                    if _bundle is None:
+                        _tr_skipped_no_cache.append(_tk)
+                    else:
+                        _old = moat_engine.compute_moat_dry_run(_tk, force_switch=None, bundle=_bundle, force_tangible_roic=False)
+                        _new = moat_engine.compute_moat_dry_run(_tk, force_switch=None, bundle=_bundle, force_tangible_roic=True)
+                        if _old and _new:
+                            _ttm_roic, _ttm_rotc = _old.get("ttm_return"), _old.get("ttm_rotc")
+                            _exceeds_5pt = (
+                                _ttm_roic is not None and _ttm_rotc is not None
+                                and (_ttm_rotc - _ttm_roic) >= 0.05
+                            )
+                            _persistence_old, _persistence_new = _tr_points(_old), _tr_points(_new)
+                            _moat_old, _moat_new = _old.get("score"), _new.get("score")
+                            _tr_rows.append({
+                                "ticker": _tk,
+                                "country": "AU" if _tk.upper().endswith(".AX") else "US",
+                                "universe": ", ".join(sorted(_tr_ticker_universes[_tk])),
+                                "ttm_roic": _ttm_roic,
+                                "ttm_rotc": _ttm_rotc,
+                                "rotc_minus_roic": (
+                                    round(_ttm_rotc - _ttm_roic, 4) if (_ttm_roic is not None and _ttm_rotc is not None) else None
+                                ),
+                                "exceeds_5pt": _exceeds_5pt,
+                                "persistence_old": _persistence_old,
+                                "persistence_new": _persistence_new,
                                 "moat_old": _moat_old,
                                 "moat_new": _moat_new,
                                 "moat_delta": (
@@ -39908,957 +40394,501 @@ def page_admin_dashboard():
                                     if (_moat_old is not None and _moat_new is not None) else None
                                 ),
                             })
-                if (_i + 1) % _CHUNK == 0 or (_i + 1) == _pl_total:
-                    _pl_progress_bar.progress((_i + 1) / _pl_total if _pl_total else 1.0)
-                    _pl_progress_caption.caption(f"Processed {_i + 1}/{_pl_total} ticker(s) - {_tk}")
+                    if (_i + 1) % _CHUNK == 0 or (_i + 1) == _tr_total:
+                        _tr_progress_bar.progress((_i + 1) / _tr_total if _tr_total else 1.0)
+                        _tr_progress_caption.caption(f"Processed {_i + 1}/{_tr_total} ticker(s) - {_tk}")
 
-            _pl_progress_bar.empty()
-            _pl_progress_caption.empty()
+                _tr_progress_bar.empty()
+                _tr_progress_caption.empty()
 
-            st.session_state["admin_dash_pricing_level_rows"] = _pl_rows
-            st.session_state["admin_dash_pricing_level_skipped"] = _pl_skipped_no_cache
+                st.session_state["admin_dash_tangible_roic_rows"] = _tr_rows
+                st.session_state["admin_dash_tangible_roic_skipped"] = _tr_skipped_no_cache
 
-        _pl_rows = st.session_state.get("admin_dash_pricing_level_rows")
-        _pl_skipped_no_cache = st.session_state.get("admin_dash_pricing_level_skipped") or []
+            _tr_rows = st.session_state.get("admin_dash_tangible_roic_rows")
+            _tr_skipped_no_cache = st.session_state.get("admin_dash_tangible_roic_skipped") or []
 
-        if _pl_skipped_no_cache:
-            with st.expander(f"{len(_pl_skipped_no_cache)} ticker(s) skipped - no cached fundamentals on file"):
-                st.dataframe(pd.DataFrame({"ticker": _pl_skipped_no_cache}), hide_index=True, width='stretch')
+            if _tr_skipped_no_cache:
+                with st.expander(f"{len(_tr_skipped_no_cache)} ticker(s) skipped - no cached fundamentals on file"):
+                    st.dataframe(pd.DataFrame({"ticker": _tr_skipped_no_cache}), hide_index=True, width='stretch')
 
-        if _pl_rows:
-            _pl_df = pd.DataFrame(_pl_rows)
-            st.markdown(f"**{len(_pl_df)} ticker(s) audited** (deduped across universes)")
+            if _tr_rows:
+                _tr_df = pd.DataFrame(_tr_rows)
+                st.markdown(f"**{len(_tr_df)} ticker(s) audited** (deduped across universes)")
 
-            for _path_name in ("gross", "operating (fallback)"):
-                _path_df = _pl_df[_pl_df["path"] == _path_name]
-                if _path_df.empty:
-                    continue
-                _up = int((_path_df["direction"] == "up").sum())
-                _down = int((_path_df["direction"] == "down").sum())
-                _flat = int((_path_df["direction"] == "flat").sum())
-                st.markdown(f"**{_path_name} path** ({len(_path_df)} ticker(s)): up {_up} · down {_down} · flat {_flat}")
-
-                _medians = _path_df["level_median"].dropna()
-                if not _medians.empty:
-                    _q = _medians.quantile([0.10, 0.25, 0.5, 0.75, 0.90])
-                    st.caption(
-                        f"Median-margin distribution ({len(_medians)} ticker(s) with "
-                        f">=3 usable years): p10 {_q[0.10]:.1%} · p25 {_q[0.25]:.1%} "
-                        f"· median {_q[0.5]:.1%} · p75 {_q[0.75]:.1%} · "
-                        f"p90 {_q[0.90]:.1%}"
-                    )
-                else:
-                    st.caption("No ticker on this path had >=3 usable years to form a median.")
-
-            _pl_movable = _pl_df.dropna(subset=["moat_delta"]).copy()
-            if not _pl_movable.empty:
-                _pl_movable["abs_delta"] = _pl_movable["moat_delta"].abs()
-                _pl_movers = _pl_movable.sort_values("abs_delta", ascending=False).head(10).drop(columns="abs_delta")
-                st.markdown("**10 biggest Moat-score movers (old vs new):**")
-                st.dataframe(_pl_movers, hide_index=True, width='stretch')
-                st.download_button(
-                    "Download pricing-level movers as CSV",
-                    _pl_movers.to_csv(index=False).encode("utf-8"),
-                    file_name="stocksdeepdive_pricing_level_movers.csv",
-                    mime="text/csv",
-                    key="admin_dash_download_pricing_level_movers",
+                _tr_exceed_df = _tr_df[_tr_df["exceeds_5pt"] == True]  # noqa: E712
+                _tr_au = int((_tr_exceed_df["country"] == "AU").sum())
+                _tr_us = int((_tr_exceed_df["country"] == "US").sum())
+                st.markdown(
+                    f"**ROTC exceeds ROIC by 5+ points (TTM):** {len(_tr_exceed_df)} "
+                    f"ticker(s) - AU {_tr_au} · US {_tr_us}"
                 )
-            else:
-                st.caption("No ticker had both an old and a new Moat score to compare.")
-
-            st.download_button(
-                "Download full pricing-level dry-run as CSV",
-                _pl_df.to_csv(index=False).encode("utf-8"),
-                file_name="stocksdeepdive_pricing_level_dryrun.csv",
-                mime="text/csv",
-                key="admin_dash_download_pricing_level_full",
-            )
-        elif "admin_dash_pricing_level_rows" in st.session_state:
-            st.caption("No tickers with cached fundamentals were found for the selected universe(s).")
-
-    # --- RETURN ON TANGIBLE CAPITAL DRY-RUN (Commit 4, 23 Sep 2026,
-    # owner-reported): same pure dry-run contract as the two panels
-    # above - reads through moat_engine.compute_moat_dry_run(force_
-    # tangible_roic=...), never touches the live MOAT_TANGIBLE_ROIC env
-    # var or the 24h moat_cache. ROTC itself is computed unconditionally
-    # by moat_engine (see _year_return_series()'s own comment) and is
-    # ALSO shown, always, in the per-ticker Moat diagnostics expander
-    # above on the Deep Dive page - this panel is specifically the
-    # "count of tickers whose ROTC exceeds ROIC by 5+ points, AU vs US"
-    # report this commit's own task asks for, across a whole saved
-    # universe rather than one ticker at a time.
-    st.markdown("### Return on tangible capital - dry-run (MOAT_TANGIBLE_ROIC preview)")
-    st.caption(
-        "ROTC = NOPAT / (average invested capital - goodwill and other "
-        "intangibles) - the same invested-capital base ROIC already "
-        "uses, minus what an acquisition premium added to it. Computed "
-        "for every ticker regardless of the switch (None wherever the "
-        "goodwill/intangibles row isn't on file). MOAT_TANGIBLE_ROIC, "
-        "when set, only changes the Persistence pillar: a year counts if "
-        "ROIC > 12% OR ROTC > 20% (Excess-return spread keeps using ROIC "
-        "alone either way - paying for an acquisition is a real cost of "
-        "capital and isn't waived there). \"Exceeds ROIC by 5+pts\" below "
-        "compares each ticker's own TTM figures."
-    )
-    with st.container(border=True):
-        _tr_candidate_universes = (
-            list(scanner_engine.AUSTRALIA_UNIVERSES) + list(scanner_engine.USA_UNIVERSES)
-            + [nightly_scan.IMPORTED_UNIVERSE]
-        )
-        _tr_saved_universes = sorted(
-            _u for _u in _tr_candidate_universes
-            if os.path.exists(scan_store._path(_u))
-        )
-        _tr_universe_choice = st.selectbox(
-            "Universe", ["All saved universes"] + _tr_saved_universes,
-            key="admin_dash_tangible_roic_universe",
-        )
-        if st.button("Run tangible-ROIC dry run", key="admin_dash_tangible_roic_btn"):
-            _tr_target_universes = (
-                _tr_saved_universes if _tr_universe_choice == "All saved universes"
-                else [_tr_universe_choice]
-            )
-            _tr_ticker_universes, _tr_universe_tickers = {}, {}
-            for _uni in _tr_target_universes:
-                try:
-                    _scan_payload = scan_store.load_scan_raw(_uni)
-                except Exception:
-                    _scan_payload = None
-                _tix = [r.get("Ticker") for r in (_scan_payload or {}).get("rows", []) if r.get("Ticker")]
-                _tr_universe_tickers[_uni] = _tix
-                for _tk in _tix:
-                    _tr_ticker_universes.setdefault(_tk, set()).add(_uni)
-
-            _tr_unique_tickers = sorted(_tr_ticker_universes.keys())
-            _tr_total = len(_tr_unique_tickers)
-            _tr_progress_bar = st.progress(0.0)
-            _tr_progress_caption = st.empty()
-
-            def _tr_points(_result):
-                for _c in (_result or {}).get("components") or []:
-                    if _c.get("pillar") == "Persistence":
-                        return _c.get("points")
-                return None
-
-            _tr_rows = []
-            _tr_skipped_no_cache = []
-            _CHUNK = 25
-            for _i, _tk in enumerate(_tr_unique_tickers):
-                _bundle = fundamentals_data.peek_cached_bundle(_tk)
-                if _bundle is None:
-                    _tr_skipped_no_cache.append(_tk)
-                else:
-                    _old = moat_engine.compute_moat_dry_run(_tk, force_switch=None, bundle=_bundle, force_tangible_roic=False)
-                    _new = moat_engine.compute_moat_dry_run(_tk, force_switch=None, bundle=_bundle, force_tangible_roic=True)
-                    if _old and _new:
-                        _ttm_roic, _ttm_rotc = _old.get("ttm_return"), _old.get("ttm_rotc")
-                        _exceeds_5pt = (
-                            _ttm_roic is not None and _ttm_rotc is not None
-                            and (_ttm_rotc - _ttm_roic) >= 0.05
-                        )
-                        _persistence_old, _persistence_new = _tr_points(_old), _tr_points(_new)
-                        _moat_old, _moat_new = _old.get("score"), _new.get("score")
-                        _tr_rows.append({
-                            "ticker": _tk,
-                            "country": "AU" if _tk.upper().endswith(".AX") else "US",
-                            "universe": ", ".join(sorted(_tr_ticker_universes[_tk])),
-                            "ttm_roic": _ttm_roic,
-                            "ttm_rotc": _ttm_rotc,
-                            "rotc_minus_roic": (
-                                round(_ttm_rotc - _ttm_roic, 4) if (_ttm_roic is not None and _ttm_rotc is not None) else None
-                            ),
-                            "exceeds_5pt": _exceeds_5pt,
-                            "persistence_old": _persistence_old,
-                            "persistence_new": _persistence_new,
-                            "moat_old": _moat_old,
-                            "moat_new": _moat_new,
-                            "moat_delta": (
-                                round(_moat_new - _moat_old, 1)
-                                if (_moat_old is not None and _moat_new is not None) else None
-                            ),
-                        })
-                if (_i + 1) % _CHUNK == 0 or (_i + 1) == _tr_total:
-                    _tr_progress_bar.progress((_i + 1) / _tr_total if _tr_total else 1.0)
-                    _tr_progress_caption.caption(f"Processed {_i + 1}/{_tr_total} ticker(s) - {_tk}")
-
-            _tr_progress_bar.empty()
-            _tr_progress_caption.empty()
-
-            st.session_state["admin_dash_tangible_roic_rows"] = _tr_rows
-            st.session_state["admin_dash_tangible_roic_skipped"] = _tr_skipped_no_cache
-
-        _tr_rows = st.session_state.get("admin_dash_tangible_roic_rows")
-        _tr_skipped_no_cache = st.session_state.get("admin_dash_tangible_roic_skipped") or []
-
-        if _tr_skipped_no_cache:
-            with st.expander(f"{len(_tr_skipped_no_cache)} ticker(s) skipped - no cached fundamentals on file"):
-                st.dataframe(pd.DataFrame({"ticker": _tr_skipped_no_cache}), hide_index=True, width='stretch')
-
-        if _tr_rows:
-            _tr_df = pd.DataFrame(_tr_rows)
-            st.markdown(f"**{len(_tr_df)} ticker(s) audited** (deduped across universes)")
-
-            _tr_exceed_df = _tr_df[_tr_df["exceeds_5pt"] == True]  # noqa: E712
-            _tr_au = int((_tr_exceed_df["country"] == "AU").sum())
-            _tr_us = int((_tr_exceed_df["country"] == "US").sum())
-            st.markdown(
-                f"**ROTC exceeds ROIC by 5+ points (TTM):** {len(_tr_exceed_df)} "
-                f"ticker(s) - AU {_tr_au} · US {_tr_us}"
-            )
-            if not _tr_exceed_df.empty:
-                st.dataframe(
-                    _tr_exceed_df.sort_values("rotc_minus_roic", ascending=False),
-                    hide_index=True, width='stretch',
-                )
-
-            _tr_movable = _tr_df.dropna(subset=["moat_delta"]).copy()
-            if not _tr_movable.empty:
-                _tr_movable["abs_delta"] = _tr_movable["moat_delta"].abs()
-                _tr_movers = _tr_movable.sort_values("abs_delta", ascending=False).head(10).drop(columns="abs_delta")
-                st.markdown("**10 biggest Moat-score movers (old vs new):**")
-                st.dataframe(_tr_movers, hide_index=True, width='stretch')
-
-            st.download_button(
-                "Download full tangible-ROIC dry-run as CSV",
-                _tr_df.to_csv(index=False).encode("utf-8"),
-                file_name="stocksdeepdive_tangible_roic_dryrun.csv",
-                mime="text/csv",
-                key="admin_dash_download_tangible_roic_full",
-            )
-        elif "admin_dash_tangible_roic_rows" in st.session_state:
-            st.caption("No tickers with cached fundamentals were found for the selected universe(s).")
-
-    # --- SLIDING-SCALE SCORING DRY-RUN (Commit 5, 24 Sep 2026, owner-
-    # reported): same pure dry-run contract as the three panels above -
-    # reads through moat_engine.compute_moat_dry_run(force_sliding=...),
-    # never touches the live MOAT_SLIDING env var or the 24h moat_cache.
-    # This is the "distribution of Moat scores before/after, 30 biggest
-    # movers in each direction, flag any ticker moving 30+ points" report
-    # this commit's own task asks for - the single most compute-heavy
-    # preview of the five (it recomputes a per-year cost of capital for
-    # every ticker, see _year_cost_of_capital_series()'s own comment), so
-    # it's the most worth running against a smaller universe first.
-    st.markdown("### Sliding-scale scoring - dry-run (MOAT_SLIDING preview)")
-    st.caption(
-        "Replaces Excess-return spread's 0/10/20/30 steps with a "
-        "straight line (0 at spread -2%, 30 at spread +15%) and "
-        "Persistence's flat 12% ROIC cliff with a per-year fractional "
-        "score (0% at that year's own cost of capital minus 2 points, "
-        "100% at +6 points, linear between - falls back to the flat 12% "
-        "cliff for a year with no cost-of-capital reference on file, "
-        "flagged). When MOAT_TANGIBLE_ROIC is also on, a year still gets "
-        "full persistence credit if ROTC clears its own flat 20% test - "
-        "that test is unsoftened; only the ROIC leg slides. Only Spread "
-        "and Persistence are affected; Pricing power and Reinvestment "
-        "are unchanged by this switch."
-    )
-    with st.container(border=True):
-        _sl_candidate_universes = (
-            list(scanner_engine.AUSTRALIA_UNIVERSES) + list(scanner_engine.USA_UNIVERSES)
-            + [nightly_scan.IMPORTED_UNIVERSE]
-        )
-        _sl_saved_universes = sorted(
-            _u for _u in _sl_candidate_universes
-            if os.path.exists(scan_store._path(_u))
-        )
-        _sl_universe_choice = st.selectbox(
-            "Universe", ["All saved universes"] + _sl_saved_universes,
-            key="admin_dash_sliding_universe",
-        )
-        if st.button("Run sliding-scale dry run", key="admin_dash_sliding_btn"):
-            _sl_target_universes = (
-                _sl_saved_universes if _sl_universe_choice == "All saved universes"
-                else [_sl_universe_choice]
-            )
-            _sl_ticker_universes, _sl_universe_tickers = {}, {}
-            for _uni in _sl_target_universes:
-                try:
-                    _scan_payload = scan_store.load_scan_raw(_uni)
-                except Exception:
-                    _scan_payload = None
-                _tix = [r.get("Ticker") for r in (_scan_payload or {}).get("rows", []) if r.get("Ticker")]
-                _sl_universe_tickers[_uni] = _tix
-                for _tk in _tix:
-                    _sl_ticker_universes.setdefault(_tk, set()).add(_uni)
-
-            _sl_unique_tickers = sorted(_sl_ticker_universes.keys())
-            _sl_total = len(_sl_unique_tickers)
-            _sl_progress_bar = st.progress(0.0)
-            _sl_progress_caption = st.empty()
-
-            def _sl_pillar(_result, _name):
-                for _c in (_result or {}).get("components") or []:
-                    if _c.get("pillar") == _name:
-                        return _c.get("points")
-                return None
-
-            def _sl_band(_score):
-                if _score is None:
-                    return "N/A"
-                _b = min(int(_score // 10) * 10, 90)
-                return f"{_b}-{_b + 9}"
-
-            _sl_rows = []
-            _sl_skipped_no_cache = []
-            _CHUNK = 25
-            for _i, _tk in enumerate(_sl_unique_tickers):
-                _bundle = fundamentals_data.peek_cached_bundle(_tk)
-                if _bundle is None:
-                    _sl_skipped_no_cache.append(_tk)
-                else:
-                    _old = moat_engine.compute_moat_dry_run(_tk, force_switch=None, bundle=_bundle, force_sliding=False)
-                    _new = moat_engine.compute_moat_dry_run(_tk, force_switch=None, bundle=_bundle, force_sliding=True)
-                    if _old and _new:
-                        _moat_old, _moat_new = _old.get("score"), _new.get("score")
-                        _sl_rows.append({
-                            "ticker": _tk,
-                            "country": "AU" if _tk.upper().endswith(".AX") else "US",
-                            "universe": ", ".join(sorted(_sl_ticker_universes[_tk])),
-                            "moat_old": _moat_old,
-                            "moat_new": _moat_new,
-                            "moat_delta": (
-                                round(_moat_new - _moat_old, 1)
-                                if (_moat_old is not None and _moat_new is not None) else None
-                            ),
-                            "band_old": _sl_band(_moat_old),
-                            "band_new": _sl_band(_moat_new),
-                            "spread_old": _sl_pillar(_old, "Excess-return spread"),
-                            "spread_new": _sl_pillar(_new, "Excess-return spread"),
-                            "persistence_old": _sl_pillar(_old, "Persistence"),
-                            "persistence_new": _sl_pillar(_new, "Persistence"),
-                            "pricing_power_old": _sl_pillar(_old, "Pricing power"),
-                            "pricing_power_new": _sl_pillar(_new, "Pricing power"),
-                            "reinvestment_old": _sl_pillar(_old, "Reinvestment"),
-                            "reinvestment_new": _sl_pillar(_new, "Reinvestment"),
-                        })
-                if (_i + 1) % _CHUNK == 0 or (_i + 1) == _sl_total:
-                    _sl_progress_bar.progress((_i + 1) / _sl_total if _sl_total else 1.0)
-                    _sl_progress_caption.caption(f"Processed {_i + 1}/{_sl_total} ticker(s) - {_tk}")
-
-            _sl_progress_bar.empty()
-            _sl_progress_caption.empty()
-
-            st.session_state["admin_dash_sliding_rows"] = _sl_rows
-            st.session_state["admin_dash_sliding_skipped"] = _sl_skipped_no_cache
-
-        _sl_rows = st.session_state.get("admin_dash_sliding_rows")
-        _sl_skipped_no_cache = st.session_state.get("admin_dash_sliding_skipped") or []
-
-        if _sl_skipped_no_cache:
-            with st.expander(f"{len(_sl_skipped_no_cache)} ticker(s) skipped - no cached fundamentals on file"):
-                st.dataframe(pd.DataFrame({"ticker": _sl_skipped_no_cache}), hide_index=True, width='stretch')
-
-        if _sl_rows:
-            _sl_df = pd.DataFrame(_sl_rows)
-            st.markdown(f"**{len(_sl_df)} ticker(s) audited** (deduped across universes)")
-
-            _sl_scored = _sl_df.dropna(subset=["moat_old"])
-            _sl_band_order = [f"{b}-{b + 9}" for b in range(0, 100, 10)] + ["N/A"]
-            _sl_before_counts = _sl_df["band_old"].value_counts().reindex(_sl_band_order, fill_value=0)
-            _sl_after_counts = _sl_df["band_new"].value_counts().reindex(_sl_band_order, fill_value=0)
-            st.markdown("**Moat score distribution, before vs after (10-point bands):**")
-            st.dataframe(
-                pd.DataFrame({"band": _sl_band_order, "before": _sl_before_counts.values, "after": _sl_after_counts.values}),
-                hide_index=True, width='stretch',
-            )
-
-            _sl_movable = _sl_df.dropna(subset=["moat_delta"]).copy()
-            if not _sl_movable.empty:
-                st.markdown("**30 biggest gainers:**")
-                st.dataframe(
-                    _sl_movable.sort_values("moat_delta", ascending=False).head(30),
-                    hide_index=True, width='stretch',
-                )
-                st.markdown("**30 biggest decliners:**")
-                st.dataframe(
-                    _sl_movable.sort_values("moat_delta", ascending=True).head(30),
-                    hide_index=True, width='stretch',
-                )
-
-                _sl_large = _sl_movable[_sl_movable["moat_delta"].abs() > 30]
-                if not _sl_large.empty:
-                    st.markdown(f"**{len(_sl_large)} ticker(s) moved more than 30 points (per-pillar breakdown):**")
+                if not _tr_exceed_df.empty:
                     st.dataframe(
-                        _sl_large.sort_values("moat_delta", key=lambda s: s.abs(), ascending=False),
+                        _tr_exceed_df.sort_values("rotc_minus_roic", ascending=False),
                         hide_index=True, width='stretch',
                     )
-                else:
-                    st.caption("No ticker moved more than 30 points either way.")
-            else:
-                st.caption("No ticker had both an old and a new Moat score to compare.")
 
-            st.download_button(
-                "Download full sliding-scale dry-run as CSV",
-                _sl_df.to_csv(index=False).encode("utf-8"),
-                file_name="stocksdeepdive_sliding_dryrun.csv",
-                mime="text/csv",
-                key="admin_dash_download_sliding_full",
-            )
-        elif "admin_dash_sliding_rows" in st.session_state:
-            st.caption("No tickers with cached fundamentals were found for the selected universe(s).")
+                _tr_movable = _tr_df.dropna(subset=["moat_delta"]).copy()
+                if not _tr_movable.empty:
+                    _tr_movable["abs_delta"] = _tr_movable["moat_delta"].abs()
+                    _tr_movers = _tr_movable.sort_values("abs_delta", ascending=False).head(10).drop(columns="abs_delta")
+                    st.markdown("**10 biggest Moat-score movers (old vs new):**")
+                    st.dataframe(_tr_movers, hide_index=True, width='stretch')
 
-    # --- CONSOLIDATED MOAT PREVIEW EXPORT (Commit 6, 24 Sep 2026, owner-
-    # reported): reporting only - no scoring path changes, no switch
-    # changes, nothing user-facing. Runs the same computation as the
-    # four dry-run panels above (moat_export.py reuses their exact
-    # engine calls, cached-bundle-only, never-touch-the-live-switch/
-    # moat_cache contract) in one pass over one selected universe, and
-    # packages the result as a single downloadable ZIP - see moat_
-    # export.build_export_bundle()'s own docstring for the full
-    # contract, and its own inertness test (running this with all three
-    # switches unset changes no cached score, no rendered output).
-    st.markdown("### Consolidated Moat preview export (Commit 6)")
-    st.caption(
-        "Runs all four Moat dry-run previews above (Operating-income "
-        "audit, Pricing power level, Tangible capital, Sliding-scale "
-        "scoring) plus universe/quote-snapshot infrastructure stats in "
-        "one pass, and packages the result as a downloadable ZIP - one "
-        "CSV per section, plus a summary.json with every aggregate "
-        "figure - so the numbers needed to finish Commits 3b/4b/5b "
-        "don't have to be copied out of four separate panels by hand. "
-        "Refuses to run during the nightly scan window (or its catch-up "
-        "window). The sliding-scale section is the expensive part (a "
-        "per-year cost of capital for every ticker) - the picker "
-        "defaults to the smallest saved universe for that reason."
-    )
-    with st.container(border=True):
-        import moat_export
-        _mx_universe_sizes = moat_export.saved_universe_sizes()
-        _mx_saved_universes = sorted(_mx_universe_sizes.keys())
-        _mx_options = ["All saved universes"] + _mx_saved_universes
-        if _mx_saved_universes:
-            _mx_default_universe = min(_mx_saved_universes, key=lambda u: _mx_universe_sizes[u])
-            _mx_default_idx = _mx_options.index(_mx_default_universe)
-        else:
-            _mx_default_idx = 0
-        _mx_universe_choice = st.selectbox(
-            "Universe", _mx_options, index=_mx_default_idx, key="admin_dash_export_universe",
-        )
-        if _mx_saved_universes:
-            st.caption(
-                "Universe sizes: " + ", ".join(f"{u} ({_mx_universe_sizes[u]})" for u in _mx_saved_universes)
-            )
-
-        if st.button("Run consolidated export", key="admin_dash_export_btn"):
-            _mx_target_universes = (
-                _mx_saved_universes if _mx_universe_choice == "All saved universes"
-                else [_mx_universe_choice]
-            )
-            _mx_tickers_by_universe, _mx_ticker_sector = {}, {}
-            for _uni in _mx_target_universes:
-                try:
-                    _scan_payload = scan_store.load_scan_raw(_uni)
-                except Exception:
-                    _scan_payload = None
-                _rows = (_scan_payload or {}).get("rows", [])
-                _mx_tickers_by_universe[_uni] = [r.get("Ticker") for r in _rows if r.get("Ticker")]
-                for _r in _rows:
-                    _tk = _r.get("Ticker")
-                    if _tk and _r.get("Sector"):
-                        _mx_ticker_sector[_tk] = _r.get("Sector")
-
-            _mx_progress_caption = st.empty()
-            try:
-                _mx_result = moat_export.build_export_bundle(
-                    _mx_tickers_by_universe, ticker_sector=_mx_ticker_sector,
-                    log=lambda _msg: _mx_progress_caption.caption(_msg),
-                )
-            except moat_export.NightlyScanWindowActive as e:
-                _mx_progress_caption.empty()
-                st.error(str(e))
-            else:
-                _mx_progress_caption.empty()
-                st.session_state["admin_dash_export_result"] = _mx_result
-
-        _mx_result = st.session_state.get("admin_dash_export_result")
-        if _mx_result:
-            st.success(
-                f"Export ready - {_mx_result['summary']['tickers_analyzed']} ticker(s) analyzed, "
-                f"{_mx_result['summary']['tickers_skipped_no_cache']} skipped (no cached fundamentals)."
-            )
-            st.download_button(
-                "Download consolidated export (ZIP)",
-                _mx_result["zip_bytes"],
-                file_name=_mx_result["filename"],
-                mime="application/zip",
-                key="admin_dash_download_export",
-            )
-            with st.expander("Summary (same figures as summary.json inside the ZIP)"):
-                st.json(_mx_result["summary"])
-
-    # --- SYSTEM --------------------------------------------------------
-    st.markdown("---")
-    st.markdown("### System")
-    _s1, _s2, _s3, _s4 = st.columns(4)
-    with _s1:
-        try:
-            _usage = volume_monitor.disk_usage()
-        except Exception:
-            _usage = None
-        if _usage:
-            _gb_used = _usage["used_bytes"] / (1024 ** 3)
-            _gb_total = _usage["total_bytes"] / (1024 ** 3)
-            st.metric("Volume disk", f"{_gb_used:.1f} GB",
-                      f"of {_gb_total:.1f} GB", delta_color="off")
-        else:
-            st.metric("Volume disk", "unavailable")
-    with _s2:
-        try:
-            _spend = ai_usage_store.spend_this_month()
-            _calls = sum(v["count"] for v in
-                        ai_usage_store.usage_by_feature_this_month().values())
-            st.metric("AI spend (month)", f"US${_spend:,.2f}", f"{_calls} calls",
-                      delta_color="off")
-        except Exception:
-            st.metric("AI spend (month)", "unavailable")
-    with _s3:
-        _req_total = _req.get("current", 0)
-        _req_5xx = _pulse.get("requests_5xx", {"current": 0})["current"]
-        _err_pct = (_req_5xx / _req_total * 100) if _req_total else 0.0
-        st.metric("5xx errors (7d)", f"{_err_pct:.1f}%", f"{_req_5xx} of {_req_total}",
-                  delta_color="off")
-    with _s4:
-        try:
-            _push = push_store.subscription_count()
-            st.metric("Push subscribers", _push["emails"], f"{_push['devices']} device(s)",
-                      delta_color="off")
-        except Exception:
-            st.metric("Push subscribers", "unavailable")
-
-    # --- NEWSLETTER (Mega-batch Part 36.3) ------------------------------
-    # Counts only - no subscriber-list UI anywhere on this page, per the
-    # instruction's own hard rule (the data lives in the DB the owner
-    # already controls). Named "Email list" rather than "Subscribers" to
-    # avoid colliding with the SITE PULSE row's own "Subscribers" tile
-    # above, which is the unrelated paid-Stripe-subscription count
-    # (paywall_engine.subscriber_count()) - flagged in the deployment
-    # report as a naming collision worth the owner's attention.
-    st.markdown("---")
-    st.markdown("### Email list")
-    _n1, _n2, _n3 = st.columns(3)
-    with _n1:
-        try:
-            st.metric("Confirmed", newsletter_store.confirmed_count())
-        except Exception:
-            st.metric("Confirmed", "unavailable")
-    with _n2:
-        try:
-            st.metric("Pending confirmation", newsletter_store.pending_count())
-        except Exception:
-            st.metric("Pending confirmation", "unavailable")
-    with _n3:
-        try:
-            _last_send = newsletter_store.last_send_summary()
-        except Exception:
-            _last_send = None
-        if _last_send:
-            st.metric("Last send", _admin_fmt_dt(_last_send["sent_at"]) or "-")
-            st.caption(
-                f"“{_last_send.get('title', '')}” - "
-                f"{_last_send['recipient_count']} sent"
-                + (f", {_last_send['failed_count']} failed"
-                   if _last_send["failed_count"] else "")
-            )
-        else:
-            st.metric("Last send", "none yet")
-
-    # --- VISITOR ANALYTICS ("the panel", 26 Sep 2026 - the final
-    # deliverable of Admin Dashboard Analytics Commits 1-6) -------------
-    # Reads admin_metrics_store.visitor_panel_for_day() - see that
-    # function's own docstring for exactly what each figure is and where
-    # its write path lives (visitor_classify.py + server.py's
-    # _pulse_counting_middleware). Owner-gated the same way every other
-    # section on this page is - this whole page function already
-    # returned early above if ai_gate.is_owner() failed, so no separate
-    # check is needed here.
-    st.markdown("---")
-    st.markdown("### Visitor analytics")
-    _va_today = datetime.now(timezone.utc).date()
-    _va_day_options = [(_va_today - timedelta(days=_n)).strftime("%Y-%m-%d") for _n in range(7)]
-
-    def _va_day_label(_d):
-        if _d == _va_day_options[0]:
-            return f"{_d} (today, so far)"
-        if _d == _va_day_options[1]:
-            return f"{_d} (yesterday)"
-        return _d
-
-    _va_day = st.selectbox(
-        "Day (UTC)", _va_day_options, index=1, format_func=_va_day_label,
-        key="admin_dash_visitor_analytics_day",
-    )
-    try:
-        _va = admin_metrics_store.visitor_panel_for_day(_va_day)
-    except Exception:
-        _va = None
-    if not _va:
-        st.caption("Visitor analytics unavailable.")
-    else:
-        _va_v1, _va_v2, _va_v3 = st.columns(3)
-        with _va_v1:
-            st.metric("Unique visitors", _va["unique_visitors"])
-            st.caption(
-                "A day-rotated hash of IP address + user-agent - not a "
-                "person. One shared connection (a household, an office, "
-                "a mobile carrier's NAT) can collapse several real "
-                "visitors into one hash; one person on a mobile "
-                "connection that rotates its address during the day can "
-                "split into several. Read this as \"distinct "
-                "device+browser combinations seen today\", not a "
-                "precise headcount."
-            )
-        with _va_v2:
-            st.metric("Human visitors", _va["human_visitors"])
-            st.caption(
-                "This day's count of unique human sessions: the subset "
-                "of unique visitors (left) whose hash showed both a real "
-                "page view and a browser-issued subresource fetch "
-                "(manifest/icon/service worker) the same day. A browser "
-                "that blocks those subresource requests is counted as "
-                "automated_unknown below, never dropped from either "
-                "figure - this number can only undercount real humans, "
-                "never overcount them."
-            )
-        with _va_v3:
-            st.metric("Owner requests", _va["owner_requests"])
-            st.caption(
-                "Owner traffic (OWNER_TRAFFIC_IPS), shown separately "
-                "rather than merged into or hidden from the figures "
-                "above - excluded from both by default "
-                "(OWNER_TRAFFIC_EXCLUDE). This is a raw request count, "
-                "not a deduplicated session count: the owner's traffic "
-                "is deliberately kept out of the hash tables both "
-                "figures above are built from, so there is no owner-"
-                "session count to show here."
-            )
-
-        st.markdown("---")
-        _va_c1, _va_c2, _va_c3 = st.columns(3)
-        with _va_c1:
-            st.markdown("**Known crawlers**")
-            st.metric("Hits", _va["req_class"]["known_crawler"])
-        with _va_c2:
-            st.markdown("**Vulnerability scanners**")
-            st.metric("Hits", _va["req_class"]["vuln_scanner"])
-        with _va_c3:
-            st.markdown("**Automated / unknown**")
-            st.metric("Hits", _va["req_class"]["automated_unknown"])
-        st.caption(
-            "Per-request hit counts, not deduplicated by visitor - a "
-            "single crawler or scanner can register many hits in one day."
-        )
-
-        st.markdown("---")
-        _va_p1, _va_p2 = st.columns(2)
-        with _va_p1:
-            st.markdown("**Top pages by human traffic**")
-            _va_pages = _va["top_human_pages"]
-            if _va_pages:
-                _va_max_page = max(_r["count"] for _r in _va_pages) or 1
-                for _r in _va_pages:
-                    st.progress(min(1.0, _r["count"] / _va_max_page),
-                                text=f"{_r['page']}: {_r['count']}")
-            else:
-                st.caption("No human-attributed page views yet today.")
-            st.caption(
-                "Credits a page the moment its visitor hash is known "
-                "human (see the Human visitors caption above) - "
-                "including a session's very first page, held in a "
-                "small in-memory buffer (never written to disk, never "
-                "logged) until that hash either confirms human the same "
-                "day, crediting every page genuinely buffered for it, "
-                "or the day rolls over with the buffer discarded "
-                "unused. Capped at 5 distinct pages per unconfirmed "
-                "hash and 500 unconfirmed hashes at once, so a session "
-                "is never credited for more pages than it actually "
-                "showed, and a session that never confirms human "
-                "contributes nothing here, same as everywhere else on "
-                "this panel."
-            )
-        with _va_p2:
-            st.markdown("**Referrer buckets**")
-            _va_ref = _va["referrer"]
-            _va_ref_total = sum(_va_ref.values()) or 1
-            for _b in ("x", "google", "reddit", "linkedin", "direct", "other"):
-                st.progress(min(1.0, _va_ref[_b] / _va_ref_total),
-                            text=f"{_b}: {_va_ref[_b]}")
-            st.caption(
-                "Every request regardless of classification, not "
-                "filtered to human traffic only."
-            )
-
-    # --- RETURNING VISITORS (TASK 30, Director-directed, 4 Nov 2026,
-    # Part B - test stage, pending owner approval before go-live) -------
-    # Reads admin_metrics_store.returning_visitor_stats() - a completely
-    # SEPARATE hash/table from visitor_panel_for_day() above (see
-    # admin_metrics_store._visitor_hash_30d()'s own docstring for why):
-    # a 30-day ROTATING salt, not a per-day one, so the SAME (ip, ua)
-    # pair hashes the same across ~30 days, making "did the same
-    # visitor come back" answerable for the first time - the EXISTING
-    # day-rotated figures above are completely unchanged by this
-    # section (Part B3). The owner's own signed-in session (ai_gate.
-    # is_owner(), any device/network - see the recording hook near
-    # restore_email_session() above) is excluded from every figure
-    # below, IN ADDITION to server.py's IP-only OWNER_TRAFFIC_IPS
-    # exclusion that already keeps owner traffic out of the figures
-    # above. Owner-only, same as this entire page - measurement only
-    # per the task's own instruction: nothing here changes site
-    # behavior, and it is not yet promoted anywhere public.
-    st.markdown("---")
-    st.markdown("### Returning visitors (test stage)")
-    st.caption(
-        "New measurement, pending owner review before any further "
-        "rollout - not yet a permanent fixture of this dashboard. Owner "
-        "sessions are excluded from every number below."
-    )
-    try:
-        _rv = admin_metrics_store.returning_visitor_stats()
-    except Exception:
-        _rv = None
-    if not _rv:
-        st.caption("Returning-visitor data unavailable.")
-    else:
-        _rv_c1, _rv_c2, _rv_c3 = st.columns(3)
-        with _rv_c1:
-            st.metric("Unique visitors (7d)", _rv["unique_visitors_7d"])
-        with _rv_c2:
-            st.metric("Unique visitors (30d)", _rv["unique_visitors_30d"])
-        with _rv_c3:
-            st.metric("Returned on 2+ days (30d)", _rv["returning_2plus_days"])
-        st.caption(
-            "Same IP+user-agent hash construction as \"Unique visitors\" "
-            "above, but salted to a window that rotates every ~30 days "
-            "instead of every day - the same (device, browser) pair "
-            "hashes the same for that whole window, then to an "
-            "unrelated value. Still no IP or user-agent is ever stored "
-            "- only this one-way digest."
-        )
-        _rv_daily = _rv["daily"]
-        if _rv_daily:
-            _rv_df = pd.DataFrame(_rv_daily).rename(
-                columns={"day": "Day", "new": "New", "returning": "Returning"}
-            )
-            st.bar_chart(_rv_df.set_index("Day")[["New", "Returning"]])
-        else:
-            st.caption("No returning-visitor data yet.")
-
-    # --- ACCOUNTS & TRAFFIC DETAIL (everything the old Stats popover
-    # showed that doesn't have its own tile above - kept in full so
-    # nothing from it was lost, per the instruction's hard rule) --------
-    st.markdown("---")
-    with st.expander("Accounts & traffic detail (from the old Stats popover)"):
-        try:
-            _s = email_auth.signup_stats()
-            st.markdown(f"#### {_s['total']} accounts")
-            st.markdown(
-                f"- **{_s['last_7_days']}** new in the last 7 days\n"
-                f"- **{_s['last_30_days']}** new in the last 30 days\n"
-                f"- **{_s['active_7_days']}** signed in within 7 days\n"
-                f"- Google **{_s['google']}** · Email **{_s['email']}**"
-            )
-        except Exception:
-            st.caption("No sign-up data yet.")
-
-        if st.checkbox("Show email list", key="admin_dash_show_signup_emails"):
-            try:
-                _signup_rows = email_auth.list_signups()
-            except Exception:
-                _signup_rows = []
-            if _signup_rows:
-                _signup_df = pd.DataFrame(_signup_rows)
-                st.dataframe(_signup_df, width='stretch', hide_index=True)
                 st.download_button(
-                    "Download as CSV",
-                    _signup_df.to_csv(index=False).encode("utf-8"),
-                    file_name="stocksdeepdive_signups.csv",
+                    "Download full tangible-ROIC dry-run as CSV",
+                    _tr_df.to_csv(index=False).encode("utf-8"),
+                    file_name="stocksdeepdive_tangible_roic_dryrun.csv",
                     mime="text/csv",
-                    key="admin_dash_download_signup_emails",
+                    key="admin_dash_download_tangible_roic_full",
                 )
-            else:
-                st.caption("No sign-up data yet.")
+            elif "admin_dash_tangible_roic_rows" in st.session_state:
+                st.caption("No tickers with cached fundamentals were found for the selected universe(s).")
 
-        st.markdown("---")
-        st.markdown("#### Page views (metrics_store)")
-        try:
-            _m = metrics_store.stats(days=30)
-            st.markdown(
-                f"- **{_m['total_7d']}** views in the last 7 days\n"
-                f"- **{_m['total_30d']}** views in the last 30 days"
+        # --- SLIDING-SCALE SCORING DRY-RUN (Commit 5, 24 Sep 2026, owner-
+        # reported): same pure dry-run contract as the three panels above -
+        # reads through moat_engine.compute_moat_dry_run(force_sliding=...),
+        # never touches the live MOAT_SLIDING env var or the 24h moat_cache.
+        # This is the "distribution of Moat scores before/after, 30 biggest
+        # movers in each direction, flag any ticker moving 30+ points" report
+        # this commit's own task asks for - the single most compute-heavy
+        # preview of the five (it recomputes a per-year cost of capital for
+        # every ticker, see _year_cost_of_capital_series()'s own comment), so
+        # it's the most worth running against a smaller universe first.
+        st.markdown("### Sliding-scale scoring - dry-run (MOAT_SLIDING preview)")
+        st.caption(
+            "Replaces Excess-return spread's 0/10/20/30 steps with a "
+            "straight line (0 at spread -2%, 30 at spread +15%) and "
+            "Persistence's flat 12% ROIC cliff with a per-year fractional "
+            "score (0% at that year's own cost of capital minus 2 points, "
+            "100% at +6 points, linear between - falls back to the flat 12% "
+            "cliff for a year with no cost-of-capital reference on file, "
+            "flagged). When MOAT_TANGIBLE_ROIC is also on, a year still gets "
+            "full persistence credit if ROTC clears its own flat 20% test - "
+            "that test is unsoftened; only the ROIC leg slides. Only Spread "
+            "and Persistence are affected; Pricing power and Reinvestment "
+            "are unchanged by this switch."
+        )
+        with st.container(border=True):
+            _sl_candidate_universes = (
+                list(scanner_engine.AUSTRALIA_UNIVERSES) + list(scanner_engine.USA_UNIVERSES)
+                + [nightly_scan.IMPORTED_UNIVERSE]
             )
-            if _m["by_page"]:
-                st.markdown("**Top pages (30d)**")
-                for _p, _v in _m["by_page"][:5]:
-                    st.markdown(f"- {_p}: **{_v}**")
-            if _m["by_src"]:
-                _signup_by_src = {}
-                try:
-                    _signup_by_src = email_auth.signup_counts_by_src()
-                except Exception:
-                    pass
-                st.markdown("**Top src (30d) - views / sign-ups**")
-                for _src, _v in _m["by_src"][:5]:
-                    st.markdown(
-                        f"- {_src}: **{_v}** views / "
-                        f"**{_signup_by_src.get(_src, 0)}** sign-ups"
-                    )
-        except Exception:
-            st.caption("No page-view data yet.")
+            _sl_saved_universes = sorted(
+                _u for _u in _sl_candidate_universes
+                if os.path.exists(scan_store._path(_u))
+            )
+            _sl_universe_choice = st.selectbox(
+                "Universe", ["All saved universes"] + _sl_saved_universes,
+                key="admin_dash_sliding_universe",
+            )
+            if st.button("Run sliding-scale dry run", key="admin_dash_sliding_btn"):
+                _sl_target_universes = (
+                    _sl_saved_universes if _sl_universe_choice == "All saved universes"
+                    else [_sl_universe_choice]
+                )
+                _sl_ticker_universes, _sl_universe_tickers = {}, {}
+                for _uni in _sl_target_universes:
+                    try:
+                        _scan_payload = scan_store.load_scan_raw(_uni)
+                    except Exception:
+                        _scan_payload = None
+                    _tix = [r.get("Ticker") for r in (_scan_payload or {}).get("rows", []) if r.get("Ticker")]
+                    _sl_universe_tickers[_uni] = _tix
+                    for _tk in _tix:
+                        _sl_ticker_universes.setdefault(_tk, set()).add(_uni)
 
-        st.markdown("---")
-        st.markdown("#### Sign-ups by src (30d / all time)")
-        try:
-            _src_30d = email_auth.signup_counts_by_src(days=30)
-            _src_all = email_auth.signup_counts_by_src()
-            _all_srcs = sorted(_src_all, key=lambda s: _src_all[s], reverse=True)
-            if _all_srcs:
-                for _src in _all_srcs[:10]:
-                    st.markdown(
-                        f"- {_src}: **{_src_30d.get(_src, 0)}** / "
-                        f"**{_src_all[_src]}**"
+                _sl_unique_tickers = sorted(_sl_ticker_universes.keys())
+                _sl_total = len(_sl_unique_tickers)
+                _sl_progress_bar = st.progress(0.0)
+                _sl_progress_caption = st.empty()
+
+                def _sl_pillar(_result, _name):
+                    for _c in (_result or {}).get("components") or []:
+                        if _c.get("pillar") == _name:
+                            return _c.get("points")
+                    return None
+
+                def _sl_band(_score):
+                    if _score is None:
+                        return "N/A"
+                    _b = min(int(_score // 10) * 10, 90)
+                    return f"{_b}-{_b + 9}"
+
+                _sl_rows = []
+                _sl_skipped_no_cache = []
+                _CHUNK = 25
+                for _i, _tk in enumerate(_sl_unique_tickers):
+                    _bundle = fundamentals_data.peek_cached_bundle(_tk)
+                    if _bundle is None:
+                        _sl_skipped_no_cache.append(_tk)
+                    else:
+                        _old = moat_engine.compute_moat_dry_run(_tk, force_switch=None, bundle=_bundle, force_sliding=False)
+                        _new = moat_engine.compute_moat_dry_run(_tk, force_switch=None, bundle=_bundle, force_sliding=True)
+                        if _old and _new:
+                            _moat_old, _moat_new = _old.get("score"), _new.get("score")
+                            _sl_rows.append({
+                                "ticker": _tk,
+                                "country": "AU" if _tk.upper().endswith(".AX") else "US",
+                                "universe": ", ".join(sorted(_sl_ticker_universes[_tk])),
+                                "moat_old": _moat_old,
+                                "moat_new": _moat_new,
+                                "moat_delta": (
+                                    round(_moat_new - _moat_old, 1)
+                                    if (_moat_old is not None and _moat_new is not None) else None
+                                ),
+                                "band_old": _sl_band(_moat_old),
+                                "band_new": _sl_band(_moat_new),
+                                "spread_old": _sl_pillar(_old, "Excess-return spread"),
+                                "spread_new": _sl_pillar(_new, "Excess-return spread"),
+                                "persistence_old": _sl_pillar(_old, "Persistence"),
+                                "persistence_new": _sl_pillar(_new, "Persistence"),
+                                "pricing_power_old": _sl_pillar(_old, "Pricing power"),
+                                "pricing_power_new": _sl_pillar(_new, "Pricing power"),
+                                "reinvestment_old": _sl_pillar(_old, "Reinvestment"),
+                                "reinvestment_new": _sl_pillar(_new, "Reinvestment"),
+                            })
+                    if (_i + 1) % _CHUNK == 0 or (_i + 1) == _sl_total:
+                        _sl_progress_bar.progress((_i + 1) / _sl_total if _sl_total else 1.0)
+                        _sl_progress_caption.caption(f"Processed {_i + 1}/{_sl_total} ticker(s) - {_tk}")
+
+                _sl_progress_bar.empty()
+                _sl_progress_caption.empty()
+
+                st.session_state["admin_dash_sliding_rows"] = _sl_rows
+                st.session_state["admin_dash_sliding_skipped"] = _sl_skipped_no_cache
+
+            _sl_rows = st.session_state.get("admin_dash_sliding_rows")
+            _sl_skipped_no_cache = st.session_state.get("admin_dash_sliding_skipped") or []
+
+            if _sl_skipped_no_cache:
+                with st.expander(f"{len(_sl_skipped_no_cache)} ticker(s) skipped - no cached fundamentals on file"):
+                    st.dataframe(pd.DataFrame({"ticker": _sl_skipped_no_cache}), hide_index=True, width='stretch')
+
+            if _sl_rows:
+                _sl_df = pd.DataFrame(_sl_rows)
+                st.markdown(f"**{len(_sl_df)} ticker(s) audited** (deduped across universes)")
+
+                _sl_scored = _sl_df.dropna(subset=["moat_old"])
+                _sl_band_order = [f"{b}-{b + 9}" for b in range(0, 100, 10)] + ["N/A"]
+                _sl_before_counts = _sl_df["band_old"].value_counts().reindex(_sl_band_order, fill_value=0)
+                _sl_after_counts = _sl_df["band_new"].value_counts().reindex(_sl_band_order, fill_value=0)
+                st.markdown("**Moat score distribution, before vs after (10-point bands):**")
+                st.dataframe(
+                    pd.DataFrame({"band": _sl_band_order, "before": _sl_before_counts.values, "after": _sl_after_counts.values}),
+                    hide_index=True, width='stretch',
+                )
+
+                _sl_movable = _sl_df.dropna(subset=["moat_delta"]).copy()
+                if not _sl_movable.empty:
+                    st.markdown("**30 biggest gainers:**")
+                    st.dataframe(
+                        _sl_movable.sort_values("moat_delta", ascending=False).head(30),
+                        hide_index=True, width='stretch',
                     )
+                    st.markdown("**30 biggest decliners:**")
+                    st.dataframe(
+                        _sl_movable.sort_values("moat_delta", ascending=True).head(30),
+                        hide_index=True, width='stretch',
+                    )
+
+                    _sl_large = _sl_movable[_sl_movable["moat_delta"].abs() > 30]
+                    if not _sl_large.empty:
+                        st.markdown(f"**{len(_sl_large)} ticker(s) moved more than 30 points (per-pillar breakdown):**")
+                        st.dataframe(
+                            _sl_large.sort_values("moat_delta", key=lambda s: s.abs(), ascending=False),
+                            hide_index=True, width='stretch',
+                        )
+                    else:
+                        st.caption("No ticker moved more than 30 points either way.")
+                else:
+                    st.caption("No ticker had both an old and a new Moat score to compare.")
+
+                st.download_button(
+                    "Download full sliding-scale dry-run as CSV",
+                    _sl_df.to_csv(index=False).encode("utf-8"),
+                    file_name="stocksdeepdive_sliding_dryrun.csv",
+                    mime="text/csv",
+                    key="admin_dash_download_sliding_full",
+                )
+            elif "admin_dash_sliding_rows" in st.session_state:
+                st.caption("No tickers with cached fundamentals were found for the selected universe(s).")
+
+        # --- CONSOLIDATED MOAT PREVIEW EXPORT (Commit 6, 24 Sep 2026, owner-
+        # reported): reporting only - no scoring path changes, no switch
+        # changes, nothing user-facing. Runs the same computation as the
+        # four dry-run panels above (moat_export.py reuses their exact
+        # engine calls, cached-bundle-only, never-touch-the-live-switch/
+        # moat_cache contract) in one pass over one selected universe, and
+        # packages the result as a single downloadable ZIP - see moat_
+        # export.build_export_bundle()'s own docstring for the full
+        # contract, and its own inertness test (running this with all three
+        # switches unset changes no cached score, no rendered output).
+        st.markdown("### Consolidated Moat preview export (Commit 6)")
+        st.caption(
+            "Runs all four Moat dry-run previews above (Operating-income "
+            "audit, Pricing power level, Tangible capital, Sliding-scale "
+            "scoring) plus universe/quote-snapshot infrastructure stats in "
+            "one pass, and packages the result as a downloadable ZIP - one "
+            "CSV per section, plus a summary.json with every aggregate "
+            "figure - so the numbers needed to finish Commits 3b/4b/5b "
+            "don't have to be copied out of four separate panels by hand. "
+            "Refuses to run during the nightly scan window (or its catch-up "
+            "window). The sliding-scale section is the expensive part (a "
+            "per-year cost of capital for every ticker) - the picker "
+            "defaults to the smallest saved universe for that reason."
+        )
+        with st.container(border=True):
+            import moat_export
+            _mx_universe_sizes = moat_export.saved_universe_sizes()
+            _mx_saved_universes = sorted(_mx_universe_sizes.keys())
+            _mx_options = ["All saved universes"] + _mx_saved_universes
+            if _mx_saved_universes:
+                _mx_default_universe = min(_mx_saved_universes, key=lambda u: _mx_universe_sizes[u])
+                _mx_default_idx = _mx_options.index(_mx_default_universe)
             else:
-                st.caption("No sign-ups with a recorded src yet.")
-        except Exception:
-            st.caption("No sign-up-by-src data yet.")
+                _mx_default_idx = 0
+            _mx_universe_choice = st.selectbox(
+                "Universe", _mx_options, index=_mx_default_idx, key="admin_dash_export_universe",
+            )
+            if _mx_saved_universes:
+                st.caption(
+                    "Universe sizes: " + ", ".join(f"{u} ({_mx_universe_sizes[u]})" for u in _mx_saved_universes)
+                )
 
-    # --- VALUATION CHANGE AUDIT (2 Oct 2026, owner-directed, Commit 2 of
-    # the 23:00 UTC incident response) - see _render_valuation_change_
-    # audit_panel()'s own docstring. Read-only against score_history/
-    # saved scan rows (no network, no scan/batch trigger) - placed as
-    # the final section of this page, same pattern as every other
-    # owner-only diagnostic panel above.
-    st.markdown("---")
-    _render_valuation_change_audit_panel()
+            if st.button("Run consolidated export", key="admin_dash_export_btn"):
+                _mx_target_universes = (
+                    _mx_saved_universes if _mx_universe_choice == "All saved universes"
+                    else [_mx_universe_choice]
+                )
+                _mx_tickers_by_universe, _mx_ticker_sector = {}, {}
+                for _uni in _mx_target_universes:
+                    try:
+                        _scan_payload = scan_store.load_scan_raw(_uni)
+                    except Exception:
+                        _scan_payload = None
+                    _rows = (_scan_payload or {}).get("rows", [])
+                    _mx_tickers_by_universe[_uni] = [r.get("Ticker") for r in _rows if r.get("Ticker")]
+                    for _r in _rows:
+                        _tk = _r.get("Ticker")
+                        if _tk and _r.get("Sector"):
+                            _mx_ticker_sector[_tk] = _r.get("Sector")
 
-    # --- FINANCIALS DRY RUN (Commit 5 of instruction_financials_
-    # income_store_and_top200_guard.md, 4 Oct 2026, Director-directed) -
-    # inside the Valuation change audit area, see _render_financials_
-    # dry_run_panel()'s own docstring. Same "no gate of its own" pattern
-    # as every panel on this page.
-    _render_financials_dry_run_panel()
+                _mx_progress_caption = st.empty()
+                try:
+                    _mx_result = moat_export.build_export_bundle(
+                        _mx_tickers_by_universe, ticker_sector=_mx_ticker_sector,
+                        log=lambda _msg: _mx_progress_caption.caption(_msg),
+                    )
+                except moat_export.NightlyScanWindowActive as e:
+                    _mx_progress_caption.empty()
+                    st.error(str(e))
+                else:
+                    _mx_progress_caption.empty()
+                    st.session_state["admin_dash_export_result"] = _mx_result
 
-    # --- TOP 100 RESUBMISSION PAUSE + BATCH INSPECTOR (3 Oct 2026,
-    # owner-directed, resubmission-loop investigation) - see each
-    # panel's own docstring. Same "no gate of its own, final sections
-    # of this page" pattern as the valuation audit panel just above.
-    st.markdown("---")
-    _render_resubmit_pause_panel()
-    st.markdown("---")
-    _render_batch_inspector_panel()
+            _mx_result = st.session_state.get("admin_dash_export_result")
+            if _mx_result:
+                st.success(
+                    f"Export ready - {_mx_result['summary']['tickers_analyzed']} ticker(s) analyzed, "
+                    f"{_mx_result['summary']['tickers_skipped_no_cache']} skipped (no cached fundamentals)."
+                )
+                st.download_button(
+                    "Download consolidated export (ZIP)",
+                    _mx_result["zip_bytes"],
+                    file_name=_mx_result["filename"],
+                    mime="application/zip",
+                    key="admin_dash_download_export",
+                )
+                with st.expander("Summary (same figures as summary.json inside the ZIP)"):
+                    st.json(_mx_result["summary"])
 
-    # --- RECOMPUTE THIS TICKER NOW (3 Oct 2026, owner-directed) - see
-    # _render_recompute_ticker_panel()'s own docstring. Same "no gate
-    # of its own, final section of this page" pattern as every panel
-    # above.
-    st.markdown("---")
-    _render_recompute_ticker_panel()
+        # --- A6: MARKET-CAP DISCOUNT-RATE TIERS, BULK ACROSS SAVED UNIVERSES
+        # (27 Sep 2026, owner-directed, FINAL SPEC). DESIGN + DRY RUN ONLY -
+        # answers the spec's "how many tickers across the saved universes
+        # move by more than 10 points of MOS" question. Same cache-only
+        # pattern as the Operating-income audit below (fundamentals_data.
+        # peek_cached_bundle() - NEVER a live fetch; a ticker with nothing
+        # cached is skipped and listed), for the same reason: auditing every
+        # saved universe live would be far too slow and would hammer Yahoo
+        # for a read-only diagnostic. Nothing here changes the live site -
+        # both dcf_intrinsic_value() calls below read from the cached
+        # bundle only.
+        #
+        # Stale-caption fix (audit fixes Commit 4, 30 Sep 2026, owner-
+        # directed): capm_engine.resolve_discount_rate_by_market_cap() IS
+        # the live discount-rate model as of A6's own 28 Sep 2026 rollout
+        # (resolve_discount_rate() is now a thin wrapper around it) - see
+        # check_a6_discount_tiers()'s own updated docstring in admin_data_
+        # audit.py for the full "what do the two columns actually compare
+        # now" explanation, which applies here identically.
+        st.markdown("### A6 - discount-rate tiers, auto vs explicit override, bulk (dry-run, DESIGN ONLY)")
+        st.caption(
+            "For every ticker in the selected universe(s) with a cached fundamentals bundle: MOS "
+            "under dcf_intrinsic_value()'s own auto discount-rate resolution vs an explicit market-"
+            "cap-tier override, both from the SAME dcf_intrinsic_value() call differing only in the "
+            "discount rate passed in - both already resolve through the same live tiered model (no "
+            "beta anywhere), so this isolates call-path/rounding differences, not two different "
+            "models. Counts how many move by more than 10 points of MOS, and how many of "
+            "those are in the CURRENT Top 200 pool (top100_store.current_pool()) - a directional "
+            "signal for how much this could reshuffle Top 200, not a full re-selection (Value Score "
+            "also depends on components other than MOS, which this audit does not re-run)."
+        )
+        with st.container(border=True):
+            _a6_candidate_universes = (
+                list(scanner_engine.AUSTRALIA_UNIVERSES) + list(scanner_engine.USA_UNIVERSES)
+                + [nightly_scan.IMPORTED_UNIVERSE]
+            )
+            _a6_saved_universes = sorted(
+                _u for _u in _a6_candidate_universes if os.path.exists(scan_store._path(_u))
+            )
+            _a6_universe_choice = st.selectbox(
+                "Universe", ["All saved universes"] + _a6_saved_universes,
+                key="admin_dash_a6_audit_universe",
+            )
+            if st.button("Run audit", key="admin_dash_a6_audit_btn"):
+                _a6_target_universes = (
+                    _a6_saved_universes if _a6_universe_choice == "All saved universes"
+                    else [_a6_universe_choice]
+                )
+                _a6_ticker_universes = {}
+                for _uni in _a6_target_universes:
+                    try:
+                        _a6_payload = scan_store.load_scan_raw(_uni)
+                    except Exception:
+                        _a6_payload = None
+                    for _row in (_a6_payload or {}).get("rows", []):
+                        _tk = _row.get("Ticker")
+                        if _tk:
+                            _a6_ticker_universes.setdefault(_tk, set()).add(_uni)
 
-    # --- STORED SCORE VIEWER (3 Oct 2026, owner-directed, degenerate-
-    # response guard task) - see _render_stored_score_viewer_panel()'s
-    # own docstring. Same "no gate of its own, final section of this
-    # page" pattern as every panel above.
-    st.markdown("---")
-    _render_stored_score_viewer_panel()
+                _a6_unique_tickers = sorted(_a6_ticker_universes.keys())
+                _a6_total = len(_a6_unique_tickers)
+                _a6_progress_bar = st.progress(0.0)
+                _a6_progress_caption = st.empty()
 
-    # --- COMPANIES LOCKED OUT BY A DEGENERATE RESPONSE (Commit A2, 5
-    # Oct 2026, owner-directed) - see _render_degenerate_accepted_
-    # panel()'s own docstring. Same "no gate of its own, final section
-    # of this page" pattern as every panel above.
-    st.markdown("---")
-    _render_degenerate_accepted_panel()
+                _a6_rows = []
+                _a6_skipped_no_cache = []
+                _a6_CHUNK = 25
+                for _i, _tk in enumerate(_a6_unique_tickers):
+                    _bundle = fundamentals_data.peek_cached_bundle(_tk)
+                    if _bundle is None:
+                        _a6_skipped_no_cache.append(_tk)
+                    else:
+                        try:
+                            _info = (_bundle or {}).get("info") or {}
+                            _cashflow_df = (_bundle or {}).get("cashflow")
+                            # Stage 1a (3 Oct 2026, Director-directed):
+                            # trading_currency_for() adds the .L/.TO suffix
+                            # fallback this bare info.get() never had.
+                            _currency = fcf_valuation_engine.trading_currency_for(_tk, _info)
+                            _price = _info.get("currentPrice")
+                            # TASK 102 Part C (18 Dec 2026, Director/owner-
+                            # directed): reuse the bundle's own already-
+                            # computed fx decision instead of letting
+                            # dcf_intrinsic_value() re-derive a fresh one
+                            # (income_df=None here) that could disagree
+                            # with what the real Deep Dive/nightly path
+                            # used for this same bundle.
+                            _fx_decision = (((_bundle or {}).get("meta") or {}).get("fx_check") or {}).get("decision")
 
-    # --- TOP 200 COVERAGE (COMMIT 1 of instruction_top200_unrated_and_
-    # blank_replies_combined.md, 5 Oct 2026, Director-directed) - see
-    # _render_top200_coverage_panel()'s own docstring. Same "no gate of
-    # its own, final section of this page" pattern as every panel above.
-    st.markdown("---")
-    _render_top200_coverage_panel()
+                            _iv_old, _, _meta_old = fcf_valuation_engine.dcf_intrinsic_value(
+                                _tk, info=_info, cashflow_df=_cashflow_df, currency=_currency,
+                                fx_decision=_fx_decision,
+                            )
+                            _mos_old = ((_iv_old - _price) / _iv_old * 100.0) if (_iv_old and _price) else None
 
-    # --- RATING ON WHAT IS KNOWN (COMMIT 5 of instruction_top200_
-    # unrated_and_blank_replies_combined.md, 5 Oct 2026, Director-
-    # directed, PART C) - see _render_top200_partial_rating_dry_run_
-    # panel()'s own docstring. Placed right beside the COMMIT 1 panel
-    # per the task's own instruction. Same "no gate of its own, final
-    # section of this page" pattern as every panel above.
-    st.markdown("---")
-    _render_top200_partial_rating_dry_run_panel()
+                            _tier_rate, _tier_meta = capm_engine.resolve_discount_rate_by_market_cap(_info, _currency)
+                            _iv_new, _, _meta_new = fcf_valuation_engine.dcf_intrinsic_value(
+                                _tk, info=_info, cashflow_df=_cashflow_df, currency=_currency,
+                                discount_rate=_tier_rate, fx_decision=_fx_decision,
+                            )
+                            _mos_new = ((_iv_new - _price) / _iv_new * 100.0) if (_iv_new and _price) else None
 
-    # --- TOP 200 BACKFILL PREVIEW (COMMIT 3 of instruction_top200_
-    # unrated_and_blank_replies_combined.md, 5 Oct 2026, Director-
-    # directed) - see _render_top200_backfill_preview_panel()'s own
-    # docstring. Same "no gate of its own, final section of this page"
-    # pattern as every panel above.
-    st.markdown("---")
-    _render_top200_backfill_preview_panel()
+                            if _mos_old is not None and _mos_new is not None:
+                                _a6_rows.append({
+                                    "ticker": _tk,
+                                    "universe": ", ".join(sorted(_a6_ticker_universes[_tk])),
+                                    "tier": _tier_meta.get("tier_label"),
+                                    "mos_old": round(_mos_old, 2),
+                                    "mos_new": round(_mos_new, 2),
+                                    "mos_delta": round(_mos_new - _mos_old, 2),
+                                })
+                        except Exception:
+                            pass  # same "silently excluded" convention as the EBIT audit below for an unscoreable ticker
+                    if (_i + 1) % _a6_CHUNK == 0 or (_i + 1) == _a6_total:
+                        _a6_progress_bar.progress((_i + 1) / _a6_total if _a6_total else 1.0)
+                        _a6_progress_caption.caption(f"Processed {_i + 1}/{_a6_total} ticker(s) - {_tk}")
 
-    # --- QUALITY V2 PREVIEW (TASK 32, Director-directed, owner request,
-    # 5 Nov 2026, SHADOW MODE / TEST ONLY) - see _render_quality_v2_
-    # preview_panel()'s own docstring. Same "no gate of its own, final
-    # section of this page" pattern as every panel above.
-    st.markdown("---")
-    _render_quality_v2_preview_panel()
+                _a6_progress_bar.empty()
+                _a6_progress_caption.empty()
 
-    # --- REPLAY AT DATE (TASK 38, Director-directed, 7 Nov 2026) - see
-    # _render_replay_at_date_panel()'s own docstring. Same "no gate of
-    # its own, final section of this page" pattern as every panel above.
-    st.markdown("---")
-    _render_replay_at_date_panel()
+                st.session_state["admin_dash_a6_audit_rows"] = _a6_rows
+                st.session_state["admin_dash_a6_audit_skipped"] = _a6_skipped_no_cache
 
-    # --- TOP 200 SCHEMA MODE (COMMIT 4 of instruction_top200_unrated_
-    # and_blank_replies_combined.md, 5 Oct 2026, Director-directed) -
-    # see _render_top200_schema_mode_panel()'s own docstring. Same "no
-    # gate of its own, final section of this page" pattern as every
-    # panel above.
-    st.markdown("---")
-    _render_top200_schema_mode_panel()
+            _a6_rows = st.session_state.get("admin_dash_a6_audit_rows")
+            _a6_skipped_no_cache = st.session_state.get("admin_dash_a6_audit_skipped") or []
 
-    # --- PRIVATE UNIVERSES (Stage 1b, 3 Oct 2026, Director-directed) -
-    # see _render_private_universes_panel()'s own docstring. Same "no
-    # gate of its own, final section of this page" pattern as every
-    # panel above.
-    st.markdown("---")
-    _render_private_universes_panel()
+            if _a6_skipped_no_cache:
+                with st.expander(f"{len(_a6_skipped_no_cache)} ticker(s) skipped - no cached fundamentals on file"):
+                    st.dataframe(pd.DataFrame({"ticker": _a6_skipped_no_cache}), hide_index=True, width='stretch')
 
-    # --- MARKET READINESS (PART 3 STEP 3.1 of instruction_health_
-    # fixes_chart_and_new_markets.md, 8 Oct 2026, Director-directed) -
-    # see _render_market_readiness_panel()'s own docstring. Same "no
-    # gate of its own" pattern as every panel above.
-    st.markdown("---")
-    _render_market_readiness_panel()
+            if _a6_rows:
+                _a6_df = pd.DataFrame(_a6_rows)
+                _a6_big_movers = _a6_df[_a6_df["mos_delta"].abs() > 10]
+                st.markdown(
+                    f"**{len(_a6_df)} ticker(s) audited** (deduped across selected universes, cached "
+                    f"data only) - **{len(_a6_big_movers)} move by more than 10 points of MOS**."
+                )
 
-    # --- EVOLUTION SINCE PURCHASE, SHADOW (TASK 16, Director-directed,
-    # 19 Oct 2026) - see _render_evolution_shadow_panel()'s own docstring.
-    # Placed here, directly after Market readiness and BEFORE the slow
-    # Top 200 preview panel below, per the Director's own instruction ("that
-    # panel is slow and delays everything below it"). Same "no gate of its
-    # own" pattern as every panel above.
-    st.markdown("---")
-    _render_evolution_shadow_panel()
+                try:
+                    _a6_pool_tickers = {r["ticker"] for r in top100_store.current_pool()}
+                except Exception:
+                    _a6_pool_tickers = set()
+                _a6_pool_big_movers = (
+                    set(_a6_big_movers["ticker"]) & _a6_pool_tickers if _a6_pool_tickers else set()
+                )
+                if _a6_pool_tickers:
+                    st.markdown(
+                        f"Of those, **{len(_a6_pool_big_movers)} are in the current Top 200 pool** "
+                        f"({len(_a6_pool_tickers)} tickers) - a directional signal only (see caption "
+                        "above), not a re-run of the actual selection."
+                    )
+                    # Worst-case scoring-cost bound: EVERY current pool ticker
+                    # rescored fresh (an upper bound - in practice, a ticker
+                    # already scored for this quarter/model/rubric costs
+                    # nothing again; only a genuinely new pool entrant would).
+                    # Token estimate is NOT from a real batch log (none
+                    # available from this sandbox) - it's the measured length
+                    # of top100_engine._SYSTEM_PROMPT (~4 chars/token, a
+                    # standard rough approximation) plus a documented
+                    # estimate for the small per-ticker user prompt and a
+                    # ten-dimension structured-JSON output. Labelled as an
+                    # ESTIMATE, not a measured figure.
+                    _a6_est_input_tokens = (len(top100_engine._SYSTEM_PROMPT) // 4) + 150
+                    _a6_est_output_tokens = 700
+                    _a6_est_cost_per_ticker = top100_engine.estimate_batch_cost_usd(
+                        _a6_est_input_tokens, _a6_est_output_tokens
+                    )
+                    _a6_est_full_pool_cost = _a6_est_cost_per_ticker * len(_a6_pool_tickers)
+                    st.caption(
+                        f"Estimated worst-case scoring cost if the ENTIRE current pool "
+                        f"({len(_a6_pool_tickers)} tickers) needed fresh scoring: "
+                        f"~${_a6_est_full_pool_cost:.2f} (~${_a6_est_cost_per_ticker:.4f}/ticker, "
+                        f"batch-priced, based on an estimated ~{_a6_est_input_tokens:,} input / "
+                        f"~{_a6_est_output_tokens:,} output tokens per ticker - NOT a measured "
+                        "figure, see caption above). In practice only a genuinely new pool entrant "
+                        "would cost anything - a ticker already scored this quarter/model/rubric is "
+                        "free to re-rank."
+                    )
 
-    # --- TOP 200 PREVIEW (PART 5 STEP 5.2 of instruction_health_fixes_
-    # chart_and_new_markets.md, 8 Oct 2026, Director-directed) - see
-    # _render_top200_preview_panel()'s own docstring. Same "no gate of
-    # its own beyond its own switch" pattern as every panel above.
-    st.markdown("---")
-    _render_top200_preview_panel()
+                if not _a6_big_movers.empty:
+                    st.markdown("**Tickers moving by more than 10 points of MOS:**")
+                    st.dataframe(
+                        _a6_big_movers.sort_values("mos_delta", key=abs, ascending=False),
+                        hide_index=True, width='stretch',
+                    )
 
-    # --- HEALTH SCORE: NEWS METHOD COMPARISON (PART B STEP B2 of
-    # instruction_portfolio_scoring_and_currency_table.md, 6 Oct 2026,
-    # Director-directed) - see _render_portfolio_health_news_v2_
-    # comparison_panel()'s own docstring. Same "no gate of its own,
-    # final section of this page" pattern as every panel above.
-    st.markdown("---")
-    _render_portfolio_health_news_v2_comparison_panel()
-
-    # --- SHARE LINKS (TASK 60, 15 Nov 2026, Director-directed/owner-
-    # approved) - list/Revoke for every owner-minted share link, across
-    # every gated page. Creation itself happens on each gated page's
-    # own "Create share link" expander (_render_create_share_link_
-    # control) - this section is read/revoke only, same division as
-    # the rest of this dashboard (each panel above either reports or
-    # acts, never duplicates a control that already lives elsewhere).
-    st.markdown("---")
-    _render_share_links_admin_panel()
 
 
 # -----------------------------------

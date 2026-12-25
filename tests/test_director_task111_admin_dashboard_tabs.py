@@ -1,0 +1,206 @@
+"""
+TASK 111 (Director-directed, 24/25 Dec 2026) - Admin Dashboard
+reorganized into 4 tabs (a segmented st.radio, never st.tabs(), so a
+heavy section's body only runs when its own tab is actually selected):
+📊 Site & jobs | 🛠 Admin tools | 🔍 Code verification | 🧪 Scoring
+previews. Nothing deleted - every section that existed before this
+task still exists, moved (not rewritten) into its new tab/sub-heading.
+
+Covers: every section's own header/render-call appears exactly once in
+the function's source (static text check, no live Streamlit session);
+the 4 tabs appear in the Director's exact order, each guarding a real
+if/elif branch; the default tab is Site & jobs; every widget key=
+value from before this task survives byte-identical; the owner-only
+gate still runs unconditionally before the tab selector; no scoring/
+ranking engine file touched by this task's own commit.
+
+Run: PYTHONPATH=tests/_network_stub python3 tests/test_director_task111_admin_dashboard_tabs.py
+"""
+import inspect
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+TESTVOL = tempfile.mkdtemp(prefix="task111_app_test_")
+os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = TESTVOL
+
+import app as _app
+
+passed = 0
+failed = 0
+
+
+def check(label, condition):
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"  OK: {label}")
+    else:
+        failed += 1
+        print(f"  FAIL: {label}")
+
+
+SRC = inspect.getsource(_app.page_admin_dashboard)
+
+# Every section's own literal header string or render-call, as it
+# existed in the function before TASK 111 (one entry per real section;
+# the two Director-ordered splits - "Nightly jobs" button vs its status
+# display, "Top 100 resubmission pause" vs "batch inspector" - are
+# still each their own ONE occurrence of their own distinguishing text).
+SECTION_MARKERS = [
+    '"### Site pulse - last 7 days"',
+    '"### Sign-ins by account (7 days)"',
+    '"### Data & content"',
+    "_render_screen_import_admin()",
+    '"### Interrupted jobs"',
+    '"### Nightly jobs - last run"',
+    'st.button("Run Top 200 job now"',
+    '"### Top 200 scoring cost"',
+    '"### Weekly scan calendar"',
+    '"### Source health"',
+    '"### Universe scan sizes"',
+    "_render_rescan_now_control()",
+    "_render_quality_v2_refresh_control()",
+    "_render_data_audit_checks_panel()",
+    "_render_incremental_margin_admin_test_panel()",
+    "_render_commodities_admin_test_panel()",
+    "_render_industries_admin_test_panel()",
+    "_render_temporary_setback_admin_test_panel()",
+    "_render_temp_setback_108b_admin_test_panel()",
+    '"### A6 - discount-rate tiers, auto vs explicit override, bulk (dry-run, DESIGN ONLY)"',
+    '"### Stale-priced tickers"',
+    '"### Quote snapshots"',
+    '"### Operating-income audit (dry-run)"',
+    '"### Pricing power - level dry-run (MOAT_PRICING_LEVEL preview)"',
+    '"### Return on tangible capital - dry-run (MOAT_TANGIBLE_ROIC preview)"',
+    '"### Sliding-scale scoring - dry-run (MOAT_SLIDING preview)"',
+    '"### Consolidated Moat preview export (Commit 6)"',
+    '"### System"',
+    '"### Email list"',
+    "_render_valuation_change_audit_panel()",
+    "_render_financials_dry_run_panel()",
+    "_render_resubmit_pause_panel()",
+    "_render_batch_inspector_panel()",
+    "_render_recompute_ticker_panel()",
+    "_render_stored_score_viewer_panel()",
+    "_render_degenerate_accepted_panel()",
+    "_render_private_universes_panel()",
+    "_render_market_readiness_panel()",
+    "_render_evolution_shadow_panel()",
+    "_render_share_links_admin_panel()",
+]
+
+# ======================================================================
+# PART 1: every section's own header/call appears exactly once.
+# For a `_render_X()` call specifically, several of these ALREADY had a
+# "see _render_X()'s own docstring" mention in their own leading
+# comment before TASK 111 (pre-existing style, not something this task
+# introduced) - count only genuine call STATEMENTS (the marker as the
+# whole of a source line, ignoring indentation), never a comment
+# mentioning the same name, so this check isn't fooled by that style.
+# ======================================================================
+print("PART 1: every section appears exactly once")
+
+_src_lines = SRC.splitlines()
+for marker in SECTION_MARKERS:
+    if marker.endswith("()"):
+        count = sum(1 for ln in _src_lines if ln.strip() == marker)
+    else:
+        count = SRC.count(marker)
+    check(f"[1] {marker!r} appears exactly once", count == 1)
+
+# ======================================================================
+# PART 2: the 4 tabs, in the Director's exact order, each a real branch.
+# ======================================================================
+print("\nPART 2: 4 tabs, exact order, real if/elif branches")
+
+TAB_LABELS = ["📊 Site & jobs", "🛠 Admin tools", "🔍 Code verification", "🧪 Scoring previews"]
+check("[2a] all 4 tab labels appear in the function's own source",
+      all(t in SRC for t in TAB_LABELS))
+_positions = [SRC.index(t) for t in TAB_LABELS]
+check("[2b] they appear in the Director's exact order", _positions == sorted(_positions))
+check("[2c] each tab guards a real if/elif branch (not just a string mention)",
+      all(f'== "{t}"' in SRC for t in TAB_LABELS))
+check("[2d] the radio widget's own options list carries all 4, in order",
+      "st.radio(" in SRC and all(
+          SRC.index(TAB_LABELS[i]) < SRC.index(TAB_LABELS[i + 1]) for i in range(3)))
+
+# ======================================================================
+# PART 3: default tab is Site & jobs.
+# ======================================================================
+print("\nPART 3: default tab is Site & jobs")
+
+check("[3a] 'if _admin_tab == \"📊 Site & jobs\":' is the FIRST branch (no default= override needed - "
+      "st.radio()'s own first option wins when no prior session-state exists)",
+      SRC.index('if _admin_tab == "📊 Site & jobs"') < SRC.index('elif _admin_tab == "🛠 Admin tools"'))
+check("[3b] the radio's options list itself has Site & jobs first",
+      SRC.index('"📊 Site & jobs"') < SRC.index('"🛠 Admin tools"')
+      < SRC.index('"🔍 Code verification"') < SRC.index('"🧪 Scoring previews"'))
+
+# ======================================================================
+# PART 4: every key= survives byte-identical (checked via git, the
+# repo's own ground truth for "before this task's own commit").
+# ======================================================================
+print("\nPART 4: every widget key= survives untouched")
+
+_repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_before = subprocess.run(
+    ["git", "show", "HEAD:app.py"], cwd=_repo_root, capture_output=True, text=True, check=True,
+).stdout
+_after = open(os.path.join(_repo_root, "app.py")).read()
+import re as _re
+_keys_before = sorted(_re.findall(r'key="[^"]*"|key=[a-zA-Z_][a-zA-Z0-9_.()]*', _before))
+_keys_after = sorted(_re.findall(r'key="[^"]*"|key=[a-zA-Z_][a-zA-Z0-9_.()]*', _after))
+_new_keys = [k for k in _keys_after if k not in _keys_before]
+_lost_keys = [k for k in _keys_before if k not in _keys_after]
+check("[4a] no key= value was lost by the reorg", _lost_keys == [])
+check("[4b] the only NEW key= is the tab selector's own ('admin_dashboard_tab')",
+      _new_keys == ['key="admin_dashboard_tab"'])
+
+# ======================================================================
+# PART 5: owner-only gate unconditional, before the tab selector.
+# ======================================================================
+print("\nPART 5: owner-only gate still unconditional, before the tab selector")
+
+_gate_idx = SRC.index("_owner_ok = ai_gate.is_owner(")
+_radio_idx = SRC.index("st.radio(")
+check("[5a] the owner-gate check appears exactly once",
+      SRC.count("_owner_ok = ai_gate.is_owner(") == 1)
+check("[5b] it runs BEFORE the tab selector, not inside any tab's own branch",
+      _gate_idx < _radio_idx)
+check("[5c] it is at the function's own top indentation level (4 spaces), never nested under an if/elif tab",
+      any(ln.strip().startswith("_owner_ok = ai_gate.is_owner(") and ln.startswith("    _owner_ok")
+          for ln in SRC.splitlines()))
+
+# ======================================================================
+# PART 6: no change to any scoring/ranking/selection engine file by
+# THIS task's own commit specifically (diffed against its own
+# immediate parent, not the older b24217c ancestor, since the parent
+# already legitimately carries 108D's/105E's own diffs to some of
+# these files).
+# ======================================================================
+print("\nPART 6: no change to scoring/ranking/selection engine files")
+
+_head_parent_diff = subprocess.run(
+    ["git", "diff", "HEAD~1", "HEAD", "--", "top100_engine.py", "support_levels_engine.py",
+     "drop_chip_engine.py", "rising_stars_engine.py", "temp_setback_engine.py",
+     "industries_engine.py", "scheduler_engine.py", "commodities_engine.py",
+     "commodities_config.py", "temporary_setback.py"],
+    cwd=_repo_root, capture_output=True, text=True, check=True,
+).stdout
+check("[6a] zero diff on every scoring/ranking/selection engine file between this commit and its own parent",
+      _head_parent_diff.strip() == "")
+_merge_base_check = subprocess.run(
+    ["git", "merge-base", "--is-ancestor", "b24217c", "HEAD"], cwd=_repo_root,
+).returncode
+check("[6b] b24217c really is an ancestor of HEAD (confirms the diff above is meaningful, "
+      "not an accidental no-op against an unrelated commit)", _merge_base_check == 0)
+
+print(f"\nTASK 111 RESULTS: {passed} passed, {failed} failed")
+if failed:
+    print("SOME TASK 111 FIXTURES FAILED")
+    sys.exit(1)
+print("ALL TASK 111 FIXTURES PASSED")
