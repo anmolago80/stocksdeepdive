@@ -55,6 +55,32 @@ def _t(key, lang, **fmt):
     return i18n.t(f"industries.{key}", lang, **fmt)
 
 
+_MIN_COMPANIES_TO_SHOW = 5
+# TASK 107B (25 Dec 2026) - the Director's own drop rule: an industry
+# with fewer than 5 companies across every universe combined never
+# shows on the PUBLIC page (the detail view behind a direct ?i=/?u=
+# link is unchanged - see this module's own module docstring and the
+# Director's own instruction 5, "Industry detail view unchanged").
+# Matches industries_engine.MIN_COMPANIES (the same "at least 5"
+# number a real label itself already requires) - kept as a separate
+# constant here rather than importing it, since this module's own
+# "no live call, store-only" docstring already treats industries_
+# engine.py as a pure-math import, never a config source.
+
+
+def _active_industries():
+    """ic.INDUSTRIES filtered to the ones with >=5 companies across
+    every universe combined (industries_store.get_company_counts(),
+    persisted by industries_job.run_weekly_label_job() - never
+    recomputed live here). An industry with NO saved count yet (no
+    weekly run has ever completed) is shown by default - the Director's
+    own drop rule only ever HIDES a real <5 count, it never hides an
+    industry just because the count isn't known yet (e.g. right after
+    this task's own first deploy, before the first weekly run)."""
+    counts = industries_store.get_company_counts()
+    return [i for i in ic.INDUSTRIES if counts.get(i["key"], _MIN_COMPANIES_TO_SHOW) >= _MIN_COMPANIES_TO_SHOW]
+
+
 def _is_owner():
     try:
         import ai_gate
@@ -216,7 +242,8 @@ def _what_changed_html(lang, now=None):
 
 def _summary_counts(universe):
     counts = {"long_bull": 0, "short_bull": 0, "neutral": 0, "short_bear": 0, "long_bear": 0, "no_label": 0}
-    for industry_key in ic.INDUSTRIES_BY_KEY:
+    for industry in _active_industries():
+        industry_key = industry["key"]
         result = industries_store.get_industry_result(industry_key, universe)
         if not result or not result.get("label"):
             counts["no_label"] += 1
@@ -320,6 +347,21 @@ def _industry_card_html(industry_key, universe, lang):
     )
 
 
+def _filtered_industries(group, search_text):
+    """The card grid's own filter logic (group "all"/<key> + a plain
+    case-insensitive substring match on the industry name), factored
+    out of render_cards_view() so it's unit-testable without a real
+    Streamlit session. Always starts from _active_industries() - a
+    dropped (<5-company) industry never shows here regardless of
+    filter/search."""
+    search_text = (search_text or "").strip().lower()
+    return [
+        i for i in _active_industries()
+        if (group == "all" or i["group"] == group)
+        and (not search_text or search_text in i["name"].lower())
+    ]
+
+
 def render_cards_view(lang="en"):
     import streamlit as st
 
@@ -340,11 +382,22 @@ def render_cards_view(lang="en"):
             format_func=lambda g: _t("group.all", lang) if g == "all" else ic.GROUP_LABELS.get(g, g),
             key="industries_group_filter",
         )
+    # TASK 107B (25 Dec 2026) - item 5: a plain, live-as-you-type search
+    # box alongside the "All" + per-group filter above, matching by
+    # industry name (case-insensitive substring) - this site has no
+    # existing live-filter search box to mirror the UX of (every other
+    # st.text_input "search" on the site is the header's own ticker-
+    # lookup-and-navigate box, a different interaction entirely - see
+    # this task's own handback report).
+    search_text = st.text_input(
+        _t("search_label", lang), placeholder=_t("search_placeholder", lang),
+        key="industries_search",
+    ).strip().lower()
 
     st.markdown(_summary_boxes_html(universe, lang), unsafe_allow_html=True)
     st.markdown(_what_changed_html(lang), unsafe_allow_html=True)
 
-    industries_to_show = [i for i in ic.INDUSTRIES if group == "all" or i["group"] == group]
+    industries_to_show = _filtered_industries(group, search_text)
     labeled, unlabeled = [], []
     for industry in industries_to_show:
         result = industries_store.get_industry_result(industry["key"], universe)
@@ -385,7 +438,7 @@ def render_all_universes_view(lang="en"):
         for u in ic.UNIVERSES
     )
     rows_html = []
-    for industry in ic.INDUSTRIES:
+    for industry in _active_industries():
         cells = []
         for universe in ic.UNIVERSES:
             result = industries_store.get_industry_result(industry["key"], universe)

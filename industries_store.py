@@ -246,6 +246,19 @@ def _conn():
             batch_id TEXT
         )"""
     )
+    # TASK 107B (25 Dec 2026) - the drop-rule's own persisted company
+    # count per industry, across every universe combined (see
+    # industries_job.save_company_counts()'s own docstring). REBUILDABLE
+    # (db_backup_engine.REBUILDABLE_TABLES) - a fresh weekly run always
+    # recomputes every industry's own count from classified_companies(),
+    # same convention as industries_weekly_closes/industries_line_history.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS industries_company_counts (
+            industry_key TEXT PRIMARY KEY,
+            total_companies INTEGER NOT NULL,
+            updated_at TEXT
+        )"""
+    )
     return conn
 
 
@@ -846,3 +859,54 @@ def refresh_runs_since(since_iso):
          "headlines_used": r[4], "cost_usd": r[5], "model": r[6], "batch_id": r[7]}
         for r in rows
     ]
+
+
+# ----------------------------------------------------------------------
+# TASK 107B (25 Dec 2026) - company counts per industry, across every
+# universe combined. The drop rule ("keep an industry only if it has
+# at least 5 companies on the site across all markets") reads this
+# instead of recomputing classified_companies() live - industries_
+# render.py never calls scan_store/industry_store itself (see this
+# module's own file docstring and industries_render.py's), so the
+# weekly job (the one place that already builds classified_companies())
+# persists each industry's own total here, and the render layer just
+# reads it back, same "job computes, render only reads" split as every
+# other field in this store.
+# ----------------------------------------------------------------------
+
+def save_company_counts(counts_by_key, now=None):
+    """counts_by_key: {industry_key: total_companies} - MUST already
+    include every industry key the caller cares about, even at 0 (the
+    caller's job, not this function's - see industries_job.
+    run_weekly_label_job()), so a company count is never left stale
+    from a company that's since been reclassified or delisted."""
+    now = now or _now_iso()
+    conn = _conn()
+    try:
+        conn.executemany(
+            """INSERT INTO industries_company_counts (industry_key, total_companies, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(industry_key) DO UPDATE SET
+                 total_companies=excluded.total_companies, updated_at=excluded.updated_at""",
+            [(key, int(count), now) for key, count in (counts_by_key or {}).items()],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_company_counts():
+    """{industry_key: total_companies} for every industry a weekly run
+    has ever saved a count for - an industry key with NO row yet
+    (never been through a weekly run) is simply absent, not 0, so a
+    caller can tell "known to have under 5 companies" apart from
+    "never computed yet" (the render layer's own default-permissive
+    "show it" rule for the latter - see industries_render.py)."""
+    conn = _conn()
+    try:
+        rows = conn.execute(
+            "SELECT industry_key, total_companies FROM industries_company_counts",
+        ).fetchall()
+    finally:
+        conn.close()
+    return {r[0]: int(r[1]) for r in rows}

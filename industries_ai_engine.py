@@ -174,7 +174,7 @@ def fetch_industry_headlines(industry_key, now=None):
     by word count - looping every word AND every region at once would
     be len(search_words) x 5 x 3-fetchers calls per industry per week
     (up to 45 for a 3-word industry), which seemed likely to be more
-    than intended across 37 industries; this interpretation keeps the
+    than intended across every industry (now about 150, TASK 107B); this interpretation keeps the
     total to roughly double a single commodity's own per-refresh
     fetch volume instead."""
     import portfolio_news_engine as pne

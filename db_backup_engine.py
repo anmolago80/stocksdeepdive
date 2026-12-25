@@ -345,6 +345,12 @@ REBUILDABLE_TABLES = [
     # rebuilds it; it is never a label of its own and holds no
     # judgement that can't be recomputed.
     "industries_fund_check",
+    # TASK 107B (25 Dec 2026) - industries_company_counts is the drop
+    # rule's own persisted per-industry company count, fully
+    # recomputed from classified_companies() every weekly run (same
+    # "fully rebuilt/overwritten every run regardless" shape as the
+    # other Industries rows above) - never a judgement of its own.
+    "industries_company_counts",
     # TASK 108B (Temporary setback, Director-directed) - same
     # "fully rebuilt/overwritten every run regardless" shape as the
     # Industries rows above: temp_setback_universe/temp_setback_checks

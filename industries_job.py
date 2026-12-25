@@ -3,7 +3,9 @@ industries_job.py
 
 TASK 107 (Director-directed, 19 Dec 2026) - the weekly orchestration
 for the new Industries tab: classifies every scanned company into one
-of the 37 industries and one of the 6 universes (industries_engine.py's
+of this file's own industries (now about 150 - see industries_
+config.py's own docstring for TASK 107B's rebuild) and one of the 6
+universes (industries_engine.py's
 own pure functions), computes each industry/universe's own fixed-rule
 bull/bear label from whatever weekly closes support_levels_job.py has
 already captured into industries_store.py (NO download of its own
@@ -147,7 +149,7 @@ def _every_company_ticker():
     across every saved scan - the SAME population classified_companies()/
     gap_report() already iterate, except industry_key is deliberately
     NOT required here (unlike those two) - a ticker Yahoo hasn't been
-    classified into one of the 37 industries yet is exactly what this
+    classified into one of this site's own industries yet is exactly what this
     whole feature exists to fill in, so classify_industry() never
     filters it out the way it does there."""
     foreign = _foreign_us_listed_tickers()
@@ -283,13 +285,58 @@ def fill_industry_names_from_yahoo(cap=300, log=print):
 # The weekly fixed-rule label job (section 3).
 # ----------------------------------------------------------------------
 
+def company_counts_by_industry(companies=None):
+    """{industry_key: total_companies}, across every universe combined
+    (classified_companies()'s own dedup already gives one row per
+    ticker) - every key in industries_config.INDUSTRIES_BY_KEY is
+    present, even at 0, so a count is never missing just because an
+    industry currently has no classified companies at all. `companies`
+    lets a caller that already has classified_companies()'s own result
+    reuse it instead of recomputing (run_weekly_label_job() does)."""
+    companies = classified_companies() if companies is None else companies
+    counts = {key: 0 for key in ic.INDUSTRIES_BY_KEY}
+    for info in companies.values():
+        key = info["industry_key"]
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def dropped_industries_report(counts=None, min_companies=None):
+    """The Director's own drop rule: "keep an industry only if it has
+    at least 5 companies on the site across all markets (USA,
+    Australia, UK, Europe, Canada, Foreign US-listed)". Returns a list
+    of {"key", "name", "count"} for every industry BELOW that
+    threshold, sorted by count ascending then name - the admin panel's
+    own "Dropped industries" list. `min_companies` defaults to
+    industries_engine.MIN_COMPANIES (5) - the SAME "at least 5" number
+    a real label itself requires, reused rather than re-declared."""
+    min_companies = ie.MIN_COMPANIES if min_companies is None else min_companies
+    counts = company_counts_by_industry() if counts is None else counts
+    dropped = [
+        {"key": key, "name": ic.INDUSTRIES_BY_KEY[key]["name"], "count": counts.get(key, 0)}
+        for key in ic.INDUSTRIES_BY_KEY if counts.get(key, 0) < min_companies
+    ]
+    dropped.sort(key=lambda r: (r["count"], r["name"]))
+    return dropped
+
+
 def run_weekly_label_job(now=None, log=print):
-    """Computes and saves EVERY (industry, universe) cell - all 37
-    industries x 6 universes, always, even when a cell has zero
+    """Computes and saves EVERY (industry, universe) cell - every
+    industry x 6 universes, always, even when a cell has zero
     classified companies right now (compute_industry_label({}) then
     correctly saves a fresh "too_few_companies" row rather than
     leaving a stale one from a prior week) - matching the spec's own
-    "show all 37 industries in every view."
+    "show all industries in every view" (before the drop rule hides a
+    <5-company one from the PUBLIC page - industries_render.py's own
+    concern, reading industries_store.get_company_counts() below;
+    this function still computes and saves every cell regardless, so
+    the admin panel always sees the real numbers).
+
+    Also computes and persists each industry's own total company count
+    across every universe (industries_store.save_company_counts() -
+    company_counts_by_industry() above) and logs the Director's own
+    drop-rule report (dropped_industries_report()) - "Log and list
+    dropped ones with their counts".
 
     One cell's own failure (a crash building its line) is caught and
     logged, never blocking the rest - same per-item isolation every
@@ -333,7 +380,23 @@ def run_weekly_label_job(now=None, log=print):
                 failed += 1
                 log(f"{LOG_PREFIX} {universe_label}/{industry['name']} failed: {e}")
 
-    return {"cells": len(ic.INDUSTRIES_BY_KEY) * len(ic.UNIVERSES), "labeled": labeled, "failed": failed}
+    # TASK 107B (25 Dec 2026) - drop rule: persist each industry's own
+    # total company count (industries_render.py reads this back to
+    # decide what the PUBLIC page shows) and log every dropped one with
+    # its count, same per-run visibility as every other admin-surfaced
+    # report in this job.
+    counts = company_counts_by_industry(companies)
+    industries_store.save_company_counts(counts, now=now.isoformat())
+    dropped = dropped_industries_report(counts)
+    if dropped:
+        log(f"{LOG_PREFIX} drop rule: {len(dropped)} industries below "
+            f"{ie.MIN_COMPANIES} companies across all markets: "
+            + ", ".join(f"{r['name']} ({r['count']})" for r in dropped))
+    else:
+        log(f"{LOG_PREFIX} drop rule: no industries dropped this run")
+
+    return {"cells": len(ic.INDUSTRIES_BY_KEY) * len(ic.UNIVERSES), "labeled": labeled, "failed": failed,
+            "dropped": dropped}
 
 
 # ----------------------------------------------------------------------
