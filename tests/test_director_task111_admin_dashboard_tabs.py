@@ -143,12 +143,24 @@ check("[3b] the radio's options list itself has Site & jobs first",
 # ======================================================================
 # PART 4: every key= survives byte-identical (checked via git, the
 # repo's own ground truth for "before this task's own commit").
+#
+# The reorg's own commit is found by message rather than a hardcoded
+# hash - TASK 111 has since been rebuilt on a later main (this file's
+# own rebuild, 25 Dec 2026), so a fixed old ancestor hash would compare
+# against a baseline many unrelated tasks have since added their own
+# new key= values to, which would make [4a]/[4b] fail on keys this
+# task never touched. The reorg commit's own PARENT (whatever main tip
+# it was rebuilt onto) is the only baseline that is still meaningful.
 # ======================================================================
 print("\nPART 4: every widget key= survives untouched")
 
 _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_reorg_commit = subprocess.run(
+    ["git", "log", "--format=%H", "--grep=TASK 111: reorganize Admin Dashboard"],
+    cwd=_repo_root, capture_output=True, text=True, check=True,
+).stdout.strip().splitlines()[-1]
 _before = subprocess.run(
-    ["git", "show", "b24217c:app.py"], cwd=_repo_root, capture_output=True, text=True, check=True,
+    ["git", "show", f"{_reorg_commit}~1:app.py"], cwd=_repo_root, capture_output=True, text=True, check=True,
 ).stdout
 _after = open(os.path.join(_repo_root, "app.py")).read()
 import re as _re
@@ -177,27 +189,28 @@ check("[5c] it is at the function's own top indentation level (4 spaces), never 
 
 # ======================================================================
 # PART 6: no change to any scoring/ranking/selection engine file by
-# THIS task's own commit specifically (diffed against its own
-# immediate parent, not the older b24217c ancestor, since the parent
-# already legitimately carries 108D's/105E's own diffs to some of
-# these files).
+# THIS task's own commit specifically (diffed against the reorg
+# commit's own immediate parent, not HEAD~1 - this file's own rebuild,
+# 25 Dec 2026, added two small test-only fix commits on top of the
+# real reorg commit, so a blind HEAD~1 would compare against one of
+# those instead of the reorg itself).
 # ======================================================================
 print("\nPART 6: no change to scoring/ranking/selection engine files")
 
-_head_parent_diff = subprocess.run(
-    ["git", "diff", "HEAD~1", "HEAD", "--", "top100_engine.py", "support_levels_engine.py",
+_reorg_parent_diff = subprocess.run(
+    ["git", "diff", f"{_reorg_commit}~1", _reorg_commit, "--", "top100_engine.py", "support_levels_engine.py",
      "drop_chip_engine.py", "rising_stars_engine.py", "temp_setback_engine.py",
      "industries_engine.py", "scheduler_engine.py", "commodities_engine.py",
      "commodities_config.py", "temporary_setback.py"],
     cwd=_repo_root, capture_output=True, text=True, check=True,
 ).stdout
-check("[6a] zero diff on every scoring/ranking/selection engine file between this commit and its own parent",
-      _head_parent_diff.strip() == "")
+check("[6a] zero diff on every scoring/ranking/selection engine file between the reorg commit and its own parent",
+      _reorg_parent_diff.strip() == "")
 _merge_base_check = subprocess.run(
-    ["git", "merge-base", "--is-ancestor", "b24217c", "HEAD"], cwd=_repo_root,
+    ["git", "merge-base", "--is-ancestor", f"{_reorg_commit}~1", "HEAD"], cwd=_repo_root,
 ).returncode
-check("[6b] b24217c really is an ancestor of HEAD (confirms the diff above is meaningful, "
-      "not an accidental no-op against an unrelated commit)", _merge_base_check == 0)
+check(f"[6b] the reorg commit's own parent really is an ancestor of HEAD (confirms the diff above "
+      f"is meaningful, not an accidental no-op against an unrelated commit)", _merge_base_check == 0)
 
 print(f"\nTASK 111 RESULTS: {passed} passed, {failed} failed")
 if failed:
