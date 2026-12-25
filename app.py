@@ -34964,6 +34964,13 @@ def _is_owner_for_industries_admin():
         return False
 
 
+# TASK 107B (25 Dec 2026) note: all 5 of these keys are still valid,
+# unchanged industries after the config rebuild - "construction_
+# engineering" is now only one of several industries split out of the
+# old composite "Engineering & Construction"/"Building Products &
+# Equipment"/"Building Materials"/"Infrastructure Operations" Yahoo
+# match (see industries_config.py's own docstring), but its OWN key
+# and name are unchanged, so no edit was needed here.
 _INDUSTRIES_ADMIN_EXPLANATION_TEST_KEYS = (
     "banks", "semiconductors", "construction_engineering", "gold_miners", "shipping",
 )
@@ -35096,9 +35103,15 @@ def _run_industries_admin_calculate_labels():
         if fc:
             fund_rows.append({"industry": industry["name"], **fc})
 
+    # TASK 107B (25 Dec 2026) - the drop rule's own report, already
+    # computed and logged by run_weekly_label_job() itself (reused
+    # here verbatim from job_result["labels"]["dropped"], never
+    # recomputed) - "Log and list dropped ones with their counts".
+    dropped_rows = (job_result.get("labels") or {}).get("dropped") or []
+
     return {
         "job_result": job_result, "counts_by_universe": counts_by_universe,
-        "gap_rows": gap_rows, "fund_rows": fund_rows,
+        "gap_rows": gap_rows, "fund_rows": fund_rows, "dropped_rows": dropped_rows,
         "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
     }
 
@@ -35141,6 +35154,11 @@ def _industries_admin_summary_text(calc_result, explanation_result):
     for r in calc_result["gap_rows"][:20]:
         flag = " [FLAGGED: " + ", ".join(r["flagged_universes"]) + "]" if r["flagged_universes"] else ""
         lines.append(f"  {r['yahoo_industry']}: {r['total']} companies{flag}")
+    if calc_result.get("dropped_rows"):
+        lines.append("")
+        lines.append(f"Dropped industries (<5 companies across all markets, {len(calc_result['dropped_rows'])}):")
+        for r in calc_result["dropped_rows"]:
+            lines.append(f"  {r['name']}: {r['count']} companies")
     if calc_result.get("fund_rows"):
         lines.append("")
         lines.append("USA fund cross-check:")
@@ -35200,6 +35218,19 @@ def _render_industries_admin_test_panel():
             st.markdown("**Unmapped Yahoo industries** (bold = 5+ companies in one universe)")
             st.markdown(_sdd_table(["Yahoo industry", "Companies", "Flagged (>=5)"],
                                     _industries_admin_gap_rows_html(_calc_result["gap_rows"])),
+                        unsafe_allow_html=True)
+        # TASK 107B (25 Dec 2026) - the drop rule's own report: every
+        # industry below 5 companies across all markets combined, and
+        # therefore hidden from the PUBLIC page right now (industries_
+        # render._active_industries()) - check this BEFORE turning
+        # INDUSTRIES_PUBLIC on.
+        if _calc_result.get("dropped_rows"):
+            st.markdown(f"**Dropped industries** ({len(_calc_result['dropped_rows'])} below 5 companies "
+                        "across all markets - hidden from the public page)")
+            _dropped_rows_html = [
+                f"<tr><td>{r['name']}</td><td>{r['count']}</td></tr>" for r in _calc_result["dropped_rows"]
+            ]
+            st.markdown(_sdd_table(["Industry", "Companies (all markets)"], _dropped_rows_html),
                         unsafe_allow_html=True)
         if _calc_result["fund_rows"]:
             st.markdown("**USA fund cross-check**")

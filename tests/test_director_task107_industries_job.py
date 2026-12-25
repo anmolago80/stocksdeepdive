@@ -125,8 +125,15 @@ check("[2c] a CLASSIFIED company (CBA.AX) never shows up in the gap report at al
 # ======================================================================
 print("PART 3: run_weekly_label_job()")
 
-# 5 banks in Australia with 80 weeks of sustained uptrend - enough for
-# a real label; everything else in this fixture world has 0 companies.
+# TASK 107B (25 Dec 2026): "Banks - Diversified" and "Banks - Regional"
+# are now TWO separate site industries ("banks" and "regional_banks" -
+# see industries_config.py's own docstring) rather than one lumped
+# "banks" industry, so this fixture's 5 synthetic regional banks land
+# in "regional_banks", not "banks" (which still only has CBA.AX from
+# PART 1's own "Banks - Diversified" fixture - 1 company, too few for
+# a label on its own). 5 banks in Australia with 80 weeks of sustained
+# uptrend is enough for a real label on "regional_banks"; everything
+# else in this fixture world has 0 companies.
 scan_store.save_scan("ASX 50", [
     {"Ticker": f"BANK{i}.AX", "Company Name": f"Bank {i}", "Is Fund": False, "Quality": 80, "MOS %": 3.0}
     for i in range(5)
@@ -136,27 +143,34 @@ for i in range(5):
     industries_store.save_weekly_closes(f"BANK{i}.AX", make_closes(80, 0.01))
 
 summary = ij.run_weekly_label_job(now=datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc))
-check("[3a] every (industry, universe) cell is covered (37 x 6)",
+check("[3a] every (industry, universe) cell is covered (148 x 6)",
       summary["cells"] == len(ic.INDUSTRIES_BY_KEY) * len(ic.UNIVERSES))
-check("[3b] at least the Australia/Banks cell got a real label", summary["labeled"] >= 1)
+check("[3b] at least the Australia/Regional banks cell got a real label", summary["labeled"] >= 1)
 check("[3c] no cell crashed", summary["failed"] == 0)
 
-banks_au = industries_store.get_industry_result("banks", "australia")
-check("[3d] the Australia/Banks result was actually persisted with a real label",
-      banks_au is not None and banks_au["label"] in ("Short bull", "Long bull"))
+regional_banks_au = industries_store.get_industry_result("regional_banks", "australia")
+check("[3d] the Australia/Regional banks result was actually persisted with a real label",
+      regional_banks_au is not None and regional_banks_au["label"] in ("Short bull", "Long bull"))
+check("[3d2] the Australia/Banks (Diversified) cell has only CBA.AX (1 company) - too few for a label",
+      industries_store.get_industry_result("banks", "australia") is not None
+      and industries_store.get_industry_result("banks", "australia")["reason"] == "too_few_companies")
 check("[3e] a cell with zero companies is still saved (as too_few_companies, not left stale/missing)",
       industries_store.get_industry_result("banks", "uk") is not None
       and industries_store.get_industry_result("banks", "uk")["reason"] == "too_few_companies")
 
-line_hist = industries_store.get_line_history("banks", "australia")
-check("[3f] the Australia/Banks line history was saved too", len(line_hist) > 0)
+line_hist = industries_store.get_line_history("regional_banks", "australia")
+check("[3f] the Australia/Regional banks line history was saved too", len(line_hist) > 0)
 
-membership = industries_store.get_membership("banks", "australia")
+membership = industries_store.get_membership("regional_banks", "australia")
 by_ticker = {m["ticker"]: m for m in membership}
-check("[3g] the Australia/Banks membership roster was saved with the right fields "
-      "(includes both CBA.AX from PART 1 and the 5 synthetic BANKn.AX companies)",
-      len(membership) == 6 and by_ticker["BANK0.AX"]["company_name"] == "Bank 0"
+check("[3g] the Australia/Regional banks membership roster was saved with the right fields "
+      "(the 5 synthetic BANKn.AX companies)",
+      len(membership) == 5 and by_ticker["BANK0.AX"]["company_name"] == "Bank 0"
       and by_ticker["BANK0.AX"]["quality"] == 80)
+check("[3g2] CBA.AX (Banks - Diversified) is in 'banks' membership, NOT 'regional_banks'",
+      industries_store.get_membership("banks", "australia") == [{
+          "ticker": "CBA.AX", "company_name": "CommBank", "quality": 90, "mos_pct": 5.0,
+      }] and "CBA.AX" not in by_ticker)
 check("[3h] a cell with zero companies has an empty membership roster",
       industries_store.get_membership("banks", "uk") == [])
 
