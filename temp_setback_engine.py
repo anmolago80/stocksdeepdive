@@ -141,6 +141,33 @@ def _weekly_raw_closes_as_price_rows(weekly_raw_closes):
     ]
 
 
+def price_rows_for(tickers):
+    """{ticker: price_rows or None} - each ticker's own Step 1 price
+    rows, built from temp_setback_store's own stored RAW weekly closes
+    only (get_weekly_raw_closes_many() + _weekly_raw_closes_as_price_
+    rows() above) - never a live call of any kind. A ticker with
+    nothing stored gets None, meaning "no cached rows - the caller's
+    own Yahoo-fallback loop (exactly like run_step1_nightly()'s below,
+    with its own cap) decides what happens next"; this function never
+    makes that decision itself, so a caller with a different cap (the
+    admin "both steps" panel's own 50, vs the nightly job's own
+    NIGHTLY_YAHOO_FALLBACK_CAP) can reuse it unchanged.
+
+    TASK 108F (25 Dec 2026): factored out of run_step1_nightly() below
+    so the nightly job and app.py's own "Temporary setback - both steps"
+    admin test panel build Step 1's price rows through the exact same
+    path and can never drift apart again - the live bug this fixes was
+    that admin panel calling a renamed function under its OLD name,
+    which read ADJUSTED weekly closes from industries_store instead of
+    RAW ones from here."""
+    weekly_raw_closes_by_ticker = temp_setback_store.get_weekly_raw_closes_many(tickers)
+    return {
+        t: (_weekly_raw_closes_as_price_rows(weekly_raw_closes_by_ticker[t])
+            if weekly_raw_closes_by_ticker.get(t) else None)
+        for t in tickers
+    }
+
+
 # No admin-style cap on how many nightly Step 1 runs are allowed in total
 # (the Director's own "no 50-call admin cap in the nightly job" instruction
 # - that cap is the ADMIN test panel's own safety limit, see app.py's
@@ -185,13 +212,12 @@ def run_step1_nightly(now=None, log=print):
         log("[temp_setback] Step 1: nothing assessed tonight")
         return {"assessed": 0, "checked": 0, "passed": 0, "yahoo_fallback_calls": 0, "yahoo_fallback_skipped": []}
 
-    weekly_raw_closes_by_ticker = temp_setback_store.get_weekly_raw_closes_many(tickers)
+    price_rows_by_ticker = price_rows_for(tickers)
     yahoo_fallback_calls_already = temp_setback_store.yahoo_fallback_count_today()
     checked, passed, yahoo_calls, yahoo_skipped = 0, 0, 0, []
 
     for ticker in tickers:
-        weekly_raw = weekly_raw_closes_by_ticker.get(ticker)
-        price_rows = _weekly_raw_closes_as_price_rows(weekly_raw) if weekly_raw else None
+        price_rows = price_rows_by_ticker.get(ticker)
         if price_rows is None and (yahoo_fallback_calls_already + yahoo_calls) >= NIGHTLY_YAHOO_FALLBACK_CAP:
             yahoo_skipped.append(ticker)
             continue

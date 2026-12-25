@@ -35567,12 +35567,21 @@ def _render_temporary_setback_admin_test_panel():
 _TEMP_SETBACK_108B_DEFAULT_TICKERS = _TEMPORARY_SETBACK_ADMIN_DEFAULT_TICKERS
 
 
+_TEMP_SETBACK_108B_MAX_YAHOO_CALLS = 50
+
+
 def _temp_setback_108b_run(tickers, log=None):
     """TASK 108B admin test: runs BOTH steps for `tickers` - Step 1 via
-    temp_setback_engine's own price-source priority (industries_store's
-    stored weekly closes first, same as the real nightly job - see that
-    module's own run_step1_nightly() docstring), Step 2 (a REAL,
-    synchronous AI call, billed at full price - same cost class as
+    temp_setback_engine.price_rows_for()'s own stored RAW weekly closes
+    first (the SAME price source the real nightly job uses - see that
+    module's own run_step1_nightly() docstring), falling back to
+    temporary_setback.check()'s own score_history-then-Yahoo logic for
+    a ticker with none stored, capped at _TEMP_SETBACK_108B_MAX_YAHOO_
+    CALLS actual Yahoo calls this run (same cap-then-skip shape as
+    run_step1_nightly()'s own NIGHTLY_YAHOO_FALLBACK_CAP, just this
+    panel's own, unchanged, higher limit - a ticker the cap stops short
+    of simply keeps whatever Step 1 result it already had). Step 2 (a
+    REAL, synchronous AI call, billed at full price - same cost class as
     industries_ai_engine.run_industry_refresh()'s own admin path) only
     for a ticker whose Step 1 passed. Saves every result through the
     SAME temp_setback_store writes the real nightly job uses - this is
@@ -35580,27 +35589,44 @@ def _temp_setback_108b_run(tickers, log=None):
     touches the 108A panel above, and never the existing Top 200 AI
     scoring call. Returns {"rows": [...], "run_at_utc": str}, one row
     per ticker: {"ticker", "company_name", "source_tabs", "step1",
-    "step2"}."""
+    "step2"}.
+
+    TASK 108F (25 Dec 2026): this used to call temp_setback_engine.
+    _weekly_closes_as_price_rows() - a name that no longer exists (the
+    108B Director fix round renamed it to _weekly_raw_closes_as_price_
+    rows() and moved the nightly job onto RAW weekly closes from temp_
+    setback_store instead of ADJUSTED ones from industries_store), so
+    every "Run both steps" click raised AttributeError. Now shares temp_
+    setback_engine.price_rows_for() with the nightly job so the two
+    paths can never drift apart like this again."""
     import temp_setback_ai_engine
     import temp_setback_engine
     import temp_setback_store
     import temporary_setback
-    import industries_store
 
     log = log or (lambda *a, **k: None)
     universe = temp_setback_engine.assessed_universe(log=log)
-    weekly_closes = industries_store.get_weekly_closes_many(tickers)
+    price_rows_by_ticker = temp_setback_engine.price_rows_for(tickers)
+    yahoo_calls = 0
     rows = []
     for ticker in tickers:
         entry = universe.get(ticker) or {}
-        weekly = weekly_closes.get(ticker)
-        price_rows = temp_setback_engine._weekly_closes_as_price_rows(weekly) if weekly else None
-        try:
-            step1 = temporary_setback.check(ticker, log=log, price_rows=price_rows)
-        except Exception as e:
-            step1 = {"ticker": ticker, "applicable": None, "overall": None, "checks": {},
-                      "notes": [f"error: {e}"]}
-        temp_setback_store.save_check_result(ticker, step1)
+        price_rows = price_rows_by_ticker.get(ticker)
+        if price_rows is None and yahoo_calls >= _TEMP_SETBACK_108B_MAX_YAHOO_CALLS:
+            step1 = temp_setback_store.get_check_result(ticker) or {
+                "ticker": ticker, "applicable": None, "overall": None, "checks": {},
+                "notes": [f"Yahoo fallback cap ({_TEMP_SETBACK_108B_MAX_YAHOO_CALLS}) reached this run - "
+                          "showing the last saved Step 1 result, if any."],
+            }
+        else:
+            try:
+                step1 = temporary_setback.check(ticker, log=log, price_rows=price_rows)
+            except Exception as e:
+                step1 = {"ticker": ticker, "applicable": None, "overall": None, "checks": {},
+                          "notes": [f"error: {e}"]}
+            if price_rows is None and (step1.get("checks") or {}).get("price_fall", {}).get("price_source") == "yahoo":
+                yahoo_calls += 1
+            temp_setback_store.save_check_result(ticker, step1)
         step2 = None
         if step1.get("overall") == "pass":
             step2 = temp_setback_ai_engine.run_company_refresh(ticker, log=log)
