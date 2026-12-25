@@ -35239,6 +35239,53 @@ def _temporary_setback_admin_run(tickers, as_of, max_yahoo_calls=None):
     }
 
 
+def _temporary_setback_admin_check_figures(check_name, check_result):
+    """TASK 108D (Director-directed, item 4): a short, readable string of
+    the ACTUAL figures behind one check's own pass/fail - shown on the
+    admin page, in the CSV, and in the copyable summary alike, for every
+    check regardless of whether it passed or failed. Reads only the
+    structured fields each temporary_setback.py check function already
+    returns (never re-derives a number here) - a missing field (e.g. no
+    interest expense, no interim data for good_growth's route (c))
+    renders as "n/a" rather than a crash or a blank cell."""
+    r = check_result or {}
+
+    def _n(v, fmt="{:.1f}"):
+        return fmt.format(v) if isinstance(v, (int, float)) and v == v else "n/a"
+
+    if check_name == "price_fall":
+        return (
+            f"{_n(r.get('fall_from_3y_high_pct'))}% below 3y high ({_n(r.get('three_year_high'), '{:.2f}')}), "
+            f"{_n(r.get('fall_from_1y_high_pct'))}% below 1y high ({_n(r.get('one_year_high'), '{:.2f}')}), "
+            f"price date {r.get('price_date') or 'n/a'}"
+        )
+    if check_name == "still_profitable":
+        fcf_parts = ", ".join(
+            f"{y['period_end']}: {_n(y.get('fcf'), '{:,.0f}')}" for y in (r.get("fcf_last_3_years") or [])
+        ) or "n/a"
+        return f"TTM operating income {_n(r.get('operating_income_ttm'), '{:,.0f}')}, FCF by year: {fcf_parts}"
+    if check_name == "good_growth":
+        interim = r.get("interim_growth")
+        return (
+            f"route {r.get('route_passed') or 'none'}, 3y CAGR {_n(r.get('revenue_cagr_pct'))}%/yr, "
+            f"latest FY growth {_n(r.get('latest_fy_growth_pct'))}%, "
+            f"interim growth {(_n(interim.get('growth_pct')) + '%') if interim else 'n/a'}"
+        )
+    if check_name == "margins_intact":
+        return (
+            f"latest margin {_n(r.get('latest_operating_margin_pct'))}% vs "
+            f"trailing average {_n(r.get('trailing_avg_operating_margin_pct'))}%"
+        )
+    if check_name == "sound_finances":
+        return (
+            f"net debt/EBITDA {_n(r.get('net_debt_to_ebitda'))}x, "
+            f"interest cover {_n(r.get('interest_coverage'))}x"
+        )
+    if check_name == "enough_history":
+        return f"{r.get('fiscal_years_on_file', 'n/a')} fiscal year(s) on file"
+    return "n/a"
+
+
 def _temporary_setback_admin_csv(rows):
     import csv as _csv
     import io as _io
@@ -35248,7 +35295,8 @@ def _temporary_setback_admin_csv(rows):
     writer = _csv.writer(buf)
     writer.writerow(["Ticker", "As of", "Applicable", "Not applicable reason", "Overall",
                       "Near miss (if exactly 1 check failed)"]
-                     + [c for c in temporary_setback.CHECK_ORDER])
+                     + [c for c in temporary_setback.CHECK_ORDER]
+                     + [f"{c} figures" for c in temporary_setback.CHECK_ORDER])
     for r in rows:
         nm = temporary_setback.near_miss(r)
         checks = r.get("checks") or {}
@@ -35257,6 +35305,9 @@ def _temporary_setback_admin_csv(rows):
             r.get("overall"), nm[0] if nm else "",
         ] + [
             (checks.get(c, {}).get("pass") if r.get("applicable") else "") for c in temporary_setback.CHECK_ORDER
+        ] + [
+            (_temporary_setback_admin_check_figures(c, checks.get(c)) if r.get("applicable") else "")
+            for c in temporary_setback.CHECK_ORDER
         ])
     return buf.getvalue()
 
@@ -35277,10 +35328,16 @@ def _temporary_setback_admin_summary_text(result):
     lines.append(f"PASSES ({len(passes)}):")
     for r in passes:
         lines.append(f"  {r['ticker']} as of {r['as_of']}")
+        _checks = r.get("checks") or {}
+        for c in temporary_setback.CHECK_ORDER:
+            lines.append(f"    {c}: {_temporary_setback_admin_check_figures(c, _checks.get(c))}")
     lines.append("")
     lines.append(f"NEAR MISSES ({len(near_misses)}) - exactly one check failed:")
     for r, (check_name, detail) in near_misses:
         lines.append(f"  {r['ticker']}: failed '{check_name}' - {detail}")
+        _checks = r.get("checks") or {}
+        for c in temporary_setback.CHECK_ORDER:
+            lines.append(f"    {c}: {_temporary_setback_admin_check_figures(c, _checks.get(c))}")
     if not_applicable:
         lines.append("")
         lines.append(f"NOT APPLICABLE ({len(not_applicable)}):")
@@ -35364,7 +35421,8 @@ def _render_temporary_setback_admin_test_panel():
             _nm = temporary_setback.near_miss(r)
             _overall_cell = (r.get("overall") or "error") + (f" (near miss: {_nm[0]})" if _nm else "")
             _check_cells = "".join(
-                f"<td>{'OK' if _checks.get(c, {}).get('pass') else 'fail'}</td>"
+                f"<td>{'OK' if _checks.get(c, {}).get('pass') else 'fail'} - "
+                f"{_temporary_setback_admin_check_figures(c, _checks.get(c))}</td>"
                 for c in temporary_setback.CHECK_ORDER
             )
             _ts_rows_html.append(
