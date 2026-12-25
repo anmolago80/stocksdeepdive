@@ -108,7 +108,10 @@ def estimate_cost_usd(model, input_tokens, output_tokens, batch=False):
     synchronous endpoint for an immediate result, batch=False, at
     COMMODITIES_MODEL's own FULL price - which TASK 105's own spec
     defines as identical to MODEL_SONNET's $2.00/$10.00, the batch
-    price being exactly half of that same number)."""
+    price being exactly half of that same number). TASK 105E
+    (Director-directed, 24 Dec 2026, GLOBAL RULE): the real scheduled
+    job now runs monthly, not weekly - still one Batches API
+    submission per cycle covering every commodity."""
     if model == MODEL_HAIKU:
         return ((input_tokens or 0) / 1_000_000) * HAIKU_INPUT_USD_PER_MTOK + \
                ((output_tokens or 0) / 1_000_000) * HAIKU_OUTPUT_USD_PER_MTOK
