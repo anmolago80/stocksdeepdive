@@ -408,34 +408,45 @@ print("PART 6b: PASS")
 
 # ======================================================================
 # PART 7: no change to scores/rankings/selection or any other page.
+#
+# The base commit is found dynamically (the earliest commit whose own
+# message matches this task, then ITS OWN parent) rather than a fixed
+# hash - this branch has since been rebuilt on a later main (25 Dec
+# 2026), so a hardcoded old ancestor would no longer be this branch's
+# own true base and the diff below would silently compare against the
+# wrong state entirely.
 # ======================================================================
 print("PART 7: no change to scores/rankings/selection")
 
 import subprocess
+_repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_first_105e_commit = subprocess.run(
+    ["git", "log", "--format=%H", "--grep=TASK 105E"],
+    cwd=_repo_root, capture_output=True, text=True, check=True,
+).stdout.strip().splitlines()[-1]
+_base_sha = f"{_first_105e_commit}~1"
+
 _diff = subprocess.run(
-    ["git", "diff", "7b41dfe", "--stat", "--", "top100_engine.py", "support_levels_engine.py",
+    ["git", "diff", _base_sha, "HEAD", "--stat", "--", "top100_engine.py", "support_levels_engine.py",
      "drop_chip_engine.py", "rising_stars_engine.py", "temp_setback_engine.py",
      "industries_engine.py", "scheduler_engine.py"],
-    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    capture_output=True, text=True,
+    cwd=_repo_root, capture_output=True, text=True,
 )
-check("[7a] zero diff against the branch's own true base (7b41dfe, confirmed its own merge-base) "
+check("[7a] zero diff against this task's own true base (the first TASK 105E commit's own parent) "
       "on every scoring/ranking/selection engine file and scheduler_engine.py",
       _diff.stdout.strip() == "" and _diff.returncode == 0)
 
 _merge_base = subprocess.run(
-    ["git", "merge-base", "HEAD", "7b41dfe"],
-    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    capture_output=True, text=True,
+    ["git", "merge-base", "HEAD", _base_sha],
+    cwd=_repo_root, capture_output=True, text=True,
 ).stdout.strip()
-_base_sha = subprocess.run(
-    ["git", "rev-parse", "7b41dfe"],
-    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    capture_output=True, text=True,
+_resolved_base_sha = subprocess.run(
+    ["git", "rev-parse", _base_sha],
+    cwd=_repo_root, capture_output=True, text=True,
 ).stdout.strip()
-check("[7b] 7b41dfe really is this branch's own base (merge-base check, not just trusting the bare "
-      "ref name, per this session's own worktree-shared-ref lesson)",
-      _merge_base == _base_sha)
+check("[7b] that base really is this branch's own ancestor (merge-base check, not just trusting "
+      "the bare ref name, per this session's own worktree-shared-ref lesson)",
+      _merge_base == _resolved_base_sha)
 
 
 print(f"\nTASK 105E RESULTS: {passed} passed, {failed} failed")
