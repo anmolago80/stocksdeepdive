@@ -36,7 +36,7 @@ import industries_config as ic
 import industries_engine as ie
 import industries_store
 
-INDUSTRIES_MONTHLY_CAP_USD = 3.00
+INDUSTRIES_MONTHLY_CAP_USD = 6.00
 MAX_HEADLINES_PER_REFRESH = 30
 HEADLINE_WINDOW_DAYS = 30
 # TASK 105E (Director-directed, 24 Dec 2026, GLOBAL RULE): only
