@@ -87,6 +87,26 @@ PRICE_FALL_3Y_PCT = 30.0
 PRICE_FALL_1Y_PCT = 25.0
 GROWTH_CAGR_MIN_PCT = 5.0
 GROWTH_YOY_MAX_FALL_PCT = 3.0
+# TASK 108D (Director-directed, 24 Dec 2026): two more routes to a
+# "good growth" pass, tried after the original 3y-CAGR route fails -
+# see _check_good_growth()'s own docstring for the full rule.
+GROWTH_RECOVERY_YOY_MIN_PCT = 4.0
+GROWTH_RECOVERY_CAGR_FLOOR_PCT = -2.0
+# How many days before the latest interim column's own period end
+# counts as "the same period one year earlier" - tolerant of ordinary
+# reporting-date drift, same convention auto_compounder_engine.py's
+# own _half_year_cumulative_ttm() already uses for its own ~12-month
+# calendar-position matching.
+_INTERIM_YEAR_AGO_MIN_DAYS = 330
+_INTERIM_YEAR_AGO_MAX_DAYS = 400
+# A "quarterly" (as opposed to half-yearly/annual-only) interim
+# cadence is detected by the gap between consecutive income_q columns
+# landing in this window - used only to decide whether route (c) may
+# attempt the TTM-vs-prior-TTM comparison at all (8+ genuinely
+# discrete quarterly columns), never for a half-yearly reporter's
+# cumulative columns, which this window correctly excludes.
+_QUARTERLY_GAP_MIN_DAYS = 60
+_QUARTERLY_GAP_MAX_DAYS = 120
 MARGIN_INTACT_MIN_RATIO = 0.70
 MARGIN_INTACT_MIN_YEARS = 3
 NET_DEBT_TO_EBITDA_MAX = 3.0
@@ -353,43 +373,187 @@ def _check_still_profitable(as_of_bundle):
 # Check 3: good growth
 # -----------------------------------
 
-def _check_good_growth(as_of_bundle):
-    income = as_of_bundle.get("income")
+def _clean_annual_revenue(income):
+    """[(date, value), ...] newest-first, dropping any fiscal year whose
+    revenue is None/NaN (Yahoo often leaves its oldest statement column
+    blank). TASK 108D fix: the old code picked the CAGR base column by
+    raw position (dates[min(3, len-1)]) even when that exact column's
+    own revenue was missing - filtering FIRST, before any index math,
+    means "3 fiscal years back" always lands on a real value."""
     revenue = ace.series_by_date(income, "revenue") if income is not None else {}
-    dates = sorted(revenue.keys(), reverse=True)
-    if len(dates) < 2:
-        return {"pass": False, "detail": "fewer than 2 fiscal years of revenue on file"}
-    latest_date, prior_date = dates[0], dates[1]
-    latest_rev, prior_rev = revenue[latest_date], revenue[prior_date]
-    yoy_ok = (
-        latest_rev is not None and prior_rev not in (None, 0)
-        and latest_rev >= prior_rev * (1 - GROWTH_YOY_MAX_FALL_PCT / 100.0)
+    dates = sorted(
+        (d for d, v in revenue.items() if v is not None and v == v),
+        reverse=True,
     )
-    # 3-year CAGR: latest vs the oldest column within the last 4 (i.e. up
-    # to 3 fiscal years back) - degrades to whatever's on file when fewer
-    # than 4 columns exist, rather than requiring exactly 4.
-    base_idx = min(3, len(dates) - 1)
-    base_date = dates[base_idx]
-    base_rev = revenue[base_date]
-    years_elapsed = (latest_date - base_date).days / 365.25
-    cagr_pct = None
-    if (
-        base_idx > 0 and years_elapsed > 0
-        and latest_rev is not None and base_rev is not None and base_rev > 0
-    ):
-        cagr_pct = ((latest_rev / base_rev) ** (1.0 / years_elapsed) - 1) * 100
-    cagr_ok = cagr_pct is not None and cagr_pct >= GROWTH_CAGR_MIN_PCT
+    return [(d, revenue[d]) for d in dates]
+
+
+def _interim_revenue_growth(income_q, log=print):
+    """TASK 108D (Director-directed): route (c)'s own interim (quarterly,
+    or half-year for a half-yearly reporter like most ASX companies)
+    YoY revenue growth. `income_q` is already truncated to as-of-eligible
+    columns by _as_of_bundle() before this is ever called, so there is no
+    separate look-ahead check needed here - see that function's own
+    docstring.
+
+    Two bases, tried in order:
+      1. TTM vs prior TTM - only when there are >=8 columns AND
+         consecutive columns are genuinely discrete quarters (gaps of
+         _QUARTERLY_GAP_MIN_DAYS-_QUARTERLY_GAP_MAX_DAYS) - never
+         attempted for a half-yearly reporter's cumulative-since-
+         fiscal-year-start columns (summing those would double-count,
+         the exact trap auto_compounder_engine._half_year_cumulative_
+         ttm() exists to avoid for EPS; revenue has the same shape).
+      2. The latest column's own revenue vs whichever OTHER column's
+         period end falls _INTERIM_YEAR_AGO_MIN_DAYS-_INTERIM_YEAR_AGO_
+         MAX_DAYS before it - "the same period one year earlier",
+         whatever the reporting cadence actually is. None (route (c)
+         "not available") if no such column exists, the latest column's
+         revenue is missing, or the matched column's revenue is missing
+         or zero.
+
+    Returns None ("not available") or {"basis", "growth_pct",
+    "period_end", "detail"}."""
+    q_cols = ace._statement_col_dates(income_q) if income_q is not None else []
+    if not q_cols:
+        return None
+
+    if len(q_cols) >= 8:
+        gaps = [(q_cols[i][1] - q_cols[i + 1][1]).days for i in range(7)]
+        if all(_QUARTERLY_GAP_MIN_DAYS <= g <= _QUARTERLY_GAP_MAX_DAYS for g in gaps):
+            ttm_rev = ace._sum_q_row(income_q, "revenue", q_cols[:4])
+            prior_ttm_rev = ace._sum_q_row(income_q, "revenue", q_cols[4:8])
+            if ttm_rev is not None and prior_ttm_rev:
+                growth_pct = (ttm_rev / prior_ttm_rev - 1) * 100
+                return {
+                    "basis": "ttm_vs_prior_ttm",
+                    "growth_pct": growth_pct,
+                    "period_end": q_cols[0][1].isoformat(),
+                    "detail": f"TTM revenue {ttm_rev:,.0f} vs prior TTM {prior_ttm_rev:,.0f} ({growth_pct:+.1f}%)",
+                }
+
+    newest_col, newest_end = q_cols[0]
+    newest_rev = ace._q_row_value(income_q, "revenue", newest_col)
+    if newest_rev is None:
+        return None
+    match = next(
+        (
+            (c, d) for c, d in q_cols[1:]
+            if _INTERIM_YEAR_AGO_MIN_DAYS <= (newest_end - d).days <= _INTERIM_YEAR_AGO_MAX_DAYS
+        ),
+        None,
+    )
+    if match is None:
+        return None
+    prior_rev = ace._q_row_value(income_q, "revenue", match[0])
+    if not prior_rev:
+        return None
+    growth_pct = (newest_rev / prior_rev - 1) * 100
     return {
-        "pass": bool(cagr_ok and yoy_ok),
+        "basis": "latest_period_vs_year_ago",
+        "growth_pct": growth_pct,
+        "period_end": newest_end.isoformat(),
+        "detail": f"latest interim revenue {newest_rev:,.0f} vs same period a year ago "
+                  f"{prior_rev:,.0f} ({growth_pct:+.1f}%)",
+    }
+
+
+def _check_good_growth(as_of_bundle):
+    """TASK 108D (Director-directed, 24 Dec 2026): the owner's own admin
+    test (real data) showed this check wrongly failing two of his three
+    reference cases. Two fixes, routes (a)/(b)/(c) ANY of which passes:
+
+      (a) 3y revenue CAGR >=GROWTH_CAGR_MIN_PCT AND latest FY not more
+          than GROWTH_YOY_MAX_FALL_PCT below prior FY - the ORIGINAL
+          rule, now fed by _clean_annual_revenue()'s NaN-filtered series
+          so a blank oldest column no longer corrupts the CAGR base
+          (the OCL.AX bug: enough_history passed on the raw column
+          count while this check reported "insufficient revenue
+          history" because its own unfiltered base column happened to
+          be the blank one).
+      (b) latest FY revenue growth >=GROWTH_RECOVERY_YOY_MIN_PCT AND 3y
+          CAGR >=GROWTH_RECOVERY_CAGR_FLOOR_PCT (a real but shallow
+          decline, not a currently-strong multi-year trend) AND the
+          same latest-vs-prior-FY fall guard as (a) - a business
+          recovering into growth after a soft patch.
+      (c) the latest reported INTERIM period's revenue (quarter, or
+          half-year for a half-yearly reporter) is
+          >=GROWTH_RECOVERY_YOY_MIN_PCT above the SAME period one year
+          earlier, AND 3y CAGR >=GROWTH_RECOVERY_CAGR_FLOOR_PCT - the
+          most RECENT evidence of a turn, even before it shows up in a
+          full fiscal year. The latest-FY 3% fall guard does NOT apply
+          to this route (its own test is the interim figure, not the
+          FY one) - see _interim_revenue_growth()'s own docstring for
+          how the interim figure itself is found/computed.
+
+    `detail` names which route passed with its own numbers on a pass,
+    or every route's own numbers (whichever could be computed) on a
+    fail - never just the single route that happened to be checked
+    first."""
+    income = as_of_bundle.get("income")
+    annual = _clean_annual_revenue(income)
+    if len(annual) < 2:
+        return {"pass": False, "detail": "fewer than 2 fiscal years of revenue on file"}
+
+    latest_date, latest_rev = annual[0]
+    prior_date, prior_rev = annual[1]
+    latest_fy_growth_pct = (latest_rev / prior_rev - 1) * 100 if prior_rev else None
+    fall_guard_ok = prior_rev and latest_rev >= prior_rev * (1 - GROWTH_YOY_MAX_FALL_PCT / 100.0)
+
+    # 3-year CAGR: latest vs the oldest year within the last 3 fiscal
+    # years before it (degrades to whatever's on file when fewer than
+    # 4 clean years exist), provided that base year is genuinely
+    # >=2.0 years before latest - guards against a thin history (e.g.
+    # only 2 clean years on file) producing a noisy near-1-year "CAGR".
+    base_idx = min(3, len(annual) - 1)
+    base_date, base_rev = annual[base_idx]
+    cagr_years = (latest_date - base_date).days / 365.25
+    cagr_pct = None
+    if base_idx > 0 and cagr_years >= 2.0 and base_rev > 0:
+        cagr_pct = ((latest_rev / base_rev) ** (1.0 / cagr_years) - 1) * 100
+
+    route_a_ok = cagr_pct is not None and cagr_pct >= GROWTH_CAGR_MIN_PCT and fall_guard_ok
+    route_b_ok = (
+        latest_fy_growth_pct is not None and latest_fy_growth_pct >= GROWTH_RECOVERY_YOY_MIN_PCT
+        and cagr_pct is not None and cagr_pct >= GROWTH_RECOVERY_CAGR_FLOOR_PCT
+        and fall_guard_ok
+    )
+    interim = _interim_revenue_growth(as_of_bundle.get("income_q"))
+    route_c_ok = (
+        interim is not None and interim["growth_pct"] >= GROWTH_RECOVERY_YOY_MIN_PCT
+        and cagr_pct is not None and cagr_pct >= GROWTH_RECOVERY_CAGR_FLOOR_PCT
+    )
+
+    route_a_detail = (
+        f"(a) 3y CAGR {cagr_pct:.1f}%/yr over {cagr_years:.1f}y, "
+        f"latest FY {latest_rev:,.0f} vs prior FY {prior_rev:,.0f}"
+    ) if cagr_pct is not None else f"(a) 3y CAGR not available over {cagr_years:.1f}y"
+    route_b_detail = (
+        f"(b) latest FY growth {latest_fy_growth_pct:+.1f}%, 3y CAGR "
+        f"{cagr_pct:.1f}%/yr" if latest_fy_growth_pct is not None and cagr_pct is not None
+        else "(b) latest FY growth or 3y CAGR not available"
+    )
+    route_c_detail = f"(c) {interim['detail']}" if interim is not None else "(c) no matching interim period available"
+
+    if route_a_ok:
+        passed_route, detail = "a", route_a_detail
+    elif route_b_ok:
+        passed_route, detail = "b", route_b_detail
+    elif route_c_ok:
+        passed_route, detail = "c", route_c_detail
+    else:
+        passed_route, detail = None, "; ".join((route_a_detail, route_b_detail, route_c_detail))
+
+    return {
+        "pass": bool(route_a_ok or route_b_ok or route_c_ok),
+        "route_passed": passed_route,
         "revenue_cagr_pct": cagr_pct,
-        "cagr_years": years_elapsed if base_idx > 0 else None,
+        "cagr_years": cagr_years if base_idx > 0 else None,
         "latest_fy_revenue": latest_rev,
         "prior_fy_revenue": prior_rev,
-        "detail": (
-            f"revenue CAGR {cagr_pct:.1f}%/yr over {years_elapsed:.1f}y, "
-            f"latest FY {latest_rev:,.0f} vs prior FY {prior_rev:,.0f}"
-        ) if cagr_pct is not None and latest_rev is not None and prior_rev is not None
-        else "insufficient revenue history",
+        "latest_fy_growth_pct": latest_fy_growth_pct,
+        "interim_growth": interim,
+        "detail": detail,
     }
 
 

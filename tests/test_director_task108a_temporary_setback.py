@@ -185,14 +185,23 @@ _r_cagr_pass = ts._check_good_growth(ts._as_of_bundle(
 check("[2e] good growth: CAGR exactly 5.0%/yr (flat YoY) passes",
       _r_cagr_pass["pass"] and abs(_r_cagr_pass["revenue_cagr_pct"] - 5.0) < 0.1)
 
+# TASK 108D (Director-directed): the latest FY's own YoY growth is held
+# at ~2% here (well under GROWTH_RECOVERY_YOY_MIN_PCT) so this fixture
+# isolates route (a)'s own 5.0% CAGR boundary in isolation - a smooth,
+# constant ~4.9%/yr grower (the ORIGINAL fixture shape here) now legitimately
+# PASSES via route (b) (latest FY growth ~4.9% >= 4.0%), which is correct,
+# intended new behaviour, not a regression; this fixture's own purpose
+# (testing route (a) alone) needs the latest year's own growth kept apart
+# from that new route's own floor instead.
 _cagr_income_fail = _HEALTHY_INCOME.copy()
 _cagr_income_fail.loc["Total Revenue"] = [
-    100.0 * (1.049 ** _cagr_years), 100.0 * (1.049 ** (_cagr_years * 2 / 3)), 100.0 * (1.049 ** (_cagr_years / 3)),
-    100.0, 90.0,
+    100.0 * (1.049 ** _cagr_years), 100.0 * (1.049 ** _cagr_years) / 1.02, 105.0, 100.0, 90.0,
 ]
 _r_cagr_fail = ts._check_good_growth(ts._as_of_bundle(
     _mk_bundle(income=_cagr_income_fail, cashflow=_HEALTHY_CASHFLOW), _as_of))
-check("[2f] good growth: CAGR 4.9%/yr fails", not _r_cagr_fail["pass"])
+check("[2f] good growth: CAGR 4.9%/yr fails (route (a) alone; latest-FY growth ~2%, "
+      "below route (b)'s own floor, and no interim data for route (c))",
+      not _r_cagr_fail["pass"])
 
 # -- good growth: YoY fall exactly 3% passes (CAGR held healthy); 3.1% fails.
 _yoy_income_pass = _HEALTHY_INCOME.copy()
