@@ -3787,6 +3787,51 @@ EN = {
     "research.terminated_fallback_reason": (
         "Research stopped — see the sections for what was completed."
     ),
+    # TASK 112: exit points on the Research page - owner-only.
+    "exit.watchlist_title": "Exit watchlist",
+    "exit.watchlist_caption": "only you can see this · prices from last night's scan",
+    "exit.archived": "Archived snapshot ({label}): grade, DCF and upload date are that snapshot's own; the price is today's.",
+    "exit.filter.all": "All ({n})",
+    "exit.filter.near": "Approaching + exit zone ({n})",
+    "exit.filter.empty": "No company is approaching its exit price right now.",
+    "exit.col.company": "Company",
+    "exit.col.grade": "Grade",
+    "exit.col.dcf": "DCF",
+    "exit.col.exit": "Exit price",
+    "exit.col.price": "Live price",
+    "exit.col.rise": "Rise to exit",
+    "exit.col.status": "Status",
+    "exit.status.far": "Far",
+    "exit.status.approaching": "Approaching",
+    "exit.status.exit_zone": "Exit zone",
+    "exit.status.stale": "Stale",
+    "exit.status.no_price": "No price",
+    "exit.status.no_dcf": "No DCF",
+    "exit.status.set_grade": "Set grade",
+    "exit.action.stale": "refresh this company's research",
+    "exit.action.no_price": "live price not available right now",
+    "exit.action.no_dcf": "DCF not available",
+    "exit.action.set_grade": "set a grade to see an exit price",
+    "exit.grade.A": "wonderful",
+    "exit.grade.B": "good",
+    "exit.grade.C": "ordinary/cyclical",
+    "exit.headline": "Exit {price} · {grade} ({word}) {multiple}× DCF",
+    "exit.headline_none": "Exit point",
+    "exit.date_unknown": "upload date unknown",
+    "exit.file_unknown": "unnamed file",
+    "exit.tile.dcf": "DCF value",
+    "exit.tile.price_vs_dcf": "Price vs DCF",
+    "exit.tile.rise": "Rise to exit",
+    "exit.tile.approach_from": "Approaching starts at",
+    "exit.scale.price": "Live price",
+    "exit.scale.dcf": "DCF",
+    "exit.scale.approaching": "Approaching",
+    "exit.scale.exit": "Exit",
+    "exit.guide": (
+        "A Wonderful (durable moat, long runway) 2.0× · B Good (weaker moat or cyclical) 1.5× · "
+        "C Ordinary/cyclical 1.0× · Exit = DCF × multiple · Far <90% · Approaching 90–100% · "
+        "Exit zone ≥ exit: consider trimming · Stale: this company not refreshed in 12 months"
+    ),
     # 📰 News tab (Rational Compounder tab row, Option B - tone dial +
     # grouped feed): compounder_ui.py's render_news_tab(). Every string
     # here is short static UI chrome, same class of text this module
@@ -8186,6 +8231,51 @@ ES = {
     "research.terminated_badge": "⛔ Investigación terminada",
     "research.terminated_fallback_reason": (
         "Investigación detenida — ver las secciones para lo que se completó."
+    ),
+    # TASK 112 - ES DRAFT, mirrors the EN block 1:1.
+    "exit.watchlist_title": "Lista de salida",
+    "exit.watchlist_caption": "solo tú puedes ver esto · precios del escaneo de anoche",
+    "exit.archived": "Versión archivada ({label}): la calificación, el DCF y la fecha de carga son los de esa versión; el precio es el de hoy.",
+    "exit.filter.all": "Todas ({n})",
+    "exit.filter.near": "Acercándose + zona de salida ({n})",
+    "exit.filter.empty": "Ninguna empresa se está acercando a su precio de salida.",
+    "exit.col.company": "Empresa",
+    "exit.col.grade": "Calificación",
+    "exit.col.dcf": "DCF",
+    "exit.col.exit": "Precio de salida",
+    "exit.col.price": "Precio actual",
+    "exit.col.rise": "Alza hasta la salida",
+    "exit.col.status": "Estado",
+    "exit.status.far": "Lejos",
+    "exit.status.approaching": "Acercándose",
+    "exit.status.exit_zone": "Zona de salida",
+    "exit.status.stale": "Desactualizada",
+    "exit.status.no_price": "Sin precio",
+    "exit.status.no_dcf": "Sin DCF",
+    "exit.status.set_grade": "Falta calificación",
+    "exit.action.stale": "actualiza la investigación de esta empresa",
+    "exit.action.no_price": "precio actual no disponible en este momento",
+    "exit.action.no_dcf": "DCF no disponible",
+    "exit.action.set_grade": "asigna una calificación para ver un precio de salida",
+    "exit.grade.A": "maravillosa",
+    "exit.grade.B": "buena",
+    "exit.grade.C": "ordinaria/cíclica",
+    "exit.headline": "Salida {price} · {grade} ({word}) {multiple}× DCF",
+    "exit.headline_none": "Punto de salida",
+    "exit.date_unknown": "fecha de carga desconocida",
+    "exit.file_unknown": "archivo sin nombre",
+    "exit.tile.dcf": "Valor DCF",
+    "exit.tile.price_vs_dcf": "Precio vs DCF",
+    "exit.tile.rise": "Alza hasta la salida",
+    "exit.tile.approach_from": "Acercándose desde",
+    "exit.scale.price": "Precio actual",
+    "exit.scale.dcf": "DCF",
+    "exit.scale.approaching": "Acercándose",
+    "exit.scale.exit": "Salida",
+    "exit.guide": (
+        "A Maravillosa (ventaja duradera, largo recorrido) 2.0× · B Buena (ventaja más débil o cíclica) 1.5× · "
+        "C Ordinaria/cíclica 1.0× · Salida = DCF × múltiplo · Lejos <90% · Acercándose 90–100% · "
+        "Zona de salida ≥ salida: considera reducir · Desactualizada: empresa sin actualizar en 12 meses"
     ),
     # 📰 Pestaña de Noticias - ES DRAFT, not professionally reviewed (same
     # convention as every other ES batch in this file - see the module
