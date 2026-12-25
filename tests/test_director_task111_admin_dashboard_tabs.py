@@ -148,7 +148,7 @@ print("\nPART 4: every widget key= survives untouched")
 
 _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _before = subprocess.run(
-    ["git", "show", "HEAD~1:app.py"], cwd=_repo_root, capture_output=True, text=True, check=True,
+    ["git", "show", "b24217c:app.py"], cwd=_repo_root, capture_output=True, text=True, check=True,
 ).stdout
 _after = open(os.path.join(_repo_root, "app.py")).read()
 import re as _re
