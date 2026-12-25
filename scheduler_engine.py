@@ -3417,6 +3417,98 @@ _INTERRUPTED_JOB_WHAT_IS_LEFT = {
 }
 _INTERRUPTED_JOB_WHAT_IS_LEFT_DEFAULT = "will retry automatically on the next scheduler tick"
 
+# TASK 115C (Director-directed, 25 Dec 2026, Part C) - which
+# interruptible jobs have a real, checkable "N/_DAILY_JOB_RETRY_CAP
+# attempts used" state, so the banner can say "attempts used up for
+# today - runs again tomorrow at <time>" instead of unconditionally
+# claiming it "will retry automatically on the next scheduler tick"
+# even once that's no longer true. Maps job_name -> the state key its
+# own attempts dict lives under (same literal keys each job's own
+# _run_..._if_due() function above already reads/writes).
+#
+# Judgment calls (documented, pinned by tests/test_director_task115c_
+# interrupted_jobs_banner.py):
+#   - "nightly" is DELIBERATELY left out: it has no single job-level
+#     attempts counter at all - only a PER-UNIVERSE catch-up backoff
+#     (_catchup_backoff_eligible() above), a different concept
+#     entirely (how long before retrying one stuck universe, never
+#     "has the whole job used up its daily attempts"). There is
+#     nothing this banner could check to know "nightly" is exhausted
+#     for the day, so it keeps showing its own distinct text
+#     (_INTERRUPTED_JOB_WHAT_IS_LEFT["nightly"] above) unconditionally,
+#     exactly as before this task.
+#   - "industries" DOES have a real attempts counter (industries_
+#     attempts), but - unlike every job below - it is keyed by the
+#     WEEKLY Saturday-23:00-UTC checkpoint (_most_recent_saturday_
+#     2300_utc()'s own isoformat(), see _run_industries_job_if_due()),
+#     not by a daily key at all. Its own cadence is genuinely weekly,
+#     so "runs again tomorrow" would be flatly wrong once its 2 weekly
+#     attempts are used up (the real next attempt is next Saturday's
+#     checkpoint, not tomorrow) - left showing the generic default
+#     message unconditionally rather than a misleading "tomorrow".
+#   - "top100" and "rising_stars" ARE included, each keyed by its own
+#     PENDING SCAN DAY (top100_pending_for/rising_stars_pending_for -
+#     see each one's own _run_..._if_due() above), never wall-clock
+#     "today" - handled via _interrupted_job_day_key() below, same as
+#     every other job's own real attempts-cap check already does.
+_INTERRUPTED_JOB_ATTEMPTS_KEY = {
+    "rising_stars": "rising_stars_attempts",
+    "commodities": "commodities_attempts",
+    "industries_ai": "industries_ai_attempts",
+    "temp_setback": "temp_setback_attempts",
+    "temp_setback_ai": "temp_setback_ai_attempts",
+    "top100": "top100_attempts",
+}
+
+
+def _interrupted_job_day_key(job_name, state, now):
+    """The key `_INTERRUPTED_JOB_ATTEMPTS_KEY[job_name]`'s own attempts
+    dict is keyed by, for `job_name` - wall-clock today for most daily
+    jobs, except "top100"/"rising_stars" (each keyed by its own
+    pending scan day instead - see the module-level comment above)."""
+    if job_name == "top100":
+        return state.get("top100_pending_for")
+    if job_name == "rising_stars":
+        return state.get("rising_stars_pending_for")
+    return now.strftime("%Y-%m-%d")
+
+
+def _interrupted_job_next_run_hour_minute(job_name, cfg):
+    """(hour, minute) UTC - this job's own REAL next daily trigger
+    time, read from the SAME constants/config its own _X_trigger_due()
+    check uses (never a hardcoded placeholder) - "runs again tomorrow
+    at <time>" names the actual per-job time, which differs job to
+    job (see the Director's own instruction)."""
+    if job_name == "top100":
+        return cfg["top100_hour"], 0
+    if job_name == "rising_stars":
+        return cfg["rising_stars_hour"], cfg["rising_stars_minute"]
+    return {
+        "commodities": (_COMMODITIES_HOUR, _COMMODITIES_MINUTE),
+        "industries_ai": (_INDUSTRIES_AI_HOUR, _INDUSTRIES_AI_MINUTE),
+        "temp_setback": (_TEMP_SETBACK_HOUR, _TEMP_SETBACK_MINUTE),
+        "temp_setback_ai": (_TEMP_SETBACK_AI_HOUR, _TEMP_SETBACK_AI_MINUTE),
+    }[job_name]
+
+
+def _interrupted_job_what_is_left(job_name, state, now, cfg):
+    """TASK 115C (Part C) - the banner's own "what's left" text for one
+    stuck job: when this job has a checkable daily attempts cap (see
+    _INTERRUPTED_JOB_ATTEMPTS_KEY's own module comment) AND it has
+    genuinely been reached, "attempts used up for today - runs again
+    tomorrow at <time>" with the REAL next-run time; otherwise the
+    existing per-job custom text (nightly) or the generic retry-
+    tonight default, exactly as before this task. Read-only - never
+    increments or otherwise mutates any attempts counter itself."""
+    if job_name in _INTERRUPTED_JOB_ATTEMPTS_KEY:
+        attempts_key = _INTERRUPTED_JOB_ATTEMPTS_KEY[job_name]
+        day_key = _interrupted_job_day_key(job_name, state, now)
+        attempts_today = (state.get(attempts_key) or {}).get(day_key, 0) if day_key else 0
+        if attempts_today >= _DAILY_JOB_RETRY_CAP:
+            hour, minute = _interrupted_job_next_run_hour_minute(job_name, cfg)
+            return f"attempts used up for today - runs again tomorrow at {hour:02d}:{minute:02d} UTC"
+    return _INTERRUPTED_JOB_WHAT_IS_LEFT.get(job_name, _INTERRUPTED_JOB_WHAT_IS_LEFT_DEFAULT)
+
 
 def interrupted_jobs_banner_items(state=None, now=None):
     """TASK 110 (Director-directed, urgent, 24 Dec 2026): Admin Dashboard
@@ -3430,8 +3522,17 @@ def interrupted_jobs_banner_items(state=None, now=None):
 
     `state`/`now` (test seams): default to _load_state()/the real
     current UTC time for every real caller (the Admin Dashboard page
-    itself)."""
+    itself).
+
+    TASK 115C (Part C): "what_is_left" is now _interrupted_job_what_
+    is_left()'s own per-job, attempts-aware text (see that function's
+    own docstring) rather than always the generic/per-job-fixed text -
+    a job that has genuinely used up today's retry budget now says so,
+    with its own real next-run time, instead of claiming it "will
+    retry automatically on the next scheduler tick" when it won't."""
     state = state if state is not None else _load_state()
+    now = now or datetime.now(timezone.utc)
+    cfg = _cfg()
     started = state.get("job_started_at") or {}
     items = []
     for job_name in _INTERRUPTIBLE_JOB_NAMES:
@@ -3443,8 +3544,7 @@ def interrupted_jobs_banner_items(state=None, now=None):
         items.append({
             "job": job_name,
             "started_at": rec.get("at"),
-            "what_is_left": _INTERRUPTED_JOB_WHAT_IS_LEFT.get(
-                job_name, _INTERRUPTED_JOB_WHAT_IS_LEFT_DEFAULT),
+            "what_is_left": _interrupted_job_what_is_left(job_name, state, now, cfg),
         })
     return items
 

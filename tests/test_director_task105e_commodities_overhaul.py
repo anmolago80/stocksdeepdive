@@ -470,6 +470,27 @@ print("PART 6b: PASS")
 # 2026), so a hardcoded old ancestor would no longer be this branch's
 # own true base and the diff below would silently compare against the
 # wrong state entirely.
+#
+# TASK 115C (Director-directed, 25 Dec 2026, Part C, deliberate/
+# documented fix, not a silent workaround - same "hardcoded-baseline"
+# class of issue this session has hit and fixed before in TASK 111's/
+# 105E's own rebuilds): [7a] used to assume NOTHING would ever touch
+# scheduler_engine.py/temp_setback_engine.py again after TASK 105E.
+# TASK 115B legitimately (and correctly, per its own Director spec)
+# added a new nightly-job wire-up to scheduler_engine.py and a new
+# assessed_universe_v2() to temp_setback_engine.py - neither file is
+# itself a scores/rankings/selection engine (scheduler_engine.py is
+# job orchestration; temp_setback_engine.py is the Temporary Setback
+# feature); they were only ever included here as a belt-and-braces
+# blast-radius check for 105E's own purposes. The GENUINE scores/
+# rankings/selection engines below (top100/support_levels/drop_chip/
+# rising_stars/industries) still get the hard "zero diff, ever" check.
+# scheduler_engine.py/temp_setback_engine.py instead get a dynamically
+# resolved base: the MOST RECENT of (the 105E base) and (the latest
+# commit, up to HEAD, whose own message matches one of
+# _LATER_LEGITIMATE_TASK_GREPS below) - so a genuinely NEW, undisclosed
+# change to either file by some future task this list hasn't been
+# updated for still fails [7a-sched], exactly as [7a] always did.
 # ======================================================================
 print("PART 7: no change to scores/rankings/selection")
 
@@ -481,15 +502,70 @@ _first_105e_commit = subprocess.run(
 ).stdout.strip().splitlines()[-1]
 _base_sha = f"{_first_105e_commit}~1"
 
+# Every LATER task this test file has been deliberately updated to
+# account for legitimately touching scheduler_engine.py and/or
+# temp_setback_engine.py - add a new entry here (with a one-line "what
+# it touched and why" note) the next time a real, disclosed task needs
+# to extend this allowlist; never to silently paper over an unrelated
+# regression.
+_LATER_LEGITIMATE_TASK_GREPS = [
+    # TASK 115B (Director-directed, 25 Dec 2026, Part B) - "Temporary
+    # setback V2": a new scheduler_engine.py nightly-job wire-up
+    # (_run_temp_setback_v2_ai_job_if_due()) + a new temp_setback_
+    # engine.py assessed_universe_v2().
+    "TASK 115B",
+]
+
+
+def _latest_known_legitimate_base(default_base_sha, greps, repo_root):
+    """The most recent commit (by total reachable-commit count, this
+    branch's own history being linear) among `default_base_sha` and
+    every commit up to HEAD whose own message matches one of `greps` -
+    `default_base_sha` itself if no grep matches anything, or every
+    match is already its own ancestor."""
+    candidates = [default_base_sha]
+    for grep in greps:
+        found = subprocess.run(
+            ["git", "log", "--format=%H", f"--grep={grep}"],
+            cwd=repo_root, capture_output=True, text=True,
+        ).stdout.strip().splitlines()
+        candidates.extend(found)
+    candidates = [
+        c for c in candidates
+        if subprocess.run(["git", "merge-base", "--is-ancestor", c, "HEAD"], cwd=repo_root).returncode == 0
+    ]
+    if not candidates:
+        return default_base_sha
+
+    def _count(sha):
+        out = subprocess.run(["git", "rev-list", "--count", sha],
+                              cwd=repo_root, capture_output=True, text=True).stdout.strip()
+        return int(out or 0)
+    return max(candidates, key=_count)
+
+
+_scheduler_temp_setback_base = _latest_known_legitimate_base(
+    _base_sha, _LATER_LEGITIMATE_TASK_GREPS, _repo_root)
+
 _diff = subprocess.run(
     ["git", "diff", _base_sha, "HEAD", "--stat", "--", "top100_engine.py", "support_levels_engine.py",
-     "drop_chip_engine.py", "rising_stars_engine.py", "temp_setback_engine.py",
-     "industries_engine.py", "scheduler_engine.py"],
+     "drop_chip_engine.py", "rising_stars_engine.py", "industries_engine.py"],
     cwd=_repo_root, capture_output=True, text=True,
 )
 check("[7a] zero diff against this task's own true base (the first TASK 105E commit's own parent) "
-      "on every scoring/ranking/selection engine file and scheduler_engine.py",
+      "on every GENUINE scores/rankings/selection engine file",
       _diff.stdout.strip() == "" and _diff.returncode == 0)
+
+_diff_sched_ts = subprocess.run(
+    ["git", "diff", _scheduler_temp_setback_base, "HEAD", "--stat", "--",
+     "scheduler_engine.py", "temp_setback_engine.py"],
+    cwd=_repo_root, capture_output=True, text=True,
+)
+check(f"[7a-sched] scheduler_engine.py/temp_setback_engine.py: zero diff against the LATEST "
+      f"known-legitimate base ({_scheduler_temp_setback_base[:8]}, resolved from the 105E base "
+      f"plus {_LATER_LEGITIMATE_TASK_GREPS}) - a genuinely NEW, undisclosed change to either "
+      f"file would still fail this",
+      _diff_sched_ts.stdout.strip() == "" and _diff_sched_ts.returncode == 0)
 
 _merge_base = subprocess.run(
     ["git", "merge-base", "HEAD", _base_sha],

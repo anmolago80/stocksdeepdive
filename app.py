@@ -33714,6 +33714,20 @@ def _admin_fmt_dt(iso_str):
     return dt.astimezone(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
 
 
+def _interrupted_job_started_display(iso_str):
+    """TASK 115C (Director-directed, 25 Dec 2026, Part C fix) - the
+    "started at ..." timestamp text for one Interrupted jobs banner
+    item, with "UTC" appearing EXACTLY once. _admin_fmt_dt() already
+    ends in "UTC" ("%d %b %Y, %H:%M UTC") for a real timestamp, so the
+    caller used to append a literal " UTC" right after it, duplicating
+    the unit ("... UTC UTC and never..."). _admin_fmt_dt()'s own None
+    fallback (a malformed/missing value) returns the RAW iso string
+    instead, which does NOT end in "UTC" - so the unit is appended
+    ONLY in that fallback branch here, keeping it present exactly once
+    either way."""
+    return _admin_fmt_dt(iso_str) or f"{iso_str} UTC"
+
+
 def _admin_fmt_last_seen(day_str):
     """'today' / 'yesterday' / 'Nd ago' from a UTC day string
     (YYYY-MM-DD) - the Admin Dashboard's Sign-ins by account table (Part
@@ -39469,7 +39483,7 @@ def page_admin_dashboard():
             for _ij in _interrupted_jobs:
                 st.warning(
                     f"**{_ADMIN_JOB_LABELS.get(_ij['job'], _ij['job'])}** started at "
-                    f"{_admin_fmt_dt(_ij['started_at']) or _ij['started_at']} UTC and never "
+                    f"{_interrupted_job_started_display(_ij['started_at'])} and never "
                     f"finished - {_ij['what_is_left']}."
                 )
 
