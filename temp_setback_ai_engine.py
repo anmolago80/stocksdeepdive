@@ -15,6 +15,7 @@ names (Step 1 already ran, nightly, before this). Separate model call
 from the existing Top 200 AI scoring batch - that pipeline (top100_
 engine.py's own submit/poll) is completely untouched by this module.
 """
+import concurrent.futures
 import datetime
 import json
 
@@ -30,6 +31,17 @@ MAX_HEADLINES_PER_REFRESH = 20
 HEADLINE_WINDOW_DAYS = 30
 REFRESH_MIN_DAYS_BETWEEN = 7
 MAX_REFRESH_ATTEMPTS_PER_WEEK = 3
+
+# TASK 114 (Director-directed, urgent, 25 Dec 2026, item 3): live logs (25
+# Dec) showed Step 2 fetching headlines for all 113 passing companies one
+# by one, BEFORE submitting a single batch request, and exceeding the
+# scheduler's own 900s hard timeout on both attempts. Fix: cap each run to
+# a bounded batch of companies, fetch their headlines in parallel instead
+# of serially, and bound each fetch's own wait so one slow/hung source
+# can never stall the whole run.
+MAX_COMPANIES_PER_RUN = 40
+MAX_HEADLINE_FETCH_WORKERS = 8
+HEADLINE_FETCH_TIMEOUT_SECONDS = 20
 
 
 def _now():
@@ -136,6 +148,77 @@ def refresh_due(ticker, now=None):
     return (now - last_attempt).days >= REFRESH_MIN_DAYS_BETWEEN
 
 
+def _due_tickers_ordered(now=None):
+    """Every passed-Step-1 ticker that's due a Step 2 refresh (refresh_
+    due() above), newest passers first then oldest refresh - the order
+    submit_temp_setback_batch() takes its MAX_COMPANIES_PER_RUN cap from.
+    "Newest passer": never attempted before (refresh_due()'s own always-
+    due case - a ticker with no last_attempt_at at all has never been
+    through Step 2, so it's a brand-new pass, not an overdue repeat).
+    Among the rest (already attempted before, now due again), oldest
+    last_attempt_at first - the most overdue gets priority. Never-
+    attempted tickers sort in no particular order relative to each other
+    (there's nothing to order them BY), same for a tie on last_attempt_at."""
+    now = now or _now()
+    due = []
+    for ticker in temp_setback_store.passed_step1_tickers():
+        if not refresh_due(ticker, now=now):
+            continue
+        explanation = temp_setback_store.get_explanation(ticker)
+        last_attempt = (explanation or {}).get("last_attempt_at")
+        due.append((ticker, last_attempt))
+    due.sort(key=lambda t: (t[1] is not None, t[1] or ""))
+    return [t[0] for t in due]
+
+
+def _fetch_headlines_parallel(tickers_with_names, now=None, log=print):
+    """{ticker: headlines} for every (ticker, company_name) pair in
+    `tickers_with_names` that returned within HEADLINE_FETCH_TIMEOUT_
+    SECONDS, fetched MAX_HEADLINE_FETCH_WORKERS at a time instead of one
+    at a time - this is the actual fix for the 900s timeout (fetching all
+    113 passers serially before submitting a single request). Processed
+    in rounds of MAX_HEADLINE_FETCH_WORKERS so one round's slow source can
+    never borrow time from (or steal workers from) the next.
+
+    A ticker whose fetch didn't finish within its round's own timeout is
+    left OUT of the returned dict and logged - never retried inline here;
+    it's simply not submitted this run, so refresh_due() naturally re-
+    offers it (nothing was recorded for it) on a later run. The
+    underlying fetch thread is not forcibly killed (Python can't do that)
+    - the pool is shut down without waiting for it, so a genuinely hung
+    thread can run to completion in the background rather than blocking
+    this function's own return."""
+    results = {}
+    timed_out = []
+    items = list(tickers_with_names)
+    for start in range(0, len(items), MAX_HEADLINE_FETCH_WORKERS):
+        round_items = items[start:start + MAX_HEADLINE_FETCH_WORKERS]
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_HEADLINE_FETCH_WORKERS)
+        try:
+            future_to_ticker = {
+                pool.submit(fetch_company_headlines, ticker, name, now): ticker
+                for ticker, name in round_items
+            }
+            done, not_done = concurrent.futures.wait(
+                future_to_ticker, timeout=HEADLINE_FETCH_TIMEOUT_SECONDS)
+            for future in done:
+                ticker = future_to_ticker[future]
+                try:
+                    results[ticker] = future.result()
+                except Exception as e:
+                    timed_out.append(ticker)
+                    log(f"[temp_setback] {ticker}: headline fetch failed ({e}) - "
+                        "skipped, will retry next day")
+            for future in not_done:
+                ticker = future_to_ticker[future]
+                timed_out.append(ticker)
+                log(f"[temp_setback] {ticker}: headline fetch exceeded "
+                    f"{HEADLINE_FETCH_TIMEOUT_SECONDS}s - skipped, will retry next day")
+        finally:
+            pool.shutdown(wait=False)
+    return results, timed_out
+
+
 _CAUSE_TYPES = ("leadership_change", "acquisition", "legal_regulatory", "one_off_cost",
                 "market_fear", "cyclical_dip")
 
@@ -150,6 +233,12 @@ _RESPONSE_SCHEMA = {
         "source_ids": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["judged_lasting", "cause_type", "cause_sentence", "source_ids"],
+    # TASK 114 (Director-directed, urgent, 25 Dec 2026, item 1): see
+    # commodities_engine.py's own _RESPONSE_SCHEMA comment - structured
+    # outputs requires additionalProperties:false on every object in the
+    # schema; its absence was the real root cause of every batch result
+    # coming back "errored" on live (21+25 Dec logs). No field changed.
+    "additionalProperties": False,
 }
 
 _SYSTEM_PROMPT = (
@@ -203,18 +292,25 @@ def _user_prompt(ctx):
     return "\n".join(lines)
 
 
-def build_cause_context(ticker, now=None):
+def build_cause_context(ticker, now=None, headlines=None):
     """{"ticker", "company_name", "checks", "headlines", "allowed_numbers",
     "allowed_source_ids"} or None if Step 1 has no saved PASS result for
     this ticker (should never happen for a caller that only iterates
     temp_setback_store.passed_step1_tickers(), but checked defensively -
-    never a crash on a stale/raced call)."""
+    never a crash on a stale/raced call).
+
+    `headlines`: pass already-fetched headlines (TASK 114's own parallel
+    pre-fetch, _fetch_headlines_parallel() below) to skip the network
+    call here; omit (the admin test panel's own run_company_refresh(),
+    one ticker at a time, has no reason to pre-fetch) to fetch inline
+    exactly as before."""
     result = temp_setback_store.get_check_result(ticker)
     if result is None or result.get("overall") != "pass":
         return None
     universe = temp_setback_store.get_universe()
     company_name = (universe.get(ticker) or {}).get("company_name") or ticker
-    headlines = fetch_company_headlines(ticker, company_name, now=now)
+    if headlines is None:
+        headlines = fetch_company_headlines(ticker, company_name, now=now)
     ctx = {
         "ticker": ticker, "company_name": company_name, "checks": result["checks"],
         "headlines": headlines,
@@ -222,7 +318,18 @@ def build_cause_context(ticker, now=None):
     system_prompt = _SYSTEM_PROMPT
     user_prompt = _user_prompt(ctx)
     ctx["allowed_numbers"] = driver_engine.allowed_numbers_from_prompt(system_prompt, user_prompt)
-    ctx["allowed_source_ids"] = {h["id"] for h in headlines}
+    # TASK 114 (Director-directed, urgent, 25 Dec 2026): a plain list,
+    # never a set - this ctx gets json.dumps()'d whole into temp_setback_
+    # store.save_batch_state() a few calls up the stack, and a Python set
+    # isn't JSON serializable. This was a PRE-EXISTING, latent bug: it
+    # never actually fired in production because the custom_id bug (item
+    # 2) made every real submit_temp_setback_batch() call fail at the
+    # API itself, before ever reaching save_batch_state() with a
+    # populated context - fixing item 2 without fixing this would have
+    # traded one crash for another. _validate_source_ids() below already
+    # converts this back to a set itself before using it, so nothing
+    # downstream needs or expects a set specifically.
+    ctx["allowed_source_ids"] = sorted({h["id"] for h in headlines})
     return ctx
 
 
@@ -395,10 +502,14 @@ def _batch_request_params(ctx):
 
 
 def submit_temp_setback_batch(now=None, log=print):
-    """Builds ONE real Batches API request per ticker refresh_due() says
-    is due (among temp_setback_store.passed_step1_tickers()), submits
-    them as a SINGLE Batches API call - same one-batch-at-a-time
-    invariant as industries_ai_engine.submit_industries_batch().
+    """Builds ONE real Batches API request per ticker due a refresh (up
+    to MAX_COMPANIES_PER_RUN of them - see _due_tickers_ordered()), fetches
+    their headlines in PARALLEL first (_fetch_headlines_parallel() -
+    TASK 114's own fix for the 900s timeout: the old code fetched all 113
+    passers' headlines one at a time, serially, before ever submitting a
+    request), then submits them as a SINGLE Batches API call - same one-
+    batch-at-a-time invariant as industries_ai_engine.submit_industries_
+    batch().
 
     TEMP_SETBACK_AI_LIVE unset/0 stops this scheduled/batch call
     entirely (the Director's own "unset = no AI calls, scheduled or
@@ -415,14 +526,42 @@ def submit_temp_setback_batch(now=None, log=print):
         log(f"[temp_setback] monthly cap (${TEMP_SETBACK_MONTHLY_CAP_USD:.2f}) reached - not submitting")
         return None
 
-    contexts_by_ticker = {}
-    for ticker in temp_setback_store.passed_step1_tickers():
-        if not refresh_due(ticker, now=now):
+    due_tickers = _due_tickers_ordered(now=now)
+    run_tickers = due_tickers[:MAX_COMPANIES_PER_RUN]
+    deferred_count = len(due_tickers) - len(run_tickers)
+
+    universe = temp_setback_store.get_universe()
+    tickers_with_names = [
+        (t, (universe.get(t) or {}).get("company_name") or t) for t in run_tickers
+    ]
+    headlines_by_ticker, timed_out_tickers = _fetch_headlines_parallel(
+        tickers_with_names, now=now, log=log)
+
+    # TASK 114: custom_id MUST match '^[a-zA-Z0-9_-]{1,64}$' - a ticker
+    # like CSL.AX (a dot) breaks that pattern and the WHOLE submission is
+    # rejected with a 400 ("batch submission failed: 400 requests.12.
+    # custom_id: String should match pattern..."), not just that one
+    # request. Index-based safe ids (never derived from the ticker
+    # itself) are trivially always safe and always unique - no character-
+    # substitution scheme is needed, and none could accidentally collide
+    # two different tickers onto the same id the way e.g. replacing both
+    # "." and "-" with the same character could. The context itself
+    # already carries ctx["ticker"] (build_cause_context()'s own return
+    # shape), so storing contexts keyed by the safe id is enough to map
+    # back to the real ticker on ingest - no separate id->ticker map
+    # needed.
+    contexts_by_id = {}
+    for i, ticker in enumerate(run_tickers):
+        if ticker in timed_out_tickers:
             continue
-        ctx = build_cause_context(ticker, now=now)
+        ctx = build_cause_context(ticker, now=now, headlines=headlines_by_ticker.get(ticker))
         if ctx is not None:
-            contexts_by_ticker[ticker] = ctx
-    if not contexts_by_ticker:
+            contexts_by_id[f"ts-{i}"] = ctx
+
+    log(f"[temp_setback] Step 2: {len(due_tickers)} due, {len(contexts_by_id)} submitted, "
+        f"{deferred_count} deferred, {len(timed_out_tickers)} headline timeouts")
+
+    if not contexts_by_id:
         log("[temp_setback] nothing due for a cause refresh this tick")
         return None
 
@@ -435,8 +574,8 @@ def submit_temp_setback_batch(now=None, log=print):
         return None
 
     requests = [
-        Request(custom_id=ticker, params=MessageCreateParamsNonStreaming(**_batch_request_params(ctx)))
-        for ticker, ctx in contexts_by_ticker.items()
+        Request(custom_id=cid, params=MessageCreateParamsNonStreaming(**_batch_request_params(ctx)))
+        for cid, ctx in contexts_by_id.items()
     ]
     try:
         client = anthropic.Anthropic()
@@ -457,9 +596,9 @@ def submit_temp_setback_batch(now=None, log=print):
     except Exception:
         pass
 
-    temp_setback_store.save_batch_state(batch.id, contexts_by_ticker)
-    log(f"[temp_setback] submitted batch {batch.id} covering {len(contexts_by_ticker)} companies: "
-        f"{', '.join(contexts_by_ticker.keys())}")
+    temp_setback_store.save_batch_state(batch.id, contexts_by_id)
+    log(f"[temp_setback] submitted batch {batch.id} covering {len(contexts_by_id)} companies: "
+        f"{', '.join(ctx['ticker'] for ctx in contexts_by_id.values())}")
     return batch.id
 
 
@@ -506,12 +645,23 @@ def poll_and_ingest_temp_setback_batch(log=print, now=None):
     ingested, failed = [], []
     try:
         for result in client.messages.batches.results(state["batch_id"]):
-            ticker = result.custom_id
-            ctx = state["contexts"].get(ticker)
+            # TASK 114 (Director-directed, urgent, item 2): custom_id is
+            # now a safe synthetic id ("ts-0", "ts-1", ...), never the
+            # ticker itself - see submit_temp_setback_batch()'s own
+            # comment for why. The real ticker comes back from the saved
+            # context (build_cause_context()'s own ctx["ticker"]), not
+            # from custom_id.
+            ctx = state["contexts"].get(result.custom_id)
             if ctx is None:
                 continue
+            ticker = ctx["ticker"]
             if result.result.type != "succeeded":
-                error = f"batch result: {result.result.type}"
+                # TASK 114 item 1: see commodities_engine.py's own
+                # poll_and_ingest function for the same fix.
+                err = getattr(result.result, "error", None)
+                err_type = ai_client.batch_result_error_type(err)
+                err_detail = ai_client.serialize_batch_result_error(err)
+                error = f"batch result: {result.result.type} ({err_type}) - {err_detail}"
                 log(f"[temp_setback] {ticker} rejected: {error}")
                 temp_setback_store.save_explanation_attempt(ticker, False, error=error)
                 temp_setback_store.record_refresh_run(

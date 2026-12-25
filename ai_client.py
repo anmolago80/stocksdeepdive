@@ -197,3 +197,60 @@ def ask(system_prompt, user_message, model=MODEL_HAIKU, max_tokens=700, feature=
             ai_auth_state.record_failure(feature, status, log=log)
         result["error"] = f"Couldn't get an answer right now ({exc}) - please try again."
         return result
+
+
+# TASK 114 (Director-directed, urgent, 25 Dec 2026, item 1): shared
+# Batches API result-error reporting for every *_ai_engine.py pipeline
+# that doesn't already have its own copy (commodities_engine.py,
+# industries_ai_engine.py, temp_setback_ai_engine.py) - top100_engine.py
+# keeps its own already-working, already-tested private copy of this
+# same logic untouched (its own _serialize_batch_result_error()/
+# _batch_result_error_type()) rather than being refactored to call this
+# one, per this repo's "prefer additive changes over editing working
+# code" rule. One result.result.error is an ErrorResponse WRAPPER (its
+# own .type is always the literal "error", with no top-level .message at
+# all) whose INNER .error object carries the real Anthropic type/
+# message - see top100_engine.py's own _serialize_batch_result_error()
+# docstring for the full history of that specific bug (a first fix
+# logged a blank "error: " by picking the wrong level).
+_BATCH_ERROR_LOG_CHAR_LIMIT = 500
+
+
+def serialize_batch_result_error(result_error):
+    """Full serialized payload for one non-succeeded batch result's
+    result.result.error, truncated to _BATCH_ERROR_LOG_CHAR_LIMIT chars.
+    model_dump_json() first (pydantic's own serialization, matches the
+    SDK's real wire shape byte for byte), falling back to json.dumps(...,
+    default=str) for anything that isn't a pydantic model. Never raises -
+    a serialization failure itself becomes the logged string, never a
+    lost result."""
+    if result_error is None:
+        return "null"
+    try:
+        return result_error.model_dump_json()[:_BATCH_ERROR_LOG_CHAR_LIMIT]
+    except Exception:
+        pass
+    try:
+        import json
+        return json.dumps(result_error, default=str)[:_BATCH_ERROR_LOG_CHAR_LIMIT]
+    except Exception:
+        pass
+    try:
+        return repr(result_error)[:_BATCH_ERROR_LOG_CHAR_LIMIT]
+    except Exception:
+        return "<unserializable batch result error>"
+
+
+def batch_result_error_type(result_error):
+    """Best-effort error TYPE for a compact per-result log line (the
+    full detail is serialize_batch_result_error() above) -
+    result_error's own INNER .error.type when present (the real
+    Anthropic error type, e.g. "invalid_request_error",
+    "overloaded_error"), falling back to the outer wrapper's own .type
+    ("error", literal - see serialize_batch_result_error()'s own
+    docstring) only when the inner object is missing entirely."""
+    if result_error is None:
+        return "unknown"
+    inner = getattr(result_error, "error", None)
+    inner_type = getattr(inner, "type", None) if inner is not None else None
+    return inner_type or getattr(result_error, "type", "unknown")

@@ -583,6 +583,18 @@ _RESPONSE_SCHEMA = {
                     "source_ids": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["title", "sentence", "direction", "strength", "type", "source_ids"],
+                # TASK 114 (Director-directed, urgent, 25 Dec 2026, item 1):
+                # structured outputs REQUIRES additionalProperties:false on
+                # EVERY object in the schema, not just the top level - its
+                # absence here (and on removed_drivers' own item object and
+                # this schema's own top-level object, below) is the real
+                # root cause of every batch result coming back "errored"
+                # ("[commodities] batch ... ingested: 0 ok, 13 failed" on
+                # live, 21+25 Dec) - top100_engine.py's own schema already
+                # has it at every object level, which is why Top 200 never
+                # had this problem. No field added/removed/renamed anywhere
+                # in this schema - purely a structural JSON-schema fix.
+                "additionalProperties": False,
             },
         },
         "removed_drivers": {
@@ -594,6 +606,7 @@ _RESPONSE_SCHEMA = {
                     "source_ids": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["title", "reason"],
+                "additionalProperties": False,
             },
         },
         "card_tailwind": {"type": "string"}, "card_headwind": {"type": "string"},
@@ -601,6 +614,7 @@ _RESPONSE_SCHEMA = {
     },
     "required": ["label", "summary", "what_changed", "drivers", "card_tailwind",
                  "card_headwind", "what_would_change"],
+    "additionalProperties": False,
 }
 
 _SYSTEM_PROMPT = (
@@ -924,7 +938,17 @@ def poll_and_ingest_commodities_batch(log=print, now=None):
             if ctx is None:
                 continue
             if result.result.type != "succeeded":
-                error = f"batch result: {result.result.type}"
+                # TASK 114 (Director-directed, urgent, item 1): the real
+                # Anthropic error (type + message from result.result.error)
+                # is now logged instead of just the bare result type, so a
+                # silent string of "ingested: 0 ok" outcomes is never the
+                # only record of WHY - see ai_client.serialize_batch_
+                # result_error()'s own docstring for why this needs its own
+                # helper rather than a plain str()/repr().
+                err = getattr(result.result, "error", None)
+                err_type = ai_client.batch_result_error_type(err)
+                err_detail = ai_client.serialize_batch_result_error(err)
+                error = f"batch result: {result.result.type} ({err_type}) - {err_detail}"
                 log(f"[commodities] {key} rejected: {error}")
                 store.save_commentary_attempt(key, False, error=error)
                 store.record_refresh_run(key, False, error=error, headlines_used=len(ctx.get("headlines") or []),

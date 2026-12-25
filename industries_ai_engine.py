@@ -329,10 +329,23 @@ _RESPONSE_SCHEMA = {
                     "direction": {"type": "string", "enum": list(driver_engine.DIRECTIONS)},
                     "strength": {"type": "string", "enum": list(driver_engine.STRENGTHS)},
                     "type": {"type": "string", "enum": list(driver_engine.DRIVER_TYPES)},
+                    # "universes" stays an open/untyped {} schema node
+                    # (never gets additionalProperties:false - that key
+                    # only applies to a declared "type": "object") - the
+                    # field itself is "all" (a string) OR a list of
+                    # universe ids (driver_engine._validate_driver_shape()'s
+                    # own union-type check), which structured outputs can't
+                    # express as a plain type; left exactly as it already
+                    # was (TASK 114: "Do not change any field").
                     "universes": {},
                     "source_ids": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["title", "sentence", "direction", "strength", "type", "source_ids"],
+                # TASK 114 (Director-directed, urgent, 25 Dec 2026, item 1):
+                # see commodities_engine.py's own _RESPONSE_SCHEMA comment -
+                # same root cause (missing additionalProperties:false),
+                # same fix, every object level in this schema.
+                "additionalProperties": False,
             },
         },
         "removed_drivers": {
@@ -344,10 +357,25 @@ _RESPONSE_SCHEMA = {
                     "source_ids": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["title", "reason"],
+                "additionalProperties": False,
             },
         },
         "card_tailwind": {"type": "string"}, "card_headwind": {"type": "string"},
-        "universe_notes": {"type": "object"},
+        # TASK 114: "universe_notes" is keyed by universe id (a fixed,
+        # small, known set - ic.UNIVERSES, validated against exactly that
+        # set by _validate_explanation_shape() below), so - unlike
+        # "universes" above - it CAN be given explicit "properties" (one
+        # optional string per universe id) and additionalProperties:false
+        # without changing what the field means: still a mapping from
+        # universe id to a short note, just now declared, not left as a
+        # bare {"type": "object"} with no properties at all (which the API
+        # rejects the same way a missing additionalProperties:false does -
+        # every property an object schema accepts must be named up front).
+        "universe_notes": {
+            "type": "object",
+            "properties": {u: {"type": "string"} for u in ic.UNIVERSES},
+            "additionalProperties": False,
+        },
         "cycle_or_lasting": {
             "type": "object",
             "properties": {
@@ -355,11 +383,13 @@ _RESPONSE_SCHEMA = {
                 "sentence": {"type": "string"},
             },
             "required": ["type", "sentence"],
+            "additionalProperties": False,
         },
         "what_could_end": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["summary", "what_changed", "drivers", "card_tailwind", "card_headwind",
                  "cycle_or_lasting", "what_could_end"],
+    "additionalProperties": False,
 }
 
 _SYSTEM_PROMPT = (
@@ -760,7 +790,14 @@ def poll_and_ingest_industries_batch(log=print, now=None):
             if ctx is None:
                 continue
             if result.result.type != "succeeded":
-                error = f"batch result: {result.result.type}"
+                # TASK 114 (Director-directed, urgent, item 1): see
+                # commodities_engine.py's own poll_and_ingest function for
+                # the same fix - the real Anthropic error, not just the
+                # bare result type, is now logged.
+                err = getattr(result.result, "error", None)
+                err_type = ai_client.batch_result_error_type(err)
+                err_detail = ai_client.serialize_batch_result_error(err)
+                error = f"batch result: {result.result.type} ({err_type}) - {err_detail}"
                 log(f"[industries] {key} rejected: {error}")
                 industries_store.save_explanation_attempt(key, False, error=error)
                 industries_store.record_refresh_run(
