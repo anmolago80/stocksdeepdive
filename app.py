@@ -16,6 +16,7 @@ import concurrent.futures
 import contextlib
 import random
 import re
+import tempfile
 from datetime import datetime, timezone, date as _date, timedelta
 from urllib.parse import quote as _urlquote
 
@@ -5290,8 +5291,7 @@ def _load_compounder_data():
 
     if _migrated:
         try:
-            with open(_path, "w") as _f:
-                json.dump(loaded, _f, indent=1)
+            build_compounder_data.write_live_data(loaded)
         except OSError:
             pass  # in-memory fix still applies this run even if the write fails
 
@@ -5440,6 +5440,136 @@ def _cp_render_text_groups(groups):
 _ADMIN_REFRESH_KEY_ENV = "ADMIN_REFRESH_KEY"
 
 
+def _research_admin_history_rows(entries):
+    """Table rows for the owner's upload history (newest first in, newest
+    first out)."""
+    rows = []
+    for _e in entries:
+        _archive = _e.get("archive_path")
+        rows.append({
+            "When (UTC)": str(_e.get("uploaded_at") or "")[:16].replace("T", " "),
+            "Action": {"remove": "Removed", "restore": "Restored"}.get(_e.get("action"), "Upload"),
+            "File": _e.get("file_name") or "-",
+            "Added": ", ".join(_e.get("added") or []) or "-",
+            "Refreshed": ", ".join(_e.get("refreshed") or []) or "-",
+            "Removed": ", ".join(_e.get("removed") or []) or "-",
+            "Restored": ", ".join(_e.get("restored") or []) or "-",
+            "Kept unchanged": _e.get("kept_unchanged", 0),
+            "Archive": os.path.basename(_archive) if _archive else "-",
+            "Saved workbook": os.path.basename(_e.get("workbook_path") or "") or "-",
+        })
+    return rows
+
+
+def _render_research_upload_history():
+    """TASK 113, owner-only (called only from inside the unlocked admin
+    panel): every upload/removal/restore, and which file each company's
+    current data came from."""
+    with st.expander("Upload history", expanded=False):
+        _rows = _research_admin_history_rows(build_compounder_data.list_upload_history())
+        if _rows:
+            st.dataframe(pd.DataFrame(_rows), hide_index=True, width='stretch')
+        else:
+            st.caption("No uploads recorded yet.")
+        _data = _load_compounder_data() or {}
+        if _data.get("tickers"):
+            st.markdown("**Last updated from**")
+            st.dataframe(
+                pd.DataFrame([
+                    {"Company": _t,
+                     "Last updated from": build_compounder_data.company_last_updated_label(_data, _t)}
+                    for _t in sorted(_data["tickers"])
+                ]),
+                hide_index=True, width='stretch',
+            )
+
+
+def _research_admin_change_done(message, result):
+    """Shared ending for a removal/restore: refresh the cached data, then
+    rerun so the rest of the page (and this panel) shows the new state."""
+    if result["history_error"]:
+        message += f" (Couldn't be written to the upload history: {result['history_error']})"
+    _load_compounder_data.clear()
+    st.session_state["cp_admin_change_msg"] = message
+    for _k in ("cp_admin_remove_step", "cp_admin_remove_pick", "cp_admin_restore_pick"):
+        st.session_state.pop(_k, None)
+    st.rerun()
+
+
+def _render_research_remove_restore():
+    """TASK 113, owner-only (called only from inside the unlocked admin
+    panel): the only two ways, besides an upload, that the set of
+    companies on the Research page can change. Both archive first, both
+    are logged, neither emails anyone."""
+    _msg = st.session_state.pop("cp_admin_change_msg", None)
+    if _msg:
+        st.success(_msg)
+
+    with st.expander("Remove company from Research", expanded=False):
+        _live = _load_compounder_data() or {}
+        _tickers = sorted(_live.get("tickers") or {})
+        if not _tickers:
+            st.caption("No companies in the live data.")
+        else:
+            st.caption(
+                "Takes one company off the Research page. The current data is "
+                "archived first, so it can be brought back below."
+            )
+            _pick = st.selectbox(
+                "Company to remove", _tickers, index=None, key="cp_admin_remove_pick",
+                placeholder="Choose a company")
+            # The pending confirmation names its own ticker, so choosing a
+            # different company cancels it rather than carrying it over.
+            _pending = st.session_state.get("cp_admin_remove_step")
+            if _pick and _pending != _pick:
+                if st.button(f"Remove {_pick}", key="cp_admin_remove_first"):
+                    st.session_state["cp_admin_remove_step"] = _pick
+                    st.rerun()
+            elif _pick:
+                st.warning(f"Remove {_pick} from Research? Please confirm again.")
+                if st.button(f"Yes, remove {_pick}", type="primary", key="cp_admin_remove_confirm"):
+                    try:
+                        _result = build_compounder_data.remove_company(_pick)
+                    except Exception as exc:
+                        st.error(f"Nothing was removed: {exc}")
+                    else:
+                        _research_admin_change_done(
+                            f"{_pick} removed. It is still in the archive.", _result)
+                if st.button("Cancel", key="cp_admin_remove_cancel"):
+                    st.session_state.pop("cp_admin_remove_step", None)
+                    st.rerun()
+
+    with st.expander("Restore from archive", expanded=False):
+        _snapshots = build_compounder_data.list_archived_snapshots()
+        if not _snapshots:
+            st.caption("No archived snapshots yet.")
+            return
+        _by_path = {_s["path"]: _s["label"] for _s in _snapshots}
+        _path = st.selectbox(
+            "Archived snapshot", list(_by_path), format_func=lambda p: _by_path.get(p, p),
+            key="cp_admin_restore_snapshot")
+        _snapshot = build_compounder_data.load_snapshot(_path) if _path else None
+        if not _snapshot:
+            st.caption("That archive could not be read.")
+            return
+        _missing = build_compounder_data.companies_missing_from_live(
+            _snapshot, _load_compounder_data())
+        if not _missing:
+            st.caption("Every company in this archive is already in the live data.")
+            return
+        _chosen = st.multiselect(
+            "In this archive but not in the live data", _missing,
+            key="cp_admin_restore_pick")
+        if st.button("Restore selected companies", key="cp_admin_restore_btn",
+                     disabled=not _chosen):
+            try:
+                _result = build_compounder_data.restore_companies(_path, _chosen)
+            except Exception as exc:
+                st.error(f"Nothing was restored: {exc}")
+            else:
+                _research_admin_change_done(f"Restored: {', '.join(_chosen)}.", _result)
+
+
 def _render_compounder_admin_panel():
     """
     Admin-only control to rebuild compounder_data.json from an updated SMSF
@@ -5556,11 +5686,10 @@ def _render_compounder_admin_panel():
                 "Upload the updated SMSF research workbook (.xlsx)",
                 type=["xlsx"], key="cp_admin_upload",
             )
-            st.checkbox(
-                "Archive the current dataset before replacing it "
-                "(keeps it viewable under 'Data snapshot' with its "
-                "timestamp - untick to discard it instead)",
-                value=True, key="cp_admin_archive",
+            st.caption(
+                "Only the companies in this workbook are replaced. Every other "
+                "company stays exactly as it is. The current data is always "
+                "archived first."
             )
             st.checkbox(
                 "Email followers about this update",
@@ -5575,52 +5704,34 @@ def _render_compounder_admin_panel():
             if uploaded and st.button(
                 "Rebuild Rational Compounder data", type="primary", key="cp_admin_rebuild",
             ):
-                # Captured BEFORE the rebuild replaces the live data, so the
-                # added/updated diff below (Task 6) reflects what actually
-                # changed this time, not what's already on disk after the
-                # write.
-                _old_tickers = set()
-                try:
-                    _prev_data = _load_compounder_data()
-                    if _prev_data:
-                        _old_tickers = set(_prev_data.get("tickers", {}).keys())
-                except Exception:
-                    _old_tickers = set()
                 with st.spinner("Rebuilding from the uploaded workbook..."):
                     data_dir = build_compounder_data._cp_data_dir()
                     using_volume = os.path.abspath(data_dir) != os.path.abspath(
                         os.path.dirname(__file__)
                     )
-                    tmp_path = os.path.join(os.path.dirname(__file__), "_admin_upload_tmp.xlsx")
-                    out_path = os.path.join(data_dir, "compounder_data.json")
                     corrections_path = build_compounder_data.CP_CORRECTIONS_PATH
+                    _upload_bytes = uploaded.getvalue()
+                    tmp_path = None
                     try:
-                        with open(tmp_path, "wb") as f:
-                            f.write(uploaded.getbuffer())
+                        with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as f:
+                            tmp_path = f.name
+                            f.write(_upload_bytes)
                         fresh_data = build_compounder_data.build(tmp_path)
 
-                        # ARCHIVE the previous dataset (timestamped, kept
-                        # on the volume, viewable via the Research page's
-                        # snapshot picker), then REPLACE the live data
-                        # with this build outright. The old behaviour
-                        # merged old cells into any blanks in the new
-                        # build - which meant a deliberately DELETED cell
-                        # (e.g. wrong-company text removed from a row)
-                        # kept resurrecting. Now: the workbook you upload
-                        # is exactly what the site shows, and history
-                        # lives in the archive instead of leaking into
-                        # the present.
-                        if st.session_state.get("cp_admin_archive", True):
-                            build_compounder_data.archive_current_snapshot()
-                        new_data = fresh_data
-
-                        with open(out_path, "w") as f:
-                            json.dump(new_data, f, indent=1)
+                        # TASK 113: per-company replace. The companies in
+                        # this workbook are replaced outright (a cell the
+                        # owner cleared stays cleared), every other company
+                        # is left untouched, and the previous dataset plus
+                        # the workbook itself are always archived - see
+                        # build_compounder_data.apply_rebuild().
+                        _rebuild = build_compounder_data.apply_rebuild(
+                            fresh_data, uploaded.name, _upload_bytes)
+                        new_data = _rebuild["data"]
                     except Exception as exc:
                         st.error(f"Rebuild failed: {exc}")
                         return
                     finally:
-                        if os.path.exists(tmp_path):
+                        if tmp_path and os.path.exists(tmp_path):
                             os.remove(tmp_path)
 
                 # Bust the cache so the SAME script run (below, when
@@ -5632,14 +5743,13 @@ def _render_compounder_admin_panel():
                 # New-research announcement email (Task 6) - only when the
                 # admin left the checkbox ticked (default ON), so a plain
                 # data-fix rebuild can still be done without emailing
-                # followers. added/updated computed against the ticker set
-                # captured before this rebuild started.
+                # followers. TASK 113: added/refreshed cover only the
+                # companies in THIS upload - a company that was merely kept
+                # is in neither, so its followers are never emailed.
                 if st.session_state.get("cp_admin_announce", True):
                     try:
-                        _new_tickers = set(new_data.get("tickers", {}).keys())
-                        _added = _new_tickers - _old_tickers
-                        _updated = _new_tickers & _old_tickers
-                        _announce_summary = announce_engine.announce_rebuild(_added, _updated)
+                        _announce_summary = announce_engine.announce_rebuild(
+                            _rebuild["added"], _rebuild["refreshed"])
                         _push_note = (
                             f" Also pushed to {_announce_summary.get('push_sent', 0)} device(s)."
                             if _announce_summary.get("push_sent") else ""
@@ -5653,7 +5763,11 @@ def _render_compounder_admin_panel():
                     except Exception as _announce_exc:
                         st.warning(f"Couldn't send the announcement email: {_announce_exc}")
 
-                carried_over = len(new_data.get("tickers", {})) - len(fresh_data.get("tickers", {}))
+                if _rebuild["history_error"]:
+                    st.warning(
+                        "The data was saved, but this upload couldn't be written to the "
+                        f"upload history: {_rebuild['history_error']}")
+                carried_over = _rebuild["kept_unchanged"]
                 carried_over_note = (
                     f" ({carried_over} of those carried over from the previous data, not in "
                     f"this upload)" if carried_over > 0 else ""
@@ -5703,6 +5817,9 @@ def _render_compounder_admin_panel():
                             "for free."
                         ),
                     )
+
+            _render_research_upload_history()
+            _render_research_remove_restore()
 
             # Next-batch instruction, Part 4: per-company "card_blurb" -
             # the one-line verdict shown on the Rational Compounder page's
@@ -5945,7 +6062,8 @@ def _render_compounder_admin_panel():
                 st.caption(
                     "Nightly: checks the Volume's used/total bytes (one email alert per "
                     "month once usage crosses 80%), then prunes the research-data archive "
-                    "to the most recent 24 rebuilds and clears cache rows/files (Compounder "
+                    "to the most recent 24 rebuilds (plus any older one holding the "
+                    "last copy of a company) and clears cache rows/files (Compounder "
                     "View sections, fundamentals bundles, stress test and ETF caches) once "
                     "they're well past their own normal expiry. Never touches accounts, "
                     "portfolios, watchlists, alerts, checklists, score history or snapshots."
@@ -7335,8 +7453,11 @@ def _rc_metric_value(data, section, key, ticker):
     that exist; omit gracefully" rule the key-numbers strip and the shelf
     cards both lean on."""
     for m in data["sections"].get(section, {}).get("metrics", []):
-        if m.get("key") == key:
-            return (m.get("values") or {}).get(ticker), m.get("format")
+        # TASK 113: a company kept from an earlier workbook can hold its
+        # value in an older column that shares this letter, so a column
+        # without this ticker at all is passed over, not read as blank.
+        if m.get("key") == key and ticker in (m.get("values") or {}):
+            return m["values"][ticker], m.get("format")
     return None, None
 
 

@@ -299,7 +299,9 @@ def _prune_research_archive(log=print):
     - the exact same ordering list_archived_snapshots() already relies
     on for its own newest-first sort - so a plain sorted() here needs no
     separate date parsing. Never touches anything else in the data
-    directory."""
+    directory. TASK 113: an older snapshot that is the only place a
+    company still exists (e.g. one the owner removed from the live data)
+    is kept however old it is - see archives_safe_to_prune()."""
     try:
         import build_compounder_data
     except Exception as e:
@@ -316,10 +318,14 @@ def _prune_research_archive(log=print):
     if len(files) <= ARCHIVE_KEEP_COUNT:
         return 0
     oldest_first_excess = files[:-ARCHIVE_KEEP_COUNT]  # keeps the newest ARCHIVE_KEEP_COUNT
+    prunable = build_compounder_data.archives_safe_to_prune(
+        [os.path.join(archive_dir, fn) for fn in reversed(oldest_first_excess)],
+        [os.path.join(archive_dir, fn) for fn in files[-ARCHIVE_KEEP_COUNT:]],
+    )
     pruned = 0
-    for fn in oldest_first_excess:
+    for path in prunable:
         try:
-            os.remove(os.path.join(archive_dir, fn))
+            os.remove(path)
             pruned += 1
         except OSError:
             pass
