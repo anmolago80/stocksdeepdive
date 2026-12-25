@@ -8,12 +8,17 @@ Uses a temp RAILWAY_VOLUME_MOUNT_PATH (industries_store.py's own
 convention) - no network access; the Anthropic/news calls are mocked.
 
 Covers:
-  - refresh_due(): no label anywhere -> never due; a successful
-    refresh within 7 days -> not due again; missing/>=14-day-old
-    explanation -> due; a USA or Australia direction change -> due;
-    a change in >=2 OTHER universes -> due; a single non-USA/AU
-    change alone -> not due; Long<->Short alone is NOT a direction
-    change.
+  - refresh_due()/refresh_trigger() (TASK 115A, 25 Dec 2026, Part A,
+    deliberate/documented update - see that task's own test file
+    tests/test_director_task115a_trigger_refresh.py for full new-
+    cadence coverage): no label anywhere -> never due; a successful
+    refresh within 7 days -> not due again; missing explanation ->
+    due ('first_writeup'); an explanation >=90 days old -> due
+    ('safety_net', replacing the pre-existing monthly-checkpoint-
+    forced-refresh rule this PART originally exercised here); a USA
+    or Australia direction change -> due ('label_change'); a change
+    in >=2 OTHER universes -> due; a single non-USA/AU change alone
+    -> not due; Long<->Short alone is NOT a direction change.
   - validate_explanation(): a well-formed output passes; an invalid
     universe key in universe_notes fails; an invalid cycle_or_lasting
     type fails; an invented source id fails; an invented number
@@ -102,12 +107,25 @@ industries_store.save_explanation_attempt("banks", True, good_fields={
     "summary": "s", "what_changed": "wc", "card_tailwind": "ct", "card_headwind": "ch",
     "universe_notes": {}, "cycle_or_lasting": "cycle", "cycle_or_lasting_sentence": "x",
     "what_could_end": ["a", "b"], "label_snapshot": {"australia": "Short bull"}, "cost_usd": 0.1,
+    "fund_price_level_snapshot": None,
 })
 check("[1e] a fresh explanation (just written), same label snapshot, no change -> not due",
       iae.refresh_due("banks", now=NOW + datetime.timedelta(days=8)) is False)
 
-check("[1f] 14 days after the explanation was written -> due (rule a, staleness)",
-      iae.refresh_due("banks", now=NOW + datetime.timedelta(days=22)) is True)
+# save_explanation_attempt() always stamps last_good_at at the real
+# wall-clock time - pin it to NOW directly (same precedent as [1b]'s
+# own _now_iso patch above) so the 90-day staleness check below is
+# stable regardless of the real calendar date this file happens to
+# run on.
+with industries_store._conn() as conn:
+    conn.execute("UPDATE industries_explanations SET last_good_at = ? WHERE industry_key = ?",
+                  (NOW.isoformat(), "banks"))
+check("[1f-under] 89 days after the explanation was written -> not stale yet, not due",
+      iae.refresh_due("banks", now=NOW + datetime.timedelta(days=89)) is False)
+check("[1f] 90 days after the explanation was written -> due ('safety_net', TASK 115A's "
+      "staleness trigger (c), replacing the pre-existing monthly-checkpoint-forced-refresh "
+      "rule this check originally exercised)",
+      iae.refresh_due("banks", now=NOW + datetime.timedelta(days=90)) is True)
 
 _save_label("banks", "australia", "Long bear")
 check("[1g] Australia's direction flipped bull->bear since the snapshot -> due (rule b, AU)",

@@ -456,8 +456,12 @@ def run_fund_cross_check(now=None, log=print):
     <label>" wording, never a label of its own).
 
     Returns {industry_key: {"fund", "fund_label", "fund_reason",
-    "agrees"}} - "agrees" is None when either side has no label yet
-    to compare. NEVER writes to industries_current - a fund's own
+    "agrees", "fund_price_level"}} - "agrees" is None when either side
+    has no label yet to compare. "fund_price_level" (TASK 115A) is the
+    fund's own latest weekly close, persisted so industries_ai_engine.
+    refresh_trigger()'s own big-move trigger (b) can compare it against
+    the level stored at the industry's last write-up. NEVER writes to
+    industries_current - a fund's own
     trend never sets or changes a real label, only cross-checks one.
     A fund with no good data (download failure, too little history)
     is logged and simply absent from the result - the render layer
@@ -484,12 +488,15 @@ def run_fund_cross_check(now=None, log=print):
             agrees = None
             if fund_result.get("label") and usa_result and usa_result.get("label"):
                 agrees = ie.label_direction(fund_result["label"]) == ie.label_direction(usa_result["label"])
+            fund_price_level = closes[-1][1]
             out[industry["key"]] = {
                 "fund": fund, "fund_label": fund_result.get("label"),
                 "fund_reason": fund_result.get("reason"), "agrees": agrees,
+                "fund_price_level": fund_price_level,
             }
             industries_store.save_fund_check(
                 industry["key"], fund, fund_result.get("label"), fund_result.get("reason"), agrees,
+                fund_price_level=fund_price_level,
             )
             log(f"{LOG_PREFIX} fund check {fund} ({industry['name']}): fund_label="
                 f"{fund_result.get('label')} usa_label={usa_result.get('label') if usa_result else None} "

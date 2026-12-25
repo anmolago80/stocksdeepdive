@@ -261,41 +261,77 @@ check("[3j] every weekly price is converted the same way (20.0 * 1.4 = 28.0 for 
 
 
 # ======================================================================
-# PART 4: monthly checkpoint - commodities_engine.refresh_kind_due().
+# PART 4: cadence - commodities_engine.refresh_trigger().
+#
+# UPDATED by TASK 115A (Director-directed, 25 Dec 2026, Part A,
+# deliberate/documented, not a silent workaround): the monthly-all-
+# commodities "scheduled" track and the >=10%-weekly-move "early"
+# track this PART originally covered are BOTH retired, replaced by
+# refresh_trigger()'s own unified label-change/big-move(>=15%)/
+# 90-day-staleness/first-write-up rule - see tests/test_director_
+# task115a_trigger_refresh.py for full new-cadence coverage. This PART
+# now re-pins the one piece of THIS task's own narrative still true
+# under the new rule: a commodity with a real, unchanged write-up is
+# NOT due again just because a calendar month boundary passed (there
+# is no more monthly checkpoint at all), and a big price move still
+# fires regardless of when in the cycle it happens.
 # ======================================================================
-print("PART 4: commodities monthly checkpoint")
+print("PART 4: commodities refresh_trigger() (TASK 115A cadence)")
 
-check("[4a] _most_recent_month_start_utc() returns the 1st of the month, 00:00 UTC",
+check("[4a] _most_recent_month_start_utc() itself is harmlessly still present (TASK 115A kept "
+      "it, unused by the new cadence) and still returns the 1st of the month, 00:00 UTC",
       ce._most_recent_month_start_utc(datetime.datetime(2026, 2, 15, 7, 30, tzinfo=datetime.timezone.utc))
       == datetime.datetime(2026, 2, 1, 0, 0, tzinfo=datetime.timezone.utc))
 
 store.save_prices("copper", "HG=F", False, ["2026-01-01"], [4.0], "2026-01-01", 4.0, error=None)
 _feb1 = datetime.datetime(2026, 2, 1, 1, 0, tzinfo=datetime.timezone.utc)
-check("[4b] no prior scheduled refresh this month -> 'scheduled' is due on/after the 1st",
-      ce.refresh_kind_due("copper", now=_feb1) == "scheduled")
+check("[4b] no write-up at all yet -> 'first_writeup' is due",
+      ce.refresh_trigger("copper", now=_feb1) == "first_writeup")
 
-with store._conn() as conn:
-    conn.execute("INSERT INTO commodities_refresh_runs (key, at, ok, kind) VALUES (?, ?, ?, ?)",
-                  ("copper", _feb1.isoformat(), 1, "scheduled"))
+store.save_label_state("copper", {"label": "neutral", "pending_label": None,
+                                   "pending_since": None, "history": []})
+store.save_commentary_attempt("copper", True, good_fields={
+    "summary": "s", "what_changed": "c", "card_tailwind": "t", "card_headwind": "h",
+    "what_would_change": [], "label_snapshot": "neutral", "price_level_snapshot": 4.0,
+})
 _feb28 = datetime.datetime(2026, 2, 28, 23, 0, tzinfo=datetime.timezone.utc)
-with mock.patch.object(ce, "weekly_move_pct", return_value=0.0):
-    check("[4c] already refreshed this month, no big move -> not due again before month-end",
-          ce.refresh_kind_due("copper", now=_feb28) is None)
+check("[4c] already written up, unchanged -> not due, even weeks later - there is no more "
+      "monthly checkpoint to force a refresh purely on a calendar boundary",
+      ce.refresh_trigger("copper", now=_feb28) is None)
 _mar1 = datetime.datetime(2026, 3, 1, 1, 0, tzinfo=datetime.timezone.utc)
-check("[4d] crossing into March -> 'scheduled' is due again on the NEW monthly checkpoint",
-      ce.refresh_kind_due("copper", now=_mar1) == "scheduled")
+check("[4d] crossing into March changes nothing by itself - still unchanged, still not due "
+      "(confirms the old 'new month -> due again' rule is genuinely gone)",
+      ce.refresh_trigger("copper", now=_mar1) is None)
 
-with mock.patch.object(ce, "weekly_move_pct", return_value=0.12):
-    due_early = ce.refresh_kind_due("copper", now=_feb1 + datetime.timedelta(days=5))
-check("[4e] the early (big-move) track still fires mid-month, completely unaffected by the "
-      f"monthly-checkpoint change - got {due_early!r}", due_early == "early")
+store.save_prices("copper", "HG=F", False, ["2026-01-01", "2026-02-01"], [4.0, 4.48],
+                   "2026-02-01", 4.48, error=None)
+check("[4e] a 12% move is below the NEW 15% threshold (replacing the old 10% 'early' "
+      "threshold) - still not due",
+      ce.refresh_trigger("copper", now=_feb1 + datetime.timedelta(days=5)) is None)
+store.save_prices("copper", "HG=F", False, ["2026-01-01", "2026-02-01"], [4.0, 4.60],
+                   "2026-02-01", 4.60, error=None)
+check("[4f] a 15% move fires 'big_move', regardless of mid-month timing - the threshold "
+      "moved from 10% to 15% but a big move still fires any time, not just mid-cycle",
+      ce.refresh_trigger("copper", now=_feb1 + datetime.timedelta(days=5)) == "big_move")
 
 
 # ======================================================================
-# PART 5: industries monthly checkpoint + unchanged weekly cooldown/
-# early (direction-change) trigger.
+# PART 5: industries cadence - industries_ai_engine.refresh_trigger().
+#
+# UPDATED by TASK 115A (Director-directed, 25 Dec 2026, Part A,
+# deliberate/documented, not a silent workaround): the monthly-all-
+# industries "due regardless" checkpoint this PART originally covered
+# is RETIRED - an industry with a genuinely unchanged write-up is no
+# longer forced to refresh just because a calendar month passed. It is
+# replaced by refresh_trigger()'s own unified label-change/fund-move
+# (>=15%)/90-day-staleness/first-write-up rule (full coverage in
+# tests/test_director_task115a_trigger_refresh.py). The pre-existing
+# REFRESH_MIN_DAYS_BETWEEN (7-day) cooldown and the label-direction-
+# change "early" trigger are UNCHANGED, as this PART originally
+# covered - re-pinned below against refresh_trigger()'s new string
+# return rather than the old bool.
 # ======================================================================
-print("PART 5: industries monthly checkpoint + unchanged weekly mechanics")
+print("PART 5: industries refresh_trigger() (TASK 115A cadence)")
 
 _NOW5 = datetime.datetime(2026, 12, 19, 12, 0, tzinfo=datetime.timezone.utc)
 
@@ -310,34 +346,53 @@ def _save_label(industry_key, universe, label, days_ago=0):
     )
 
 
-_save_label("utilities", "australia", "Short bull")
-check("[5a] never refreshed at all -> due", iae.refresh_due("utilities", now=_NOW5) is True)
+def _seed_industry_run(industry_key, ok, at):
+    """Raw-SQL seeding, controlling the EXACT "at" timestamp - record_
+    refresh_run() itself always stamps the real wall clock, a
+    different timeline from this file's own fictional `_NOW5`."""
+    with industries_store._conn() as conn:
+        conn.execute(
+            "INSERT INTO industries_refresh_runs (industry_key, at, ok) VALUES (?, ?, ?)",
+            (industry_key, at.isoformat(), int(ok)),
+        )
 
-with mock.patch.object(industries_store, "_now_iso", return_value=_NOW5.isoformat()):
-    industries_store.record_refresh_run("utilities", True, headlines_used=3, cost_usd=0.03, model="x")
-check("[5b] a successful refresh just now -> not due (the unchanged weekly cooldown)",
-      iae.refresh_due("utilities", now=_NOW5) is False)
-check("[5c] still within the same month 8 days later, cooldown lapsed, no explanation yet -> due "
-      "(the monthly-checkpoint rule, not yet refreshed by an explanation write)",
-      iae.refresh_due("utilities", now=_NOW5 + datetime.timedelta(days=8)) is True)
+
+def _age_industry_explanation(industry_key, at):
+    with industries_store._conn() as conn:
+        conn.execute("UPDATE industries_explanations SET last_good_at = ? WHERE industry_key = ?",
+                      (at.isoformat(), industry_key))
+
+
+_save_label("utilities", "australia", "Short bull")
+check("[5a] never refreshed at all -> 'first_writeup' is due", iae.refresh_trigger("utilities", now=_NOW5) == "first_writeup")
+
+_seed_industry_run("utilities", True, _NOW5)
+check("[5b] a successful refresh just now -> not due (the unchanged 7-day cooldown)",
+      iae.refresh_trigger("utilities", now=_NOW5) is None)
+check("[5c] 8 days later, cooldown lapsed, still no explanation written -> 'first_writeup' is due",
+      iae.refresh_trigger("utilities", now=_NOW5 + datetime.timedelta(days=8)) == "first_writeup")
 
 industries_store.save_explanation_attempt("utilities", True, good_fields={
     "summary": "s", "what_changed": "wc", "card_tailwind": "ct", "card_headwind": "ch",
     "universe_notes": {}, "cycle_or_lasting": "cycle", "cycle_or_lasting_sentence": "x",
     "what_could_end": ["a", "b"], "label_snapshot": {"australia": "Short bull"}, "cost_usd": 0.1,
+    "fund_price_level_snapshot": None,
 })
-check("[5d] same month, explanation now exists with the SAME label snapshot -> not due",
-      iae.refresh_due("utilities", now=_NOW5 + datetime.timedelta(days=8)) is False)
+check("[5d] explanation now exists with the SAME label snapshot, cooldown lapsed -> not due",
+      iae.refresh_trigger("utilities", now=_NOW5 + datetime.timedelta(days=8)) is None)
 
-_jan_next = datetime.datetime(2027, 1, 5, 12, 0, tzinfo=datetime.timezone.utc)
-check("[5e] crossing into the NEXT calendar month -> due again on the new monthly checkpoint "
-      "(replaces the old independent 14-day staleness rule)",
-      iae.refresh_due("utilities", now=_jan_next) is True)
+_age_industry_explanation("utilities", _NOW5)
+_jan_next = _NOW5 + datetime.timedelta(days=45)
+check("[5e] crossing into the next calendar month changes NOTHING by itself any more - still "
+      "unchanged, still not due (confirms the old monthly-checkpoint 'due regardless' rule is "
+      "genuinely gone) - the write-up is also still well under the new 90-day staleness trigger",
+      iae.refresh_trigger("utilities", now=_jan_next) is None)
 
 _save_label("utilities", "australia", "Long bear")
-check("[5f] Australia's direction flipped since the snapshot, same month as the last refresh, "
-      "cooldown lapsed -> due (the unchanged 'early' direction-change trigger)",
-      iae.refresh_due("utilities", now=_NOW5 + datetime.timedelta(days=8)) is True)
+check("[5f] Australia's direction flipped since the snapshot, cooldown lapsed -> "
+      "'label_change' is due (the unchanged 'early' direction-change trigger, now returning "
+      "that trigger's name rather than a bare bool)",
+      iae.refresh_trigger("utilities", now=_NOW5 + datetime.timedelta(days=8)) == "label_change")
 
 
 # ======================================================================

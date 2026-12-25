@@ -13,6 +13,16 @@ saved. Covers all 7 fixes:
   6. Met coal added next to Thermal coal (group Energy)
   7. (no code - a live-env operational fact; see the report)
 
+PART 5 UPDATED by TASK 115A (Director-directed, 25 Dec 2026, Part A,
+deliberate/documented, not a silent workaround): the old "scheduled"/
+"early" dual-track cadence (refresh_kind_due()) item 4's retry fix was
+built against is RETIRED, replaced by refresh_trigger()'s own single
+"auto" kind and MAX_REFRESH_ATTEMPTS_PER_WEEK rolling-7-day retry cap
+(see tests/test_director_task115a_trigger_refresh.py for full new-
+cadence coverage) - PART 5 below re-pins item 4's own retry semantic
+(a failed attempt retries on the next tick, capped at 3 total attempts
+in a trailing 7-day window) against that new mechanism instead.
+
 Run: PYTHONPATH=tests/_network_stub python3 tests/test_director_task105b_commodities_fix.py
 """
 import datetime
@@ -254,12 +264,15 @@ check("[4d] a validate_commentary rejection is also logged with '[commodities] g
 
 
 # ======================================================================
-# PART 5: retry - a failed scheduled/early refresh retries on the next
-# daily tick, at most 2 retries (3 total attempts) per week.
+# PART 5: retry - a failed "auto" refresh retries on the next daily
+# tick, at most 2 retries (3 total attempts) in a trailing 7-day
+# window (TASK 115A: refresh_trigger()'s own retry-exhaustion safety
+# rail, replacing refresh_kind_due()'s "scheduled"/"early" checkpoint-
+# based version this item originally fixed - same 1-original-+-2-
+# retries budget, same "a success clears it, a failure doesn't block
+# the very next tick" semantics).
 # ======================================================================
-print("PART 5: retry on next daily tick, capped at 2 retries/week")
-
-_checkpoint = ce._most_recent_saturday_2300_utc(_now)
+print("PART 5: retry on next daily tick, capped at 2 retries/7-day window")
 
 
 def _reset_key(key):
@@ -271,31 +284,47 @@ def _reset_key(key):
         conn.close()
 
 
+def _seed_run(key, ok, kind, at):
+    """Raw-SQL seeding (same precedent as test_director_task105_
+    commodities_engine.py's own _seed_refresh_run()) - lets the test
+    control the EXACT "at" timestamp; store.record_refresh_run() itself
+    always stamps the real wall clock, which would be on a different
+    timeline from this file's own fictional `_now` (23 Dec 2026)."""
+    with store._conn() as conn:
+        conn.execute(
+            "INSERT INTO commodities_refresh_runs (key, at, ok, error, kind) VALUES (?, ?, ?, ?, ?)",
+            (key, at.isoformat(), int(ok), None if ok else "boom", kind),
+        )
+
+
 _reset_key("silver")
-check("[5a] with no refresh ever recorded, 'scheduled' is due", ce.refresh_kind_due("silver", now=_now) == "scheduled")
+check("[5a] with no refresh ever recorded (and no commentary yet), 'first_writeup' is due",
+      ce.refresh_trigger("silver", now=_now) == "first_writeup")
 
-store.record_refresh_run("silver", False, error="boom", kind="scheduled")
-check("[5b] a FAILED scheduled attempt still retries on the very next tick (not blocked until next Saturday)",
-      ce.refresh_kind_due("silver", now=_now) == "scheduled")
+_seed_run("silver", False, ce.AUTO_REFRESH_KIND, _now)
+check("[5b] a FAILED 'auto' attempt still retries on the very next tick (not blocked for a week)",
+      ce.refresh_trigger("silver", now=_now + datetime.timedelta(hours=1)) == "first_writeup")
 
-store.record_refresh_run("silver", False, error="boom again", kind="scheduled")
+_seed_run("silver", False, ce.AUTO_REFRESH_KIND, _now + datetime.timedelta(hours=1))
 check("[5c] a second failed attempt (2 total so far) still retries - the cap is 1 original + 2 retries = 3",
-      ce.refresh_kind_due("silver", now=_now) == "scheduled")
+      ce.refresh_trigger("silver", now=_now + datetime.timedelta(hours=2)) == "first_writeup")
 
-store.record_refresh_run("silver", False, error="boom a third time", kind="scheduled")
-check("[5d] after 3 total failed attempts this week, 'scheduled' is no longer due (retries exhausted)",
-      ce.refresh_kind_due("silver", now=_now) != "scheduled")
-
-_reset_key("silver")
-store.record_refresh_run("silver", True, kind="scheduled")
-check("[5e] a SUCCESSFUL scheduled refresh is done for the week - no retry, regardless of attempt count",
-      ce.refresh_kind_due("silver", now=_now) != "scheduled")
+_seed_run("silver", False, ce.AUTO_REFRESH_KIND, _now + datetime.timedelta(hours=2))
+check("[5d] after 3 total failed attempts in the trailing 7-day window, nothing is due (retries exhausted)",
+      ce.refresh_trigger("silver", now=_now + datetime.timedelta(hours=3)) is None)
 
 _reset_key("silver")
-_next_checkpoint = _checkpoint + datetime.timedelta(days=7)
-store.record_refresh_run("silver", False, error="boom", kind="scheduled")
-check("[5f] a failed attempt from a PRIOR checkpoint week doesn't count against the new week's retry budget",
-      ce.refresh_kind_due("silver", now=_next_checkpoint + datetime.timedelta(hours=3)) == "scheduled")
+_seed_run("silver", True, ce.AUTO_REFRESH_KIND, _now)
+check("[5e] a SUCCESSFUL 'auto' refresh never trips the retry-exhaustion rail (it only ever "
+      "engages after a FAILED attempt) - silver has no commentary yet, so 'first_writeup' "
+      "still fires regardless",
+      ce.refresh_trigger("silver", now=_now + datetime.timedelta(hours=1)) == "first_writeup")
+
+_reset_key("silver")
+_seed_run("silver", False, ce.AUTO_REFRESH_KIND, _now)
+check("[5f] a failed attempt from MORE THAN 7 DAYS ago doesn't count against the new rolling "
+      "window's retry budget",
+      ce.refresh_trigger("silver", now=_now + datetime.timedelta(days=8)) == "first_writeup")
 _reset_key("silver")
 
 

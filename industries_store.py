@@ -208,6 +208,19 @@ def _conn():
             last_attempt_error TEXT
         )"""
     )
+    # TASK 115A (Director-directed, 25 Dec 2026, Part A) - "store with
+    # each write-up: label, price/fund level, date" (date is already
+    # last_good_at above; label is already label_snapshot_json, which
+    # TASK 107 already stores per write-up). fund_price_level_snapshot
+    # is the ONLY new piece: the reference fund's own price level the
+    # write-up was actually written against, read back by industries_
+    # ai_engine.refresh_trigger()'s own trigger (b). Guarded ALTER
+    # TABLE, same additive-column pattern as every other migration in
+    # this codebase.
+    try:
+        conn.execute("ALTER TABLE industries_explanations ADD COLUMN fund_price_level_snapshot REAL")
+    except sqlite3.OperationalError:
+        pass
     conn.execute(
         """CREATE TABLE IF NOT EXISTS industries_headlines (
             industry_key TEXT PRIMARY KEY,
@@ -233,6 +246,16 @@ def _conn():
             updated_at TEXT
         )"""
     )
+    # TASK 115A (Director-directed, 25 Dec 2026, Part A) - the fund's
+    # own latest weekly close, read back by industries_ai_engine.
+    # refresh_trigger()'s own "has the fund moved >=15% since the last
+    # write-up" check (b) for an industry that has a reference fund.
+    # Guarded ALTER TABLE, same additive-column pattern as every other
+    # migration in this codebase.
+    try:
+        conn.execute("ALTER TABLE industries_fund_check ADD COLUMN fund_price_level REAL")
+    except sqlite3.OperationalError:
+        pass
     conn.execute(
         """CREATE TABLE IF NOT EXISTS industries_refresh_runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -596,13 +619,19 @@ def save_drivers(industry_key, drivers):
 def get_explanation(industry_key):
     """The last GOOD (validated) text, or None if this industry has
     never had a successful refresh. A failed refresh never changes
-    any of these fields (see save_explanation_attempt())."""
+    any of these fields (see save_explanation_attempt()).
+    `fund_price_level_snapshot` (TASK 115A) is the reference fund's
+    own price level the write-up was actually written against - None
+    for an industry with no reference fund, or one that predates this
+    column and hasn't been backfilled yet (see backfill_explanation_
+    fund_snapshot())."""
     conn = _conn()
     try:
         row = conn.execute(
             """SELECT summary, what_changed, card_tailwind, card_headwind,
                       universe_notes_json, cycle_or_lasting, cycle_or_lasting_sentence,
-                      what_could_end_json, label_snapshot_json, cost_usd, last_good_at
+                      what_could_end_json, label_snapshot_json, cost_usd, last_good_at,
+                      fund_price_level_snapshot
                FROM industries_explanations WHERE industry_key = ?""", (industry_key,),
         ).fetchone()
     finally:
@@ -615,7 +644,7 @@ def get_explanation(industry_key):
         "cycle_or_lasting": row[5], "cycle_or_lasting_sentence": row[6],
         "what_could_end": json.loads(row[7] or "[]"),
         "label_snapshot": json.loads(row[8] or "{}"),
-        "cost_usd": row[9], "last_good_at": row[10],
+        "cost_usd": row[9], "last_good_at": row[10], "fund_price_level_snapshot": row[11],
     }
 
 
@@ -638,9 +667,9 @@ def save_explanation_attempt(industry_key, ok, good_fields=None, error=None):
                    (industry_key, summary, what_changed, card_tailwind, card_headwind,
                     universe_notes_json, cycle_or_lasting, cycle_or_lasting_sentence,
                     what_could_end_json, label_snapshot_json, cost_usd, last_good_at,
-                    last_attempt_at, last_attempt_ok, last_attempt_error)
+                    last_attempt_at, last_attempt_ok, last_attempt_error, fund_price_level_snapshot)
                    VALUES (?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                           NULL, ?, ?, ?)""",
+                           NULL, ?, ?, ?, NULL)""",
                 (industry_key, now, int(ok), error),
             )
         if ok:
@@ -650,13 +679,14 @@ def save_explanation_attempt(industry_key, ok, good_fields=None, error=None):
                      summary=?, what_changed=?, card_tailwind=?, card_headwind=?,
                      universe_notes_json=?, cycle_or_lasting=?, cycle_or_lasting_sentence=?,
                      what_could_end_json=?, label_snapshot_json=?, cost_usd=?, last_good_at=?,
-                     last_attempt_at=?, last_attempt_ok=1, last_attempt_error=NULL
+                     last_attempt_at=?, last_attempt_ok=1, last_attempt_error=NULL,
+                     fund_price_level_snapshot=?
                    WHERE industry_key=?""",
                 (gf.get("summary"), gf.get("what_changed"), gf.get("card_tailwind"),
                  gf.get("card_headwind"), json.dumps(gf.get("universe_notes") or {}),
                  gf.get("cycle_or_lasting"), gf.get("cycle_or_lasting_sentence"),
                  json.dumps(gf.get("what_could_end") or []), json.dumps(gf.get("label_snapshot") or {}),
-                 gf.get("cost_usd"), now, now, industry_key),
+                 gf.get("cost_usd"), now, now, gf.get("fund_price_level_snapshot"), industry_key),
             )
         else:
             conn.execute(
@@ -665,6 +695,27 @@ def save_explanation_attempt(industry_key, ok, good_fields=None, error=None):
                    WHERE industry_key=?""",
                 (now, error, industry_key),
             )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def backfill_explanation_fund_snapshot(industry_key, fund_price_level_snapshot):
+    """TASK 115A one-off migration helper: fills fund_price_level_
+    snapshot for an EXISTING explanation row that predates that
+    column, ONLY when it is still NULL - same "never overwrite a real
+    snapshot, never fires again once one is genuinely set" shape as
+    commodities_store.backfill_commentary_snapshot(). A no-op for an
+    industry with no reference fund (fund_price_level_snapshot is
+    passed as None, so the UPDATE is a harmless no-op WHERE clause
+    match) or with no explanation row at all."""
+    conn = _conn()
+    try:
+        conn.execute(
+            """UPDATE industries_explanations SET fund_price_level_snapshot=?
+               WHERE industry_key=? AND last_good_at IS NOT NULL AND fund_price_level_snapshot IS NULL""",
+            (fund_price_level_snapshot, industry_key),
+        )
         conn.commit()
     finally:
         conn.close()
@@ -709,19 +760,22 @@ def get_headlines(industry_key):
 # <label>" line. Never a label of its own.
 # ----------------------------------------------------------------------
 
-def save_fund_check(industry_key, fund, fund_label, fund_reason, agrees):
+def save_fund_check(industry_key, fund, fund_label, fund_reason, agrees, fund_price_level=None):
+    """`fund_price_level` (TASK 115A): the fund's own LATEST weekly
+    close from this week's download - optional/keyword so every
+    pre-115A caller keeps working unchanged."""
     conn = _conn()
     try:
         conn.execute(
             """INSERT INTO industries_fund_check
-               (industry_key, fund, fund_label, fund_reason, agrees, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?)
+               (industry_key, fund, fund_label, fund_reason, agrees, updated_at, fund_price_level)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(industry_key) DO UPDATE SET
                  fund=excluded.fund, fund_label=excluded.fund_label,
                  fund_reason=excluded.fund_reason, agrees=excluded.agrees,
-                 updated_at=excluded.updated_at""",
+                 updated_at=excluded.updated_at, fund_price_level=excluded.fund_price_level""",
             (industry_key, fund, fund_label, fund_reason,
-             None if agrees is None else int(agrees), _now_iso()),
+             None if agrees is None else int(agrees), _now_iso(), fund_price_level),
         )
         conn.commit()
     finally:
@@ -732,7 +786,7 @@ def get_fund_check(industry_key):
     conn = _conn()
     try:
         row = conn.execute(
-            "SELECT fund, fund_label, fund_reason, agrees, updated_at "
+            "SELECT fund, fund_label, fund_reason, agrees, updated_at, fund_price_level "
             "FROM industries_fund_check WHERE industry_key = ?", (industry_key,),
         ).fetchone()
     finally:
@@ -742,6 +796,7 @@ def get_fund_check(industry_key):
     return {
         "fund": row[0], "fund_label": row[1], "fund_reason": row[2],
         "agrees": None if row[3] is None else bool(row[3]), "updated_at": row[4],
+        "fund_price_level": row[5],
     }
 
 

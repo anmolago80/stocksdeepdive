@@ -125,6 +125,24 @@ def _conn():
             last_attempt_error TEXT
         )"""
     )
+    # TASK 115A (Director-directed, 25 Dec 2026, Part A) - "store with
+    # each write-up: label, price/fund level, date" (date is already
+    # last_good_at above). Guarded ALTER TABLE, this codebase's own
+    # standard pattern for a purely additive column (e.g. top100_store.
+    # py's own psychology/sector columns) - label_snapshot/price_level_
+    # snapshot are the label and price LEVEL the AI's write-up was
+    # actually written against, read back by commodities_engine.
+    # refresh_trigger()'s own "has the label/price changed since the
+    # last write-up" checks (a)/(b). NULL on a pre-existing row until
+    # backfill_commentary_snapshot() (or a real new write-up) fills it.
+    try:
+        conn.execute("ALTER TABLE commodities_commentary ADD COLUMN label_snapshot TEXT")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        conn.execute("ALTER TABLE commodities_commentary ADD COLUMN price_level_snapshot REAL")
+    except sqlite3.OperationalError:
+        pass
     conn.execute(
         """CREATE TABLE IF NOT EXISTS commodities_change_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -335,12 +353,16 @@ def get_commentary(key):
     """The last GOOD (validated) text, or None if this commodity has
     never had a successful refresh. Always what the public page shows
     - a failed refresh never changes any of these fields (see
-    save_commentary_attempt())."""
+    save_commentary_attempt()). `label_snapshot`/`price_level_snapshot`
+    (TASK 115A) are the label/price the write-up was actually written
+    against - None on a row that predates that migration and hasn't
+    been backfilled yet (see backfill_commentary_snapshot())."""
     conn = _conn()
     try:
         row = conn.execute(
             """SELECT summary, what_changed, card_tailwind, card_headwind,
-                      what_would_change_json, last_good_at
+                      what_would_change_json, last_good_at, label_snapshot,
+                      price_level_snapshot
                FROM commodities_commentary WHERE key = ?""", (key,),
         ).fetchone()
     finally:
@@ -350,7 +372,7 @@ def get_commentary(key):
     return {
         "summary": row[0], "what_changed": row[1], "card_tailwind": row[2],
         "card_headwind": row[3], "what_would_change": json.loads(row[4] or "[]"),
-        "last_good_at": row[5],
+        "last_good_at": row[5], "label_snapshot": row[6], "price_level_snapshot": row[7],
     }
 
 
@@ -372,8 +394,8 @@ def save_commentary_attempt(key, ok, good_fields=None, error=None):
                 """INSERT INTO commodities_commentary
                    (key, summary, what_changed, card_tailwind, card_headwind,
                     what_would_change_json, last_good_at, last_attempt_at,
-                    last_attempt_ok, last_attempt_error)
-                   VALUES (?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)""",
+                    last_attempt_ok, last_attempt_error, label_snapshot, price_level_snapshot)
+                   VALUES (?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, NULL, NULL)""",
                 (key, now, int(ok), error),
             )
         if ok:
@@ -382,11 +404,12 @@ def save_commentary_attempt(key, ok, good_fields=None, error=None):
                 """UPDATE commodities_commentary SET
                      summary=?, what_changed=?, card_tailwind=?, card_headwind=?,
                      what_would_change_json=?, last_good_at=?,
-                     last_attempt_at=?, last_attempt_ok=1, last_attempt_error=NULL
+                     last_attempt_at=?, last_attempt_ok=1, last_attempt_error=NULL,
+                     label_snapshot=?, price_level_snapshot=?
                    WHERE key=?""",
                 (gf.get("summary"), gf.get("what_changed"), gf.get("card_tailwind"),
                  gf.get("card_headwind"), json.dumps(gf.get("what_would_change") or []),
-                 now, now, key),
+                 now, now, gf.get("label_snapshot"), gf.get("price_level_snapshot"), key),
             )
         else:
             conn.execute(
@@ -395,6 +418,32 @@ def save_commentary_attempt(key, ok, good_fields=None, error=None):
                    WHERE key=?""",
                 (now, error, key),
             )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def backfill_commentary_snapshot(key, label_snapshot, price_level_snapshot):
+    """TASK 115A one-off migration helper: fills label_snapshot/
+    price_level_snapshot for an EXISTING commentary row that predates
+    those two columns, ONLY when BOTH are still NULL (so this never
+    overwrites a real snapshot an actual write-up already set, and -
+    once either field is genuinely set by a real write-up - never
+    fires again for that row). A no-op if this key has no commentary
+    row at all (nothing to backfill; get_commentary(key) is already
+    None, so refresh_trigger()'s own "no write-up yet" trigger (d)
+    applies to it directly, not this backfill). Called once per
+    nightly tick from submit_commodities_batch() - cheap (a single
+    guarded UPDATE) and idempotent, so it is safe to call every night
+    rather than track "has this already run once"."""
+    conn = _conn()
+    try:
+        conn.execute(
+            """UPDATE commodities_commentary SET label_snapshot=?, price_level_snapshot=?
+               WHERE key=? AND last_good_at IS NOT NULL
+                 AND label_snapshot IS NULL AND price_level_snapshot IS NULL""",
+            (label_snapshot, price_level_snapshot, key),
+        )
         conn.commit()
     finally:
         conn.close()
@@ -515,14 +564,17 @@ def change_log(key, limit=200):
 
 
 def record_refresh_run(key, ok, error=None, headlines_used=0, cost_usd=0.0, model=None, batch_id=None, kind=None):
-    """`kind`: "scheduled" (the normal weekly cadence), "early" (a
-    >=10% weekly move), or "manual" (the Admin Dashboard's own "Run
-    commentary test" button) - or None for any caller that predates
-    this field. commodities_engine.refresh_kind_due()'s own two
-    INDEPENDENT cadence tracks each read back only their OWN kind via
-    last_refresh_run_by_kind() - a "manual" admin-test run must never
-    count toward, reset, or block either real track (TASK 105 Director
-    fix, 19 Dec 2026, item 2 round 2)."""
+    """`kind`: "auto" (TASK 115A: the unified label-change/big-move/
+    staleness/first-write-up cadence - commodities_engine.AUTO_
+    REFRESH_KIND), "manual" (the Admin Dashboard's own single-key "Run
+    commentary test" button), "manual_batch" (the Admin Dashboard's
+    "Refresh all commodities now" batch submission), or None for any
+    caller that predates this field. commodities_engine.refresh_
+    trigger()'s own retry-exhaustion safety rail reads back only
+    kind="auto" rows via last_refresh_run_by_kind() - a "manual"/
+    "manual_batch" admin run must never count toward, reset, or block
+    the real cadence (TASK 105 Director fix, 19 Dec 2026, item 2 round
+    2; kept unchanged by TASK 115A's own cadence rework)."""
     conn = _conn()
     try:
         conn.execute(
@@ -555,10 +607,10 @@ def last_refresh_run(key):
 
 
 def last_refresh_run_by_kind(key, kind):
-    """The most recent refresh run of this EXACT `kind` ("scheduled"
-    or "early") for `key`, or None if none yet - the one query
-    commodities_engine.refresh_kind_due() needs to keep its two
-    cadence tracks independent (see record_refresh_run()'s own
+    """The most recent refresh run of this EXACT `kind` for `key`, or
+    None if none yet - the one query commodities_engine.refresh_
+    trigger() needs to check its own retry-exhaustion safety rail
+    against only kind="auto" rows (see record_refresh_run()'s own
     docstring)."""
     conn = _conn()
     try:

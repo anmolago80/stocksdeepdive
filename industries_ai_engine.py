@@ -39,31 +39,25 @@ import industries_store
 INDUSTRIES_MONTHLY_CAP_USD = 6.00
 MAX_HEADLINES_PER_REFRESH = 30
 HEADLINE_WINDOW_DAYS = 30
-# TASK 105E (Director-directed, 24 Dec 2026, GLOBAL RULE): only
-# INDUSTRIES_REFRESH_DAYS (14, the old independent staleness trigger)
-# is retired - refresh_due()'s own "is a fresh refresh due at all"
-# check now also fires once no refresh has happened since the current
-# monthly checkpoint (commodities_engine._most_recent_month_start_
-# utc()), which subsumes that 14-day rule (an explanation can never be
-# more than ~31 days old on its own once refreshed at least once a
-# month). REFRESH_MIN_DAYS_BETWEEN (7) and MAX_REFRESH_ATTEMPTS_PER_
-# WEEK (3) are UNCHANGED, same values, same rolling (not checkpoint-
-# based) meaning - the Director's own GLOBAL RULE instruction says to
-# keep "the existing early-refresh trigger on a big price/label move
-# (same thresholds and weekly attempt cap)"; this blanket "don't
-# refresh the same industry more than once within a week, regardless
-# of reason" throttle is a general safety cap that was never really
-# "the weekly schedule" itself, so it stays exactly as it was.
+# TASK 115A (Director-directed, 25 Dec 2026, Part A): REFRESH_MIN_
+# DAYS_BETWEEN (7) and MAX_REFRESH_ATTEMPTS_PER_WEEK (3) are UNCHANGED
+# by the cadence rework below (refresh_trigger(), replacing the old
+# refresh_due()) - a general pacing/retry-safety cap, never really
+# "the scheduled cadence" itself, so it stays exactly as it was. See
+# refresh_trigger()'s own module-level comment for the full reasoning
+# (and why commodities_engine.py's own equivalent rework deliberately
+# does NOT add an analogous blanket cooldown there).
 REFRESH_MIN_DAYS_BETWEEN = 7
 # TASK 107 final round (Director-directed): bring in TASK 105B's retry
-# fix - a failed refresh attempt doesn't block retrying (refresh_due()
-# already only applies the REFRESH_MIN_DAYS_BETWEEN cooldown after a
-# SUCCESSFUL run), but with no cap at all a persistently-rejected
-# output would retry every single day forever. Caps attempts (ok or
-# not) to 3 in any trailing 7-day window - 1 original + 2 retries,
-# same budget as Commodities' own fix - so a genuinely broken output
-# stops burning cost after 3 tries and naturally becomes retriable
-# again once the oldest of those attempts ages out of the window.
+# fix - a failed refresh attempt doesn't block retrying (refresh_
+# trigger() already only applies the REFRESH_MIN_DAYS_BETWEEN cooldown
+# after a SUCCESSFUL run), but with no cap at all a persistently-
+# rejected output would retry every single day forever. Caps attempts
+# (ok or not) to 3 in any trailing 7-day window - 1 original + 2
+# retries, same budget as Commodities' own fix - so a genuinely broken
+# output stops burning cost after 3 tries and naturally becomes
+# retriable again once the oldest of those attempts ages out of the
+# window.
 MAX_REFRESH_ATTEMPTS_PER_WEEK = 3
 
 _HEADLINE_UNIVERSE_QUALIFIERS = {
@@ -134,6 +128,20 @@ def estimate_admin_refresh_all_cost_usd(num_industries):
     per_call = ai_client.estimate_cost_usd(
         ai_client.INDUSTRIES_MODEL, ESTIMATED_MAX_INPUT_TOKENS_PER_CALL,
         ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL, batch=False,
+    )
+    return per_call * max(0, int(num_industries or 0))
+
+
+def estimate_admin_refresh_all_batch_cost_usd(num_industries):
+    """Worst-case total $ for submit_admin_refresh_all_batch() below,
+    at the Batches API's own HALF-price rate - same "half price,
+    results next run" shape as commodities_engine.estimate_admin_
+    refresh_all_batch_cost_usd(), TASK 115A (Part A item 3) moving the
+    Admin Dashboard's "Refresh explanations now" button from the old
+    synchronous loop to a real overnight batch submission."""
+    per_call = ai_client.estimate_cost_usd(
+        ai_client.INDUSTRIES_MODEL, ESTIMATED_MAX_INPUT_TOKENS_PER_CALL,
+        ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL, batch=True,
     )
     return per_call * max(0, int(num_industries or 0))
 
@@ -234,68 +242,66 @@ def fetch_industry_headlines(industry_key, now=None):
 # Refresh cadence (section 5, rules a/b + the monthly/no-label caps).
 # ----------------------------------------------------------------------
 
-def refresh_due(industry_key, now=None):
-    """True iff this industry's explanation should be refreshed now:
-      - no label anywhere ever -> never due (the spec's own "no AI
-        call for an industry with no label anywhere");
-      - a SUCCESSFUL refresh within the last REFRESH_MIN_DAYS_BETWEEN
-        (7) days -> not due (a blanket "don't refresh the same
-        industry more than once within a week, regardless of reason"
-        throttle, checked BEFORE either rule below - a failed attempt
-        does not count against this cap, so a real error can be
-        retried sooner than a week). TASK 105E (Director-directed,
-        24 Dec 2026, GLOBAL RULE): this cooldown is UNCHANGED - the
-        Director's own instruction keeps "the existing early-refresh
-        trigger on a big price/label move (same thresholds and weekly
-        attempt cap)", and this general safety throttle was never
-        really "the scheduled cadence" itself, just a pace limit;
-      - TASK 107 final round (Director-directed): a FAILED refresh
-        retries on the very next daily tick, but only up to
-        MAX_REFRESH_ATTEMPTS_PER_WEEK (3) attempts in a trailing 7-day
-        window (see _retries_exhausted()) - without this cap a
-        persistently-rejected output would otherwise retry forever;
-      - (a) TASK 105E (GLOBAL RULE): no refresh at all has happened
-        since the current monthly checkpoint (commodities_engine.
-        _most_recent_month_start_utc(), reused directly - same reuse-
-        not-duplicate convention scheduler_engine.py's own industries-
-        label-job checkpoint already follows for commodities_engine.
-        _most_recent_saturday_2300_utc()) - every industry reaches
-        this together once a month, so submit_industries_batch()
-        still submits ONE combined Batches API call covering every
-        industry each cycle. This single time-based check REPLACES the
-        old independent 14-day explanation-staleness rule (an
-        explanation can never be more than ~31 days old on its own
-        once refreshed at least once a month, subsuming it) - note
-        this is evaluated AFTER the 7-day cooldown above has already
-        cleared, so a refresh that happened less than a week ago is
-        never re-triggered purely because a NEW month has begun in
-        the meantime less than 7 days later;
-      - (b) the label's own bull/neutral/bear DIRECTION (never Long
-        vs Short) has changed, since the explanation's own saved
-        label_snapshot, in USA or Australia, or in >=2 universes -
-        the existing "early" trigger, completely unchanged."""
+# TASK 115A (Director-directed, 25 Dec 2026, Part A): REPLACES the old
+# monthly-all-industries + label-direction-change dual-track cadence
+# (refresh_due()'s own old body) with the SAME unified 4-trigger rule
+# commodities_engine.refresh_trigger() now uses: (a) label changed
+# since the last write-up (the existing "early" direction-change
+# trigger, kept verbatim as a sub-check - see refresh_trigger() below);
+# (b) the reference fund moved >=INDUSTRY_MOVE_TRIGGER_PCT since the
+# last write-up (an industry with no reference fund per industries_
+# config.py's own "fund" field simply never evaluates this trigger -
+# (a)/(c)/(d) still apply to it); (c) the write-up is >=WRITEUP_STALE_
+# DAYS days old (replaces the old monthly-checkpoint "due regardless"
+# rule, which itself had already subsumed the original independent
+# 14-day INDUSTRIES_REFRESH_DAYS staleness rule); (d) no write-up at
+# all yet.
+#
+# Judgment call (documented per the task's own instruction, pinned by
+# tests/test_director_task115a_trigger_refresh.py): REFRESH_MIN_DAYS_
+# BETWEEN (the blanket 7-day "don't refresh the same industry more
+# than once within a week, regardless of reason" pacing cooldown) is
+# KEPT UNCHANGED, checked BEFORE every (a)-(d) trigger below, exactly
+# as it already was - this is a general safety/pacing cap, never
+# really "the scheduled cadence" itself (see this module's own prior
+# comment on it), and it predates and is independent of the monthly-
+# all/weekly-early-style cadence TASK 115A replaces. So, UNLIKE
+# commodities (which never had an equivalent blanket cooldown - see
+# commodities_engine.refresh_trigger()'s own comment on this same
+# judgment call), an industry whose label/fund genuinely changed - or
+# that has no write-up yet - within 7 days of its last SUCCESSFUL
+# write-up is held back by this cooldown until the 7 days elapse,
+# even though the same trigger would fire immediately for a
+# commodity. This asymmetry is deliberate, not an oversight.
+INDUSTRY_MOVE_TRIGGER_PCT = 0.15
+WRITEUP_STALE_DAYS = 90
+
+
+def refresh_trigger(industry_key, now=None):
+    """Which of the Director's 4 triggers fires for `industry_key`
+    right now - "label_change" (a), "big_move" (b), "safety_net" (c,
+    the >=90-day staleness backstop), "first_writeup" (d), or None if
+    nothing qualifies (TASK 115A, Part A item 1 - replaces refresh_
+    due()). See the module-level comment just above for the REFRESH_
+    MIN_DAYS_BETWEEN/retry-exhaustion judgment calls this preserves
+    from the old refresh_due()."""
     now = now or _now()
     current_by_universe = {u: industries_store.get_industry_result(industry_key, u) for u in ic.UNIVERSES}
     if not any(r and r.get("label") for r in current_by_universe.values()):
-        return False
+        return None
 
     last_run = industries_store.last_refresh_run(industry_key)
     if last_run and last_run.get("at"):
         last_at = datetime.datetime.fromisoformat(last_run["at"])
         if last_run.get("ok"):
             if (now - last_at) < datetime.timedelta(days=REFRESH_MIN_DAYS_BETWEEN):
-                return False
+                return None
         elif _retries_exhausted(industry_key, now):
-            return False
-
-    import commodities_engine
-    checkpoint = commodities_engine._most_recent_month_start_utc(now)
-    if last_run is None or datetime.datetime.fromisoformat(last_run["at"]) < checkpoint:
-        return True  # nothing since the current monthly checkpoint - due
+            return None
 
     explanation = industries_store.get_explanation(industry_key)
     if explanation is None:
-        return True
+        return "first_writeup"
 
     snapshot = explanation.get("label_snapshot") or {}
     changed = []
@@ -304,9 +310,60 @@ def refresh_due(industry_key, now=None):
         new_direction = ie.label_direction(result.get("label") if result else None)
         if old_direction != new_direction:
             changed.append(u)
-    if "usa" in changed or "australia" in changed:
-        return True
-    return len(changed) >= 2
+    if "usa" in changed or "australia" in changed or len(changed) >= 2:
+        return "label_change"
+
+    industry = ic.INDUSTRIES_BY_KEY.get(industry_key)
+    fund_check = industries_store.get_fund_check(industry_key)
+    snapshot_fund_price = explanation.get("fund_price_level_snapshot")
+    if industry and industry.get("fund") and fund_check and fund_check.get("fund_price_level") is not None \
+            and snapshot_fund_price:
+        # round() avoids a plain division's own float round-off landing
+        # just under an exact-looking threshold - see commodities_
+        # engine.refresh_trigger()'s own identical comment.
+        move = round(abs(fund_check["fund_price_level"] / snapshot_fund_price - 1), 6)
+        if move >= INDUSTRY_MOVE_TRIGGER_PCT:
+            return "big_move"
+
+    last_good_at = explanation.get("last_good_at")
+    if last_good_at:
+        age_days = (now - datetime.datetime.fromisoformat(last_good_at)).days
+        if age_days >= WRITEUP_STALE_DAYS:
+            return "safety_net"
+    return None
+
+
+def refresh_due(industry_key, now=None):
+    """True iff refresh_trigger() says a fresh refresh is due. Kept
+    for any caller that only needs a bool (TASK 115A: now backed by
+    refresh_trigger())."""
+    return refresh_trigger(industry_key, now=now) is not None
+
+
+def backfill_missing_fund_snapshots(log=print):
+    """TASK 115A one-off migration step: for every industry that
+    already has explanation text (get_explanation(key) is not None)
+    but has a reference fund AND predates fund_price_level_snapshot,
+    backfills it to the fund's CURRENT price level right now - "no
+    snapshot yet" is treated as "can't evaluate trigger (b) until the
+    next real write-up establishes one", never as a reason to force
+    that pre-existing item into the one-off "no write-up at all"
+    batch (trigger (d), which only ever fires for an industry with NO
+    explanation row at all). Idempotent (industries_store.backfill_
+    explanation_fund_snapshot() only ever writes once per row), so
+    this is safely called every tick from submit_industries_batch()."""
+    for industry_key, industry in ic.INDUSTRIES_BY_KEY.items():
+        if not industry.get("fund"):
+            continue
+        explanation = industries_store.get_explanation(industry_key)
+        if explanation is None or explanation.get("fund_price_level_snapshot") is not None:
+            continue
+        fund_check = industries_store.get_fund_check(industry_key)
+        fund_price_level = (fund_check or {}).get("fund_price_level")
+        if fund_price_level is None:
+            continue
+        industries_store.backfill_explanation_fund_snapshot(industry_key, fund_price_level)
+        log(f"[industries] {industry_key}: backfilled fund price snapshot (fund_price_level={fund_price_level!r})")
 
 
 # ----------------------------------------------------------------------
@@ -326,12 +383,22 @@ def build_explanation_context(industry_key, now=None):
     labels_by_universe = {u: industries_store.get_industry_result(industry_key, u) for u in ic.UNIVERSES}
     headlines = fetch_industry_headlines(industry_key, now=now)
     drivers = industries_store.get_drivers(industry_key)
+    # TASK 115A (Part A item 1): snapshotted here, at context-build
+    # time, so _ingest_ai_text() saves the SAME fund price level the
+    # write-up was actually built against (even if ingestion happens
+    # later, via the Batches path) - never a live re-read at ingest
+    # time, same "validate/merge against the same facts the model
+    # actually saw" convention commodities_engine.py's own ctx["stats"]
+    # already follows.
+    fund_check = industries_store.get_fund_check(industry_key)
+    fund_price_level = (fund_check or {}).get("fund_price_level")
 
     ctx = {
         "industry": industry, "labels_by_universe": labels_by_universe,
         "drivers": drivers, "headlines": headlines,
         "allowed_source_ids": [h["id"] for h in headlines],
         "starting_notes": ic.STARTING_NOTES.get(industry_key) if not drivers else None,
+        "fund_price_level": fund_price_level,
     }
     # TASK 107 final round (Director-directed): bring in TASK 105B's
     # driver_engine fix - allowed_numbers is now every number already
@@ -630,6 +697,13 @@ def _ingest_ai_text(industry_key, ctx, raw_text, cost_usd, now=None, stop_reason
 
     industries_store.save_drivers(industry_key, new_drivers)
     industries_store.save_headlines(industry_key, ctx["headlines"])
+    # TASK 115A (Part A item 1): "store with each write-up: label,
+    # price/fund level, date" - date is last_good_at, label is
+    # label_snapshot (already stored since TASK 107), and the fund
+    # level is ctx's own SNAPSHOTTED fund_price_level (see build_
+    # explanation_context()'s own comment) - None for an industry
+    # with no reference fund, exactly mirroring commodities_engine.
+    # _ingest_ai_text()'s own price_level_snapshot handling.
     industries_store.save_explanation_attempt(industry_key, True, good_fields={
         "summary": ai_output["summary"], "what_changed": ai_output["what_changed"],
         "card_tailwind": ai_output["card_tailwind"], "card_headwind": ai_output["card_headwind"],
@@ -638,6 +712,7 @@ def _ingest_ai_text(industry_key, ctx, raw_text, cost_usd, now=None, stop_reason
         "cycle_or_lasting_sentence": ai_output["cycle_or_lasting"]["sentence"],
         "what_could_end": ai_output["what_could_end"],
         "label_snapshot": label_snapshot, "cost_usd": cost_usd,
+        "fund_price_level_snapshot": ctx.get("fund_price_level"),
     })
     industries_store.record_refresh_run(industry_key, True, headlines_used=len(ctx["headlines"]),
                                          cost_usd=cost_usd, model=ai_client.INDUSTRIES_MODEL)
@@ -710,11 +785,13 @@ def _batch_request_params(ctx):
 
 
 def submit_industries_batch(now=None, log=print):
-    """Builds ONE real Batches API request per industry refresh_due()
-    says is due, submits them as a SINGLE Batches API call, and
-    persists batch_id + a snapshot of each industry's own build_
-    explanation_context() - same one-batch-at-a-time invariant
-    commodities_engine.submit_commodities_batch() follows.
+    """Backfills any pre-TASK-115A explanation row's missing fund
+    price snapshot first (cheap, idempotent), then builds ONE real
+    Batches API request per industry refresh_trigger() says is due,
+    submits them as a SINGLE Batches API call, and persists batch_id +
+    a snapshot of each industry's own build_explanation_context() -
+    same one-batch-at-a-time invariant commodities_engine.submit_
+    commodities_batch() follows.
 
     TASK 107 final round (Director-directed, bringing in TASK 105B
     item 5): INDUSTRIES_AI_LIVE unset/0 must actually stop this
@@ -722,7 +799,12 @@ def submit_industries_batch(now=None, log=print):
     public page (industries_render.INDUSTRIES_AI_LIVE is a separate
     read of the same env var for that separate concern) - checked
     here only, never by run_industry_refresh() (an explicit owner
-    action via the Admin Dashboard, not a scheduled one)."""
+    action via the Admin Dashboard, not a scheduled one).
+
+    TASK 115A (Part A item 4): logs one line with the exact counts of
+    WHY each industry did or didn't qualify this tick - "N label
+    change, M big move, K safety net, J first write-up, U skipped" -
+    regardless of whether anything ends up actually submitted."""
     now = now or _now()
     if not ai_live():
         log("[industries] INDUSTRIES_AI_LIVE is off - not submitting a scheduled batch")
@@ -734,13 +816,22 @@ def submit_industries_batch(now=None, log=print):
         log(f"[industries] monthly cap (${INDUSTRIES_MONTHLY_CAP_USD:.2f}) reached - not submitting")
         return None
 
+    backfill_missing_fund_snapshots(log=log)
+
+    counts = {"label_change": 0, "big_move": 0, "safety_net": 0, "first_writeup": 0, "skipped": 0}
     contexts_by_key = {}
     for industry_key in ic.INDUSTRIES_BY_KEY:
-        if not refresh_due(industry_key, now=now):
+        trigger = refresh_trigger(industry_key, now=now)
+        if trigger is None:
+            counts["skipped"] += 1
             continue
+        counts[trigger] += 1
         ctx = build_explanation_context(industry_key, now=now)
         if ctx is not None:
             contexts_by_key[industry_key] = ctx
+    log(f"[industries] {counts['label_change']} label change, {counts['big_move']} big move, "
+        f"{counts['safety_net']} safety net, {counts['first_writeup']} first write-up, "
+        f"{counts['skipped']} skipped")
     if not contexts_by_key:
         log("[industries] nothing due for an explanation refresh this tick")
         return None
@@ -782,6 +873,76 @@ def submit_industries_batch(now=None, log=print):
     return batch.id
 
 
+def submit_admin_refresh_all_batch(now=None, log=print):
+    """TASK 115A (Part A item 3): the Admin Dashboard's "Refresh
+    explanations now" button - submits ONE overnight Batches API
+    batch covering EVERY industry has_label_anywhere() admits (an
+    explicit owner override, unlike submit_industries_batch()'s own
+    refresh_trigger()-gated selection), at the Batches API's own half
+    price, with results ingested on the NEXT run of poll_and_ingest_
+    industries_batch(). Deliberately does NOT check ai_live() - same
+    reasoning as run_industry_refresh()'s own docstring: an explicit
+    owner action, not a scheduled one. Still enforced by under_
+    monthly_cap() and the "one batch at a time" invariant. Returns the
+    submitted batch's id, or None if a batch is already in flight, the
+    cap is already reached, there is nothing to submit, or the
+    anthropic package is unavailable."""
+    now = now or _now()
+    if industries_store.get_batch_state() is not None:
+        log("[industries] a batch is already in flight - not submitting a second one")
+        return None
+    if not under_monthly_cap():
+        log(f"[industries] monthly cap (${INDUSTRIES_MONTHLY_CAP_USD:.2f}) reached - not submitting")
+        return None
+
+    contexts_by_key = {}
+    for industry_key in ic.INDUSTRIES_BY_KEY:
+        if not has_label_anywhere(industry_key):
+            continue
+        ctx = build_explanation_context(industry_key, now=now)
+        if ctx is not None:
+            contexts_by_key[industry_key] = ctx
+    if not contexts_by_key:
+        log("[industries] 'refresh all now': no industries to submit")
+        return None
+
+    try:
+        import anthropic
+        from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
+        from anthropic.types.messages.batch_create_params import Request
+    except Exception as e:
+        log(f"[industries] anthropic package unavailable - cannot submit batch: {e}")
+        return None
+
+    requests = [
+        Request(custom_id=key, params=MessageCreateParamsNonStreaming(**_batch_request_params(ctx)))
+        for key, ctx in contexts_by_key.items()
+    ]
+    try:
+        client = anthropic.Anthropic()
+        batch = client.with_options(max_retries=0).messages.batches.create(requests=requests)
+    except Exception as e:
+        try:
+            import ai_auth_state
+            status = ai_auth_state.auth_error_status(e)
+            if status is not None:
+                ai_auth_state.record_failure("industries_submit", status, log=log)
+        except Exception:
+            pass
+        log(f"[industries] 'refresh all now' batch submission failed: {e}")
+        return None
+    try:
+        import ai_auth_state
+        ai_auth_state.record_success(log=log)
+    except Exception:
+        pass
+
+    industries_store.save_batch_state(batch.id, contexts_by_key)
+    log(f"[industries] 'refresh all now' submitted batch {batch.id} covering "
+        f"{len(contexts_by_key)} industries: {', '.join(contexts_by_key.keys())}")
+    return batch.id
+
+
 def poll_and_ingest_industries_batch(log=print, now=None):
     """Phase 1 of the AI job: if a batch is in flight, checks its
     status and, once ended, ingests every result through the SAME
@@ -818,6 +979,7 @@ def poll_and_ingest_industries_batch(log=print, now=None):
         return None
 
     ingested, failed = [], []
+    total_cost_usd = 0.0
     try:
         for result in client.messages.batches.results(state["batch_id"]):
             key = result.custom_id
@@ -846,6 +1008,7 @@ def poll_and_ingest_industries_batch(log=print, now=None):
             cost_usd = ai_client.estimate_cost_usd(
                 ai_client.INDUSTRIES_MODEL, getattr(msg.usage, "input_tokens", 0),
                 getattr(msg.usage, "output_tokens", 0), batch=True)
+            total_cost_usd += cost_usd
             try:
                 ai_usage_store.record_usage(
                     ai_gate.owner_email(), "industries", ai_client.INDUSTRIES_MODEL,
@@ -858,7 +1021,8 @@ def poll_and_ingest_industries_batch(log=print, now=None):
             (ingested if outcome.get("ok") else failed).append(key)
     finally:
         industries_store.clear_batch_state()
-    log(f"[industries] batch {state['batch_id']} ingested: {len(ingested)} ok, {len(failed)} failed")
+    log(f"[industries] batch {state['batch_id']} ingested: {len(ingested)} ok, {len(failed)} failed, "
+        f"actual cost ${total_cost_usd:.4f}")
     return {"ingested": ingested, "failed": failed}
 
 

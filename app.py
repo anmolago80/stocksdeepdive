@@ -34783,23 +34783,22 @@ def _run_commodities_admin_commentary_test():
 
 
 def _run_commodities_admin_refresh_all():
-    """TASK 109 (Director-directed, 24 Dec 2026) - "Refresh all
-    commodities now": the SAME commodities_engine.run_commodity_
-    refresh() the existing 3-key commentary test already uses, just
-    for every configured commodity. Still enforced by under_monthly_
-    cap() per call (unchanged), still works whether or not
-    COMMODITIES_AI_LIVE is set (run_commodity_refresh() never checks
-    it - only the scheduled/batch path does). Returns {"results":
-    {key: run_commodity_refresh()'s own return}, "run_at_utc": "..."}."""
+    """TASK 115A (Director-directed, 25 Dec 2026, Part A item 3) -
+    "Refresh all commodities now": submits ONE overnight Batches API
+    batch covering every configured commodity (commodities_engine.
+    submit_admin_refresh_all_batch()) at the Batches API's own half
+    price - results are ingested on the NEXT nightly run, not
+    immediately (TASK 109's own original version called commodities_
+    engine.run_commodity_refresh() synchronously per commodity at the
+    FULL price; superseded by this task's own "submit an overnight
+    batch (half price, results next run)" spec). Still enforced by
+    under_monthly_cap() (unchanged), still works whether or not
+    COMMODITIES_AI_LIVE is set (submit_admin_refresh_all_batch() never
+    checks it - only the real scheduled path does). Returns
+    {"batch_id": ... or None, "run_at_utc": "..."}."""
     import commodities_engine
-    results = {}
-    for commodity in commodities_config.COMMODITIES:
-        key = commodity["key"]
-        try:
-            results[key] = commodities_engine.run_commodity_refresh(key)
-        except Exception as e:
-            results[key] = {"ok": False, "error": str(e)}
-    return {"results": results, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+    batch_id = commodities_engine.submit_admin_refresh_all_batch()
+    return {"batch_id": batch_id, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
 
 
 def _commodities_admin_price_csv(rows):
@@ -34906,22 +34905,26 @@ def _render_commodities_admin_test_panel():
             else:
                 st.error(f"{key}: {res.get('error')}")
 
-    # TASK 109 (Director-directed, 24 Dec 2026) - "Refresh all
-    # commodities now": same two-step "show estimated cost, then a
+    # TASK 109 (Director-directed, 24 Dec 2026), reworked by TASK 115A
+    # (Director-directed, 25 Dec 2026, Part A item 3) - "Refresh all
+    # commodities now" now submits an overnight Batches API batch
+    # (half price, results next run) rather than running synchronously
+    # at full price - same two-step "show estimated cost, then a
     # separate confirm click" pattern as TASK 108B's own "full
-    # combined list" AI button.
+    # combined list" AI button, just with a batch-priced estimate.
     if st.button("Show cost estimate for refreshing all commodities now",
                  key="admin_commodities_refresh_all_estimate_btn", disabled=bool(_comm_reason)):
         st.session_state["_commodities_refresh_all_pending"] = True
 
     if st.session_state.get("_commodities_refresh_all_pending"):
         _refresh_all_count = len(commodities_config.COMMODITIES)
-        _refresh_all_est_cost = commodities_engine.estimate_admin_refresh_all_cost_usd(_refresh_all_count)
+        _refresh_all_est_cost = commodities_engine.estimate_admin_refresh_all_batch_cost_usd(_refresh_all_count)
         st.warning(
             f"{_refresh_all_count} commodities - worst-case cost estimate: ${_refresh_all_est_cost:.2f} "
-            f"(the run still stops at the ${commodities_engine.COMMODITIES_MONTHLY_CAP_USD:.2f}/month cap "
-            f"regardless - this month so far: ${commodities_engine.cost_this_month_usd():.4f}). Confirm to "
-            "actually refresh every commodity."
+            f"at the Batches API's own half price (the run still stops at the "
+            f"${commodities_engine.COMMODITIES_MONTHLY_CAP_USD:.2f}/month cap regardless - this month so "
+            f"far: ${commodities_engine.cost_this_month_usd():.4f}). Confirm to submit an overnight batch "
+            "covering every commodity - results appear on the next nightly run, not immediately."
         )
         if st.button("Confirm and refresh all commodities now", key="admin_commodities_refresh_all_confirm_btn",
                      disabled=bool(_comm_reason)):
@@ -34930,20 +34933,19 @@ def _render_commodities_admin_test_panel():
             elif _commodities_admin_refusal_reason():
                 st.warning(_commodities_admin_refusal_reason())
             else:
-                with st.spinner(f"Refreshing all {_refresh_all_count} commodities..."):
+                with st.spinner(f"Submitting an overnight batch for all {_refresh_all_count} commodities..."):
                     st.session_state["_commodities_admin_refresh_all_result"] = _run_commodities_admin_refresh_all()
                 del st.session_state["_commodities_refresh_all_pending"]
 
     _refresh_all_result = st.session_state.get("_commodities_admin_refresh_all_result")
     if _refresh_all_result:
-        st.caption(f"Last 'refresh all' run: {_refresh_all_result['run_at_utc']} UTC")
-        for key, res in _refresh_all_result["results"].items():
-            if res.get("ok"):
-                st.success(f"{key}: OK")
-                for line in res.get("driver_log", []) + res.get("label_log", []):
-                    st.caption(f"- {line}")
-            else:
-                st.error(f"{key}: {res.get('error')}")
+        st.caption(f"Last 'refresh all' submission: {_refresh_all_result['run_at_utc']} UTC")
+        if _refresh_all_result.get("batch_id"):
+            st.success(f"Batch {_refresh_all_result['batch_id']} submitted - results will appear on the "
+                       "next nightly run.")
+        else:
+            st.warning("Not submitted - a batch may already be in flight, or the monthly cap is reached. "
+                      "See the server log for the exact reason.")
 
     if _price_result:
         st.download_button(
@@ -35053,24 +35055,21 @@ def _run_industries_admin_fill_names_from_yahoo(cap=300):
 
 
 def _run_industries_admin_refresh_all_explanations():
-    """TASK 109 (Director-directed, 24 Dec 2026) - "Refresh explanations
-    now": the SAME industries_ai_engine.run_industry_refresh() the
-    existing 5-key explanation test already uses, for every industry
-    with a label in at least one universe (industries_ai_engine.has_
-    label_anywhere() - the exact same test refresh_due() itself checks
-    first). Still enforced by under_monthly_cap() per call. Returns
-    {"results": {key: run_industry_refresh()'s own return}, "run_at_utc":
-    "..."}."""
+    """TASK 115A (Director-directed, 25 Dec 2026, Part A item 3) -
+    "Refresh explanations now": submits ONE overnight Batches API
+    batch covering every industry with a label in at least one
+    universe (industries_ai_engine.submit_admin_refresh_all_batch(),
+    which itself reuses has_label_anywhere() - the exact same test
+    refresh_trigger() itself checks first) at the Batches API's own
+    half price. TASK 109's own original version called industries_
+    ai_engine.run_industry_refresh() synchronously per industry at the
+    FULL price; superseded by this task's own "submit an overnight
+    batch (half price, results next run)" spec. Still enforced by
+    under_monthly_cap() per call. Returns {"batch_id": ... or None,
+    "run_at_utc": "..."}."""
     import industries_ai_engine
-    results = {}
-    for key in industries_config.INDUSTRIES_BY_KEY:
-        if not industries_ai_engine.has_label_anywhere(key):
-            continue
-        try:
-            results[key] = industries_ai_engine.run_industry_refresh(key)
-        except Exception as e:
-            results[key] = {"ok": False, "error": str(e)}
-    return {"results": results, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+    batch_id = industries_ai_engine.submit_admin_refresh_all_batch()
+    return {"batch_id": batch_id, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
 
 
 def _run_industries_admin_calculate_labels():
@@ -35318,10 +35317,13 @@ def _render_industries_admin_test_panel():
             else:
                 st.error(f"{key}: {res.get('error')}")
 
-    # TASK 109 (Director-directed, 24 Dec 2026) - "Refresh explanations
-    # now": every industry with a label in at least one universe, same
-    # two-step "show estimated cost, then confirm" pattern as
-    # Commodities' own new "Refresh all" button above.
+    # TASK 109 (Director-directed, 24 Dec 2026), reworked by TASK 115A
+    # (Director-directed, 25 Dec 2026, Part A item 3) - "Refresh
+    # explanations now" now submits an overnight Batches API batch
+    # (half price, results next run) covering every industry with a
+    # label in at least one universe, rather than running
+    # synchronously at full price - same two-step pattern as
+    # Commodities' own "Refresh all" button above.
     if st.button("Show cost estimate for refreshing all explanations now",
                  key="admin_industries_refresh_all_estimate_btn", disabled=bool(_ind_reason)):
         st.session_state["_industries_refresh_all_pending"] = True
@@ -35330,13 +35332,14 @@ def _render_industries_admin_test_panel():
         _ind_refresh_count = sum(
             1 for key in industries_config.INDUSTRIES_BY_KEY if industries_ai_engine.has_label_anywhere(key)
         )
-        _ind_refresh_est_cost = industries_ai_engine.estimate_admin_refresh_all_cost_usd(_ind_refresh_count)
+        _ind_refresh_est_cost = industries_ai_engine.estimate_admin_refresh_all_batch_cost_usd(_ind_refresh_count)
         st.warning(
             f"{_ind_refresh_count} industries with a label in at least one universe - worst-case "
-            f"cost estimate: ${_ind_refresh_est_cost:.2f} (the run still stops at the "
-            f"${industries_ai_engine.INDUSTRIES_MONTHLY_CAP_USD:.2f}/month cap regardless - this month "
-            f"so far: ${industries_ai_engine.cost_this_month_usd():.4f}). Confirm to actually refresh "
-            "every one of them."
+            f"cost estimate: ${_ind_refresh_est_cost:.2f} at the Batches API's own half price (the run "
+            f"still stops at the ${industries_ai_engine.INDUSTRIES_MONTHLY_CAP_USD:.2f}/month cap "
+            f"regardless - this month so far: ${industries_ai_engine.cost_this_month_usd():.4f}). Confirm "
+            "to submit an overnight batch covering every one of them - results appear on the next "
+            "nightly run, not immediately."
         )
         if st.button("Confirm and refresh all explanations now", key="admin_industries_refresh_all_confirm_btn",
                      disabled=bool(_ind_reason)):
@@ -35345,7 +35348,7 @@ def _render_industries_admin_test_panel():
             elif _industries_admin_refusal_reason():
                 st.warning(_industries_admin_refusal_reason())
             else:
-                with st.spinner(f"Refreshing explanations for {_ind_refresh_count} industries..."):
+                with st.spinner(f"Submitting an overnight batch for {_ind_refresh_count} industries..."):
                     st.session_state["_industries_admin_refresh_all_result"] = (
                         _run_industries_admin_refresh_all_explanations()
                     )
@@ -35353,14 +35356,13 @@ def _render_industries_admin_test_panel():
 
     _ind_refresh_all_result = st.session_state.get("_industries_admin_refresh_all_result")
     if _ind_refresh_all_result:
-        st.caption(f"Last 'refresh all' run: {_ind_refresh_all_result['run_at_utc']} UTC")
-        for key, res in _ind_refresh_all_result["results"].items():
-            if res.get("ok"):
-                st.success(f"{key}: OK")
-                for line in res.get("driver_log", []):
-                    st.caption(f"- {line}")
-            else:
-                st.error(f"{key}: {res.get('error')}")
+        st.caption(f"Last 'refresh all' submission: {_ind_refresh_all_result['run_at_utc']} UTC")
+        if _ind_refresh_all_result.get("batch_id"):
+            st.success(f"Batch {_ind_refresh_all_result['batch_id']} submitted - results will appear on "
+                       "the next nightly run.")
+        else:
+            st.warning("Not submitted - a batch may already be in flight, or the monthly cap is reached. "
+                      "See the server log for the exact reason.")
 
     if _calc_result:
         st.download_button(

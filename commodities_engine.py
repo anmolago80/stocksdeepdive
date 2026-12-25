@@ -5,12 +5,15 @@ TASK 105 (Director-directed, 18 Dec 2026) - the Commodities tab's own
 engine: nightly price fetch (Yahoo futures/proxy tickers), the
 producers-basket index, commodity headline fetch+filter, and the
 AI driver/label refresh (Batch API, validated through driver_engine.py,
-cost-capped) - scheduled MONTHLY since TASK 105E (Director-directed,
-24 Dec 2026, GLOBAL RULE), with an independent big-move "early"
-refresh track unchanged by that move. commodities_render.py/app.py
-never call Yahoo, yfinance, a news fetcher or the AI directly - every
-live call in the whole feature lives here, so a page visit is always
-read-only against commodities_store.py.
+cost-capped) - refreshed only when something actually changed since
+TASK 115A (Director-directed, 25 Dec 2026, Part A: label changed,
+price moved >=15%, the write-up is >=90 days stale, or there is no
+write-up yet - see refresh_trigger() below; replaces the old monthly-
+all-commodities + weekly-big-move dual-track cadence TASK 105E built).
+commodities_render.py/app.py never call Yahoo, yfinance, a news
+fetcher or the AI directly - every live call in the whole feature
+lives here, so a page visit is always read-only against commodities_
+store.py.
 
 Failure isolation: every function that loops over commodities (fetch_
 all_commodity_prices, run_weekly_refresh) catches per-commodity and
@@ -36,7 +39,6 @@ import scan_store
 COMMODITIES_MONTHLY_CAP_USD = 2.00
 MAX_HEADLINES_PER_REFRESH = 30
 HEADLINE_WINDOW_DAYS = 30
-WEEKLY_MOVE_EARLY_REFRESH_PCT = 0.10
 # TASK 105C (Director-directed, 24 Dec 2026, live evidence: Thermal coal's
 # futures ticker (MTF=F) stopped updating - the page kept showing its last
 # known price/1m/1y figures as if current, with the chart line itself
@@ -503,126 +505,169 @@ def _most_recent_saturday_2300_utc(now):
 
 
 def _most_recent_month_start_utc(now):
-    """TASK 105E (Director-directed, 24 Dec 2026, GLOBAL RULE): the
-    scheduled AI write-up now runs once a month, on the 1st of each
-    UTC calendar month, as one Batches API submission covering every
-    commodity - replacing the old weekly Saturday-23:00-UTC checkpoint
-    (_most_recent_saturday_2300_utc() above, kept only because a prior
-    task's own docstring/comment still refers to it by name; no other
-    caller uses it anymore). day=1 always exists in every month, so
-    this needs no weekday arithmetic the way the Saturday checkpoint
-    did."""
+    """Kept only because scheduler_engine.py's own docstring/comment
+    elsewhere still refers to this helper by name, and it is harmless
+    to leave in place - TASK 115A (Director-directed, 25 Dec 2026,
+    Part A) RETIRES this as a cadence boundary: neither refresh_
+    trigger() below nor industries_ai_engine.refresh_trigger() reads
+    it any more (the old monthly-all-commodities checkpoint TASK 105E
+    introduced it for is itself what Part A replaces). day=1 always
+    exists in every month, so this needs no weekday arithmetic the way
+    _most_recent_saturday_2300_utc() above does."""
     return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
-EARLY_REFRESH_MIN_DAYS = 3
-# TASK 105E (Director-directed, 24 Dec 2026, GLOBAL RULE): renamed from
-# MAX_REFRESH_ATTEMPTS_PER_KIND_PER_WEEK now that the scheduled track's
-# own checkpoint is monthly, not weekly - the value (3: 1 original + up
-# to 2 retries, TASK 105B item 4) and every retry semantic are unchanged.
-MAX_REFRESH_ATTEMPTS_PER_KIND_PER_CHECKPOINT = 3
+# TASK 115A (Director-directed, 25 Dec 2026, Part A): REPLACES the old
+# monthly-all ("scheduled") + >=10%-weekly-move ("early") dual-track
+# cadence above (refresh_kind_due()/should_refresh_now(), WEEKLY_MOVE_
+# EARLY_REFRESH_PCT, EARLY_REFRESH_MIN_DAYS, MAX_REFRESH_ATTEMPTS_PER_
+# KIND_PER_CHECKPOINT - all removed) with ONE unified rule: a commodity
+# gets an AI write-up in the next overnight batch only when (a) its
+# label changed since its last write-up; (b) its price moved >=
+# COMMODITY_MOVE_TRIGGER_PCT since its last write-up; (c) its last
+# write-up is >=WRITEUP_STALE_DAYS days old; or (d) it has no write-up
+# yet. Otherwise no AI call - see refresh_trigger() below.
+#
+# Judgment call (documented per the task's own instruction, pinned by
+# tests/test_director_task115a_trigger_refresh.py): the old EARLY_
+# REFRESH_MIN_DAYS=3 cooldown was scoped ONLY to the now-retired
+# "early" track itself (it never applied to the old "scheduled" track
+# at all) - there was never a GENERAL "don't refresh more than once
+# every N days regardless of reason" pacing cooldown for commodities
+# the way industries_ai_engine.REFRESH_MIN_DAYS_BETWEEN (7 days) is.
+# So no new blanket cooldown is introduced here: if trigger (a)/(b)/
+# (d) genuinely fires again within days of the last write-up, it fires
+# - commodities' own retry-exhaustion safety rail below (MAX_REFRESH_
+# ATTEMPTS_PER_WEEK, a trailing 7-day window) is the only pacing limit
+# left, and it only ever engages after a FAILED attempt, never a
+# succeeded one. Industries' own pre-existing REFRESH_MIN_DAYS_BETWEEN
+# is kept UNCHANGED (see industries_ai_engine.refresh_trigger()) -
+# that general safety cap predates and is independent of the old
+# monthly-all/weekly-early cadence this task replaces, so it stays a
+# separate pacing/retry-safety concern, exactly as the task's own
+# framing distinguishes "is a fresh write-up substantively due" from
+# "pacing/retry safety".
+COMMODITY_MOVE_TRIGGER_PCT = 0.15
+WRITEUP_STALE_DAYS = 90
+# TASK 115A: same value (1 original + up to 2 retries) and same
+# "attempts of either outcome, ok or not, in a trailing window" shape
+# as the old MAX_REFRESH_ATTEMPTS_PER_KIND_PER_CHECKPOINT, just keyed
+# to a rolling 7-day window (there is no more monthly checkpoint to
+# key it to) rather than "since the current checkpoint" - the exact
+# same rolling-week shape industries_ai_engine.MAX_REFRESH_ATTEMPTS_
+# PER_WEEK already uses.
+MAX_REFRESH_ATTEMPTS_PER_WEEK = 3
+# TASK 115A: every (a)-(d) trigger below is recorded under this ONE
+# kind ("auto" - there is no more "scheduled" vs "early" distinction
+# to track independently). "manual" (the Admin Dashboard's single-key
+# test) and "manual_batch" (the Admin Dashboard's "Refresh all
+# commodities now" batch submission, see submit_admin_refresh_all_
+# batch() below) are recorded under their OWN kinds, so neither ever
+# counts toward, resets, or blocks this real cadence - same invariant
+# the old two-kind design already relied on.
+AUTO_REFRESH_KIND = "auto"
 
 
-def _retries_exhausted(key, kind, checkpoint):
-    return (store.refresh_attempt_count_since(key, kind, checkpoint.isoformat())
-            >= MAX_REFRESH_ATTEMPTS_PER_KIND_PER_CHECKPOINT)
+def _retries_exhausted(key, now):
+    since = (now - datetime.timedelta(days=7)).isoformat()
+    return store.refresh_attempt_count_since(key, AUTO_REFRESH_KIND, since) >= MAX_REFRESH_ATTEMPTS_PER_WEEK
 
 
-def refresh_kind_due(key, now=None):
-    """Which refresh track (if any) is due for `key` right now -
-    "scheduled", "early", or None. Two INDEPENDENT cadence tracks,
-    each checked against its OWN most recent refresh of that EXACT
-    kind via store.last_refresh_run_by_kind() - never against
-    "whatever refreshed last, of either kind" (TASK 105 Director fix,
-    19 Dec 2026, item 2 ROUND 2: the real nightly job ticks once daily
-    at a fixed hour, 02:00 UTC - so the normal scheduled refresh always
-    lands a few hours AFTER the checkpoint it was triggered by, never
-    before it. Conflating "last refresh of either kind" with "last
-    SCHEDULED refresh" made the early-refresh path permanently
-    unreachable under that real schedule - last_at from a scheduled
-    refresh is always > checkpoint, never <. It also meant an early
-    refresh mid-cycle would wrongly reset the clock the NEXT cycle's
-    own scheduled refresh measured a floor from. Tracking each kind's
-    own last-occurrence separately, and comparing each only to the
-    checkpoint boundary - never a rolling N-day floor for the
-    scheduled track - fixes both at once: checkpoints are themselves
-    periodic, so "no SCHEDULED refresh since the current checkpoint"
-    IS that track's own "at most once per checkpoint" invariant, with
-    no separate day-count needed.)
+def refresh_trigger(key, now=None):
+    """Which of the Director's 4 triggers fires for `key` right now -
+    "label_change" (a), "big_move" (b), "safety_net" (c, the >=90-day
+    staleness backstop), "first_writeup" (d), or None if nothing
+    qualifies (TASK 115A, Part A item 1 - replaces refresh_kind_due()).
 
-    1. Scheduled (TASK 105E, Director-directed, 24 Dec 2026, GLOBAL
-       RULE: now MONTHLY, not weekly): due when no SCHEDULED refresh
-       has happened since the current "1st of the month, 00:00 UTC"
-       checkpoint (_most_recent_month_start_utc()). Checked first and
-       takes priority over the early path.
-    2. Early (after a big move): due when the weekly move is >=10%
-       AND at least EARLY_REFRESH_MIN_DAYS days have passed since this
-       commodity's own most recent refresh of EITHER governed kind
-       (never right on the heels of one) AND no EARLY refresh has
-       happened yet since the current monthly checkpoint (so a second
-       big move the same month doesn't fire a second one - the next
-       month's scheduled refresh, or a fresh checkpoint's own early
-       allowance, still covers it). This track's own threshold/
-       cooldown/cap are completely unchanged by the GLOBAL RULE - only
-       the SCHEDULED track's own checkpoint period moved from weekly
-       to monthly.
-
-    An Admin Dashboard "Run commentary test" refresh (kind="manual")
-    is recorded under neither track, by construction, so it can never
-    count toward, reset, or block either real cadence.
-
-    TASK 105B (Director-directed, urgent, item 4): a FAILED attempt of
-    either kind (ok=False - a bad response, a rejected validation, a
-    batch error, etc.) never counts as "done" for that checkpoint by
-    itself - it retries on the next daily tick, up to MAX_REFRESH_
-    ATTEMPTS_PER_KIND_PER_CHECKPOINT (1 original + 2 retries) total
-    attempts of that kind since the current checkpoint. This check
-    runs FIRST, ahead of (and bypassing the cooldown/threshold gates
-    of) the normal "is a fresh refresh due" logic below - a retry
-    resumes an already-decided-due refresh that simply hasn't
-    succeeded yet, so it is never re-gated by the early track's own
-    3-day cooldown or >=10% move threshold, which only decide whether
-    to START a new early refresh in the first place. Once retries are
-    exhausted for a kind, that track is done (fails or not) until the
-    next checkpoint.
+    TASK 105B's own retry fix is preserved in spirit: a FAILED attempt
+    is never written to the commentary row (save_commentary_attempt()
+    leaves label_snapshot/price_level_snapshot/last_good_at untouched
+    on failure), so simply re-running this same comparison on the next
+    tick naturally reproduces the SAME trigger reason again, with no
+    separate "what was it last time" bookkeeping needed - the ONLY
+    extra gate here is the retry-exhaustion safety rail (MAX_REFRESH_
+    ATTEMPTS_PER_WEEK attempts, ok or not, in a trailing 7-day window),
+    which stops a persistently-REJECTED output from retrying forever.
+    It only ever engages when the LAST attempt was itself a failure -
+    a run of genuinely separate successful triggers within the same
+    7 days is never blocked by it.
 
     Either result only decides WHETHER to attempt a refresh - the
     monthly cost cap is checked separately by the caller before any
     AI call actually happens."""
     now = now or _now()
-    checkpoint = _most_recent_month_start_utc(now)
-
-    for kind in ("scheduled", "early"):
-        last = store.last_refresh_run_by_kind(key, kind)
-        if (last is not None and datetime.datetime.fromisoformat(last["at"]) >= checkpoint
-                and not last["ok"] and not _retries_exhausted(key, kind, checkpoint)):
-            return kind
-
-    scheduled_last = store.last_refresh_run_by_kind(key, "scheduled")
-    if scheduled_last is None or datetime.datetime.fromisoformat(scheduled_last["at"]) < checkpoint:
-        return "scheduled"
-
-    early_last = store.last_refresh_run_by_kind(key, "early")
-    if early_last is not None and datetime.datetime.fromisoformat(early_last["at"]) >= checkpoint:
+    last = store.last_refresh_run_by_kind(key, AUTO_REFRESH_KIND)
+    if last is not None and not last["ok"] and _retries_exhausted(key, now):
         return None
 
-    last_ats = [datetime.datetime.fromisoformat(r["at"]) for r in (scheduled_last, early_last) if r is not None]
-    last_at = max(last_ats)
-    if (now - last_at) < datetime.timedelta(days=EARLY_REFRESH_MIN_DAYS):
-        return None
+    commentary = store.get_commentary(key)
+    if commentary is None:
+        return "first_writeup"
 
-    if weekly_move_pct(key) >= WEEKLY_MOVE_EARLY_REFRESH_PCT:
-        return "early"
+    label_state = store.get_label_state(key)
+    current_label = label_state.get("label")
+    snapshot_label = commentary.get("label_snapshot")
+    # A missing snapshot (a pre-TASK-115A write-up not yet backfilled -
+    # see backfill_commentary_snapshot()) means (a)/(b) simply aren't
+    # evaluable yet for this row this tick, rather than wrongly firing
+    # on a "change" from "unknown" - (c)/(d) are unaffected either way.
+    if snapshot_label is not None and current_label != snapshot_label:
+        return "label_change"
+
+    if snapshot_label is not None:
+        stats = price_stats(key, now=now)
+        snapshot_price = commentary.get("price_level_snapshot")
+        if stats.get("available") and snapshot_price:
+            # round() avoids a plain division's own float round-off
+            # landing just under an exact-looking threshold (e.g.
+            # 46.0/40.0 - 1 == 0.1499999999999999 in real float64,
+            # not 0.15) - 6 decimal places is far finer than the
+            # 15% threshold itself ever needs to care about.
+            move = round(abs(stats["latest_price"] / snapshot_price - 1), 6)
+            if move >= COMMODITY_MOVE_TRIGGER_PCT:
+                return "big_move"
+
+    last_good_at = commentary.get("last_good_at")
+    if last_good_at:
+        age_days = (now - datetime.datetime.fromisoformat(last_good_at)).days
+        if age_days >= WRITEUP_STALE_DAYS:
+            return "safety_net"
     return None
 
 
 def should_refresh_now(key, now=None):
-    """True iff refresh_kind_due() says either cadence track is due.
-    Kept for any caller that only needs a bool; the real submission
-    path (submit_commodities_batch()) calls refresh_kind_due()
-    directly so it knows which kind to record once the refresh is
-    actually ingested."""
-    return refresh_kind_due(key, now=now) is not None
+    """True iff refresh_trigger() says a fresh write-up is due. Kept
+    for any caller that only needs a bool (TASK 115A: now backed by
+    refresh_trigger() rather than the retired refresh_kind_due())."""
+    return refresh_trigger(key, now=now) is not None
+
+
+def backfill_missing_commentary_snapshots(now=None, log=print):
+    """TASK 115A one-off migration step: for every commodity that
+    already has commentary text (get_commentary(key) is not None) but
+    predates label_snapshot/price_level_snapshot, backfills BOTH to
+    its CURRENT label/price right now - "no snapshot yet" is treated
+    as "can't evaluate trigger (b) until the next real write-up
+    establishes one", never as a reason to force that pre-existing
+    item into the one-off "no write-up at all" batch (trigger (d),
+    which only ever fires for a commodity with NO commentary row at
+    all). Idempotent (commodities_store.backfill_commentary_snapshot()
+    only ever writes once per row - see its own docstring), so this is
+    safely called every tick from submit_commodities_batch() rather
+    than needing its own "has this run yet" flag."""
+    for commodity in cc.COMMODITIES:
+        key = commodity["key"]
+        commentary = store.get_commentary(key)
+        if commentary is None:
+            continue
+        if commentary.get("label_snapshot") is not None or commentary.get("price_level_snapshot") is not None:
+            continue
+        label_state = store.get_label_state(key)
+        stats = price_stats(key, now=now)
+        price = stats.get("latest_price") if stats.get("available") else None
+        store.backfill_commentary_snapshot(key, label_state.get("label"), price)
+        log(f"[commodities] {key}: backfilled label/price snapshot "
+            f"(label={label_state.get('label')!r}, price={price!r})")
 
 
 # ----------------------------------------------------------------------
@@ -912,13 +957,15 @@ def run_commodity_refresh(key, now=None, log=print):
 
 def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None, kind=None, stop_reason=None, log=print):
     """Shared by run_commodity_refresh() (synchronous, always kind=
-    "manual") and the Batch ingest path (kind="scheduled"/"early",
-    read back from the snapshotted ctx - see poll_and_ingest_
-    commodities_batch()) - parses, validates and persists one
-    commodity's AI text. Never raises. `kind` is recorded on every
-    commodities_refresh_runs row this call writes, so refresh_kind_
-    due()'s two cadence tracks stay accurate regardless of how this
-    refresh succeeded or failed.
+    "manual"), submit_admin_refresh_all_batch() (kind="manual_batch")
+    and the real nightly Batch ingest path (kind="auto", read back
+    from the snapshotted ctx - see poll_and_ingest_commodities_
+    batch()) - parses, validates and persists one commodity's AI
+    text. Never raises. `kind` is recorded on every commodities_
+    refresh_runs row this call writes, so refresh_trigger()'s own
+    retry-exhaustion safety rail (which only ever reads kind="auto"
+    rows) stays accurate regardless of how this refresh succeeded or
+    failed, and regardless of which path triggered it.
 
     TASK 105B (Director-directed, urgent, items 1 and 3): every
     rejection is logged with its reason, one line, so a silent string
@@ -969,10 +1016,24 @@ def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None, kind=None, stop_reas
     store.save_label_state(key, new_label_state)
     store.save_headlines(key, ctx["headlines"])
     store.log_changes(key, driver_log + label_log)
+    # TASK 115A (Part A item 1): "store with each write-up: label,
+    # price/fund level, date" - date is last_good_at (set by
+    # save_commentary_attempt() itself). The label snapshot is the
+    # FRESH label just decided above (new_label_state), not whatever
+    # ctx["label_state"] was before this refresh - refresh_trigger()'s
+    # own trigger (a) compares the NEXT write-up's current label
+    # against THIS snapshot, so it must reflect what this write-up
+    # actually ends with. The price snapshot is ctx["stats"]'s own
+    # latest_price - the SAME snapshotted price the AI was actually
+    # shown (never a live re-read at some later ingest time), per this
+    # module's own "validate/merge against the same facts the model
+    # actually saw" convention.
     store.save_commentary_attempt(key, True, good_fields={
         "summary": ai_output["summary"], "what_changed": ai_output["what_changed"],
         "card_tailwind": ai_output["card_tailwind"], "card_headwind": ai_output["card_headwind"],
         "what_would_change": ai_output["what_would_change"],
+        "label_snapshot": new_label_state.get("label"),
+        "price_level_snapshot": ctx["stats"].get("latest_price") if ctx["stats"].get("available") else None,
     })
     store.record_refresh_run(key, True, headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,
                               model=ai_client.COMMODITIES_MODEL, kind=kind)
@@ -1002,19 +1063,25 @@ def submit_commodities_batch(now=None, log=print):
     """Phase 2 of the nightly job (called only when poll_and_ingest_
     commodities_batch() found nothing in flight - never both submit
     AND have a batch pending, same one-batch-at-a-time invariant
-    top100_engine.submit_nightly_batch() itself follows). Builds ONE
-    real Batches API request per commodity that should_refresh_now()
-    says is due, submits them as a SINGLE Batches API call (client.
-    messages.batches.create()), and persists batch_id + a snapshot of
-    each commodity's own build_refresh_context() (so poll_and_ingest_
-    commodities_batch() validates/merges against the SAME facts the
-    model actually saw, not whatever the store holds by the time the
-    batch happens to finish). Returns the submitted batch's id, or
-    None if there was nothing due, the monthly cap is already reached,
-    or a batch is already in flight."""
+    top100_engine.submit_nightly_batch() itself follows). Backfills any
+    pre-TASK-115A commentary row's missing label/price snapshot first
+    (cheap, idempotent), then builds ONE real Batches API request per
+    commodity refresh_trigger() says is due, submits them as a SINGLE
+    Batches API call (client.messages.batches.create()), and persists
+    batch_id + a snapshot of each commodity's own build_refresh_
+    context() (so poll_and_ingest_commodities_batch() validates/merges
+    against the SAME facts the model actually saw, not whatever the
+    store holds by the time the batch happens to finish). Returns the
+    submitted batch's id, or None if there was nothing due, the
+    monthly cap is already reached, or a batch is already in flight.
+
+    TASK 115A (Part A item 4): logs one line with the exact counts of
+    WHY each commodity did or didn't qualify this tick - "N label
+    change, M big move, K safety net, J first write-up, U skipped" -
+    regardless of whether anything ends up actually submitted."""
     now = now or _now()
     if not ai_live():
-        log("[commodities] COMMODITIES_AI_LIVE is unset - no scheduled/early AI calls")
+        log("[commodities] COMMODITIES_AI_LIVE is unset - no automatic AI calls")
         return None
     if store.get_batch_state() is not None:
         log("[commodities] a batch is already in flight - not submitting a second one")
@@ -1023,16 +1090,25 @@ def submit_commodities_batch(now=None, log=print):
         log(f"[commodities] monthly cap (${COMMODITIES_MONTHLY_CAP_USD:.2f}) reached - not submitting")
         return None
 
+    backfill_missing_commentary_snapshots(now=now, log=log)
+
+    counts = {"label_change": 0, "big_move": 0, "safety_net": 0, "first_writeup": 0, "skipped": 0}
     contexts_by_key = {}
     for commodity in cc.COMMODITIES:
         key = commodity["key"]
-        kind = refresh_kind_due(key, now=now)
-        if kind is None:
+        trigger = refresh_trigger(key, now=now)
+        if trigger is None:
+            counts["skipped"] += 1
             continue
+        counts[trigger] += 1
         ctx = build_refresh_context(key, now=now)
         if ctx is not None:
-            ctx["refresh_kind"] = kind
+            ctx["refresh_kind"] = AUTO_REFRESH_KIND
+            ctx["refresh_trigger"] = trigger
             contexts_by_key[key] = ctx
+    log(f"[commodities] {counts['label_change']} label change, {counts['big_move']} big move, "
+        f"{counts['safety_net']} safety net, {counts['first_writeup']} first write-up, "
+        f"{counts['skipped']} skipped")
     if not contexts_by_key:
         log("[commodities] nothing due for a refresh this tick")
         return None
@@ -1119,6 +1195,7 @@ def poll_and_ingest_commodities_batch(log=print, now=None):
         return None
 
     ingested, failed = [], []
+    total_cost_usd = 0.0
     try:
         for result in client.messages.batches.results(state["batch_id"]):
             key = result.custom_id
@@ -1149,6 +1226,7 @@ def poll_and_ingest_commodities_batch(log=print, now=None):
             cost_usd = ai_client.estimate_cost_usd(
                 ai_client.COMMODITIES_MODEL, getattr(msg.usage, "input_tokens", 0),
                 getattr(msg.usage, "output_tokens", 0), batch=True)
+            total_cost_usd += cost_usd
             try:
                 ai_usage_store.record_usage(
                     ai_gate.owner_email(), "commodities", ai_client.COMMODITIES_MODEL,
@@ -1166,7 +1244,13 @@ def poll_and_ingest_commodities_batch(log=print, now=None):
             (ingested if outcome.get("ok") else failed).append(key)
     finally:
         store.clear_batch_state()
-    log(f"[commodities] batch {state['batch_id']} ingested: {len(ingested)} ok, {len(failed)} failed")
+    # TASK 115A (Part A item 2): "log the actual cost" for the one-off
+    # start batch (every first-write-up item) applies equally to every
+    # batch this function ever ingests - total_cost_usd is the sum of
+    # each result's own real Batches-API-priced cost_usd, never an
+    # estimate.
+    log(f"[commodities] batch {state['batch_id']} ingested: {len(ingested)} ok, {len(failed)} failed, "
+        f"actual cost ${total_cost_usd:.4f}")
     return {"ingested": ingested, "failed": failed}
 
 
@@ -1203,12 +1287,13 @@ def run_weekly_refresh(now=None, log=print):
     """A synchronous, manual/fallback per-commodity refresh loop - NOT
     the real scheduled path (run_nightly_job() uses the Batches API
     pipeline, submit_commodities_batch()/poll_and_ingest_commodities_
-    batch(), for that). Every commodity should_refresh_now() says is
-    due gets a refresh via run_commodity_refresh() (which always
-    records kind="manual" - see that function's own docstring), so
-    using this instead of the real pipeline never confuses refresh_
-    kind_due()'s own "scheduled"/"early" cadence tracking. Isolated so
-    a single bad response never blocks its siblings."""
+    batch(), for that). Every commodity should_refresh_now() (TASK
+    115A: backed by refresh_trigger()) says is due gets a refresh via
+    run_commodity_refresh() (which always records kind="manual" - see
+    that function's own docstring), so using this instead of the real
+    pipeline never confuses refresh_trigger()'s own retry-exhaustion
+    tracking (kind="auto" only). Isolated so a single bad response
+    never blocks its siblings."""
     now = now or _now()
     results = {}
     for commodity in cc.COMMODITIES:
@@ -1221,3 +1306,93 @@ def run_weekly_refresh(now=None, log=print):
             log(f"[commodities] {key} refresh raised unexpectedly: {e}")
             results[key] = {"ok": False, "error": str(e)}
     return results
+
+
+def estimate_admin_refresh_all_batch_cost_usd(num_commodities):
+    """Worst-case total $ for submit_admin_refresh_all_batch() below,
+    at the Batches API's own HALF-price rate (estimate_cost_usd(...,
+    batch=True)) - unlike estimate_admin_refresh_all_cost_usd() above
+    (the FULL synchronous rate run_commodity_refresh() itself pays),
+    since TASK 115A (Part A item 3) moves the Admin Dashboard's
+    "Refresh all commodities now" button from that synchronous loop to
+    a real overnight batch submission."""
+    per_call = ai_client.estimate_cost_usd(
+        ai_client.COMMODITIES_MODEL, ESTIMATED_MAX_INPUT_TOKENS_PER_CALL,
+        ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL, batch=True,
+    )
+    return per_call * max(0, int(num_commodities or 0))
+
+
+def submit_admin_refresh_all_batch(now=None, log=print):
+    """TASK 115A (Part A item 3): the Admin Dashboard's "Refresh all
+    commodities now" button - submits ONE overnight Batches API batch
+    covering EVERY configured commodity (an explicit owner override,
+    unlike submit_commodities_batch()'s own refresh_trigger()-gated
+    selection - the owner asked for every commodity, not just the
+    ones that qualify tonight), at the Batches API's own half price,
+    with results ingested on the NEXT run of poll_and_ingest_
+    commodities_batch() (the same nightly job polls whatever batch is
+    in flight, whoever submitted it). Recorded under kind=
+    "manual_batch" - never COUNTS toward, resets, or blocks the real
+    "auto" cadence refresh_trigger() reads back, same invariant as
+    "manual" (run_commodity_refresh()). Still enforced by under_
+    monthly_cap() and the "one batch at a time" invariant. Returns the
+    submitted batch's id, or None if a batch is already in flight, the
+    cap is already reached, or the anthropic package is unavailable.
+    Deliberately does NOT check ai_live() - same reasoning as run_
+    commodity_refresh()'s own docstring: this is an explicit owner
+    action, not a scheduled one."""
+    now = now or _now()
+    if store.get_batch_state() is not None:
+        log("[commodities] a batch is already in flight - not submitting a second one")
+        return None
+    if not under_monthly_cap():
+        log(f"[commodities] monthly cap (${COMMODITIES_MONTHLY_CAP_USD:.2f}) reached - not submitting")
+        return None
+
+    contexts_by_key = {}
+    for commodity in cc.COMMODITIES:
+        key = commodity["key"]
+        ctx = build_refresh_context(key, now=now)
+        if ctx is not None:
+            ctx["refresh_kind"] = "manual_batch"
+            contexts_by_key[key] = ctx
+    if not contexts_by_key:
+        log("[commodities] 'refresh all now': no commodities to submit")
+        return None
+
+    try:
+        import anthropic
+        from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
+        from anthropic.types.messages.batch_create_params import Request
+    except Exception as e:
+        log(f"[commodities] anthropic package unavailable - cannot submit batch: {e}")
+        return None
+
+    requests = [
+        Request(custom_id=key, params=MessageCreateParamsNonStreaming(**_batch_request_params(ctx)))
+        for key, ctx in contexts_by_key.items()
+    ]
+    try:
+        client = anthropic.Anthropic()
+        batch = client.with_options(max_retries=0).messages.batches.create(requests=requests)
+    except Exception as e:
+        try:
+            import ai_auth_state
+            status = ai_auth_state.auth_error_status(e)
+            if status is not None:
+                ai_auth_state.record_failure("commodities_submit", status, log=log)
+        except Exception:
+            pass
+        log(f"[commodities] 'refresh all now' batch submission failed: {e}")
+        return None
+    try:
+        import ai_auth_state
+        ai_auth_state.record_success(log=log)
+    except Exception:
+        pass
+
+    store.save_batch_state(batch.id, contexts_by_key)
+    log(f"[commodities] 'refresh all now' submitted batch {batch.id} covering "
+        f"{len(contexts_by_key)} commodities: {', '.join(contexts_by_key.keys())}")
+    return batch.id

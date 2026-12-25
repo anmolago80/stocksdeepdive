@@ -2,9 +2,20 @@
 TASK 105 (Director-directed, 18 Dec 2026) - commodities_engine.py:
 price fetch/failure isolation, price_stats()'s "Price not available"
 rule, the producers basket, the commodity-specific headline filter
-(never portfolio_news_engine's company filter), refresh cadence
-(weekly + the 10% early-refresh rule), the $2/month cost cap, and the
-full refresh pipeline's JSON validation / "keep last good text" rule.
+(never portfolio_news_engine's company filter), refresh cadence, the
+$2/month cost cap, and the full refresh pipeline's JSON validation /
+"keep last good text" rule.
+
+PART 7 UPDATED by TASK 115A (Director-directed, 25 Dec 2026, Part A,
+deliberate/documented, not a silent workaround): the old monthly-all/
+weekly-10%-move dual-track cadence (refresh_kind_due()) this PART
+originally covered is RETIRED, replaced by refresh_trigger()'s own
+unified label-change/big-move(>=15%)/90-day-staleness/first-write-up
+rule - see tests/test_director_task115a_trigger_refresh.py for full
+new-cadence coverage. PART 7 below re-pins the one piece of this
+file's own original narrative still meaningfully true under the new
+rule (a "manual" admin-test run never counts toward, resets, or
+blocks the real cadence) against the new mechanism.
 
 A page visit never calls Yahoo, news or the AI: every test below
 mocks yfinance/portfolio_news_engine/ai_client directly, confirming
@@ -252,33 +263,20 @@ check("[6e] every returned headline has a stable h1..hN id, no gaps/dupes",
 
 
 # ======================================================================
-# PART 7: refresh cadence - refresh_kind_due()/should_refresh_now(),
-# TASK 105 Director fix (19 Dec 2026, item 2, ROUND 2).
-#
-# ROOT CAUSE of the round-1 fix's own bug: the real nightly job ticks
-# once daily at a fixed hour (02:00 UTC), so the normal SCHEDULED
-# refresh always lands a few hours AFTER the Saturday 23:00 checkpoint
-# that triggered it (e.g. the checkpoint fires Sat 23:00, the job's
-# next tick is Sun 02:00) - never before it. Round 1's "no early
-# refresh since checkpoint" check compared against "last refresh of
-# EITHER kind", so right after that real scheduled refresh, last_at
-# (Sun 02:00) was ALWAYS > checkpoint (Sat 23:00) - permanently
-# blocking the early path, exactly as the Director's real-running
-# report found. It also meant an early refresh mid-week would reset
-# the clock a 7-day floor measured the FOLLOWING week's scheduled
-# refresh from, wrongly blocking that one too.
-#
-# Fix: track "scheduled" and "early" refreshes as two fully
-# independent kinds (commodities_store.record_refresh_run(..., kind=
-# ...)/last_refresh_run_by_kind()), each compared only to its OWN
-# most recent occurrence - never to "whichever kind refreshed last".
+# PART 7: refresh cadence - refresh_trigger()/should_refresh_now()
+# (TASK 115A, Director-directed, 25 Dec 2026, Part A - see tests/
+# test_director_task115a_trigger_refresh.py for full coverage of the
+# new unified label-change/big-move/staleness/first-write-up rule).
+# This PART re-pins the retry-on-next-tick mechanism (originally built
+# for the now-retired "scheduled"/"early" dual track, TASK 105 item 2
+# round 2) against the new single "auto" kind, plus the "manual"-is-
+# invisible-to-the-real-cadence invariant that fix also relied on.
 # These tests seed real rows via direct SQL (same `_conn()` precedent
-# tests/test_top100_request_blank.py's own date-aging check uses)
-# so each scenario's "at" timestamp is exactly under test control,
-# simulating the REAL schedule: scheduled refreshes land at 02:00 UTC
-# Sunday, a few hours after the Saturday 23:00 checkpoint.
+# tests/test_top100_request_blank.py's own date-aging check uses) so
+# each scenario's "at" timestamp is exactly under test control -
+# store.record_refresh_run() itself always stamps the real wall clock.
 # ======================================================================
-print("PART 7: refresh_kind_due() / should_refresh_now()")
+print("PART 7: refresh_trigger() / should_refresh_now()")
 
 
 def _seed_refresh_run(key, at, kind, ok=True):
@@ -289,74 +287,51 @@ def _seed_refresh_run(key, at, kind, ok=True):
         )
 
 
-check("[7a] a commodity that has never been refreshed is always due (as 'scheduled')",
-      ce.refresh_kind_due("aluminium", now=datetime.datetime(2026, 12, 18, tzinfo=datetime.timezone.utc))
-      == "scheduled")
+_T7 = datetime.datetime(2026, 12, 6, 2, 0, tzinfo=datetime.timezone.utc)
 
-# Saturday 5 Dec 2026 23:00 UTC checkpoint -> the real job's next tick,
-# Sunday 6 Dec 02:00 UTC, runs the normal SCHEDULED refresh.
-_sched_sun = datetime.datetime(2026, 12, 6, 2, 0, tzinfo=datetime.timezone.utc)
-_seed_refresh_run("natural_gas", _sched_sun, "scheduled")
+check("[7a] a commodity that has never been refreshed (no commentary, no runs) is always "
+      "due, as 'first_writeup'",
+      ce.refresh_trigger("aluminium", now=_T7) == "first_writeup")
 
-with mock.patch.object(ce, "weekly_move_pct", return_value=0.12):
-    due_wed = ce.refresh_kind_due("natural_gas", now=_sched_sun + datetime.timedelta(days=3))
-check(f"[7b] a 12% move by Wednesday (3 days after the Sunday 02:00 scheduled refresh) fires the "
-      f"EARLY path - the round-1 bug made this permanently unreachable under the real schedule "
-      f"(scheduled_at > checkpoint, always) - got {due_wed!r}",
-      due_wed == "early")
-_seed_refresh_run("natural_gas", _sched_sun + datetime.timedelta(days=3), "early")
+_seed_refresh_run("natural_gas", _T7, ce.AUTO_REFRESH_KIND, ok=False)
+check("[7b] a FAILED 'auto' attempt still retries on the very next tick (never blocked for a "
+      "week) - natural_gas has no commentary yet, so 'first_writeup' still fires",
+      ce.refresh_trigger("natural_gas", now=_T7 + datetime.timedelta(hours=3)) == "first_writeup")
 
-with mock.patch.object(ce, "weekly_move_pct", return_value=0.12):
-    due_fri_same_week = ce.refresh_kind_due("natural_gas", now=_sched_sun + datetime.timedelta(days=5))
-check("[7c] another 12% move on Friday the SAME week (an early refresh already fired for this "
-      "checkpoint) is NOT due again",
-      due_fri_same_week is None)
+_seed_refresh_run("natural_gas", _T7 + datetime.timedelta(hours=3), ce.AUTO_REFRESH_KIND, ok=False)
+check("[7c] a second failed attempt (2 of 3 used) still retries",
+      ce.refresh_trigger("natural_gas", now=_T7 + datetime.timedelta(hours=6)) == "first_writeup")
 
-# A fresh commodity for the "1 day after" case, so it isn't polluted
-# by natural_gas's own early refresh above.
-_seed_refresh_run("thermal_coal", _sched_sun, "scheduled")
-with mock.patch.object(ce, "weekly_move_pct", return_value=0.12):
-    due_mon_1d = ce.refresh_kind_due("thermal_coal", now=_sched_sun + datetime.timedelta(days=1))
-check("[7d] a 12% move on Monday (only 1 day after the Sunday scheduled refresh) is NOT due yet - "
-      "the >=3-day floor on the early path is never bypassed",
-      due_mon_1d is None)
+_seed_refresh_run("natural_gas", _T7 + datetime.timedelta(hours=6), ce.AUTO_REFRESH_KIND, ok=False)
+check("[7d] a THIRD failed attempt in the same trailing 7-day window exhausts retries - no "
+      "longer due, even though nothing else has changed",
+      ce.refresh_trigger("natural_gas", now=_T7 + datetime.timedelta(hours=9)) is None)
 
-# TASK 105E (Director-directed, 24 Dec 2026, GLOBAL RULE) updated this
-# pair of fixtures: the scheduled checkpoint is now monthly (1st of
-# the month, 00:00 UTC), not weekly (Saturday 23:00 UTC) - Dec 6 and
-# Dec 13 both fall in the SAME December checkpoint now, so a +7-day
-# jump no longer crosses into a new checkpoint. Jumping into January
-# instead reproduces the exact same narrative (a scheduled refresh
-# still fires on the NEXT checkpoint after an early refresh happened
-# mid-cycle, and a second cycle's own big move still fires its own
-# early refresh) against the new monthly boundary.
-_next_sched_checkpoint = datetime.datetime(2027, 1, 6, 2, 0, tzinfo=datetime.timezone.utc)
-due_next_checkpoint = ce.refresh_kind_due("natural_gas", now=_next_sched_checkpoint)
-check(f"[7e] the NEXT monthly checkpoint's scheduled refresh still runs on schedule, even though an "
-      f"early refresh happened mid-cycle - a scheduled refresh is due whenever no SCHEDULED refresh "
-      f"has run since the current checkpoint, regardless of any early refresh - got {due_next_checkpoint!r}",
-      due_next_checkpoint == "scheduled")
+check("[7e] once 7 days pass since that 3rd failure, retries are no longer exhausted - due again",
+      ce.refresh_trigger("natural_gas", now=_T7 + datetime.timedelta(days=8)) == "first_writeup")
 
-# Two checkpoints in a row with big moves: one early refresh each.
-_seed_refresh_run("natural_gas", _next_sched_checkpoint, "scheduled")
-with mock.patch.object(ce, "weekly_move_pct", return_value=0.15):
-    due_checkpoint2_early = ce.refresh_kind_due(
-        "natural_gas", now=_next_sched_checkpoint + datetime.timedelta(days=3))
-check(f"[7f] a second checkpoint's own big move still fires its OWN early refresh (the previous "
-      f"checkpoint's early refresh is before the new checkpoint, so it doesn't block this one) - got "
-      f"{due_checkpoint2_early!r}",
-      due_checkpoint2_early == "early")
+# A fresh commodity for the "exhausted-but-recent" boundary, isolated
+# from natural_gas's own history above.
+_seed_refresh_run("thermal_coal", _T7, ce.AUTO_REFRESH_KIND, ok=False)
+_seed_refresh_run("thermal_coal", _T7 + datetime.timedelta(hours=1), ce.AUTO_REFRESH_KIND, ok=False)
+_seed_refresh_run("thermal_coal", _T7 + datetime.timedelta(hours=2), ce.AUTO_REFRESH_KIND, ok=False)
+check("[7f] thermal_coal: 3 failed attempts within hours of each other exhausts retries too - "
+      "not due",
+      ce.refresh_trigger("thermal_coal", now=_T7 + datetime.timedelta(hours=3)) is None)
 
-check("[7g] should_refresh_now() is a thin bool wrapper over refresh_kind_due()",
-      ce.should_refresh_now("thermal_coal", now=_sched_sun + datetime.timedelta(days=1)) is False
-      and ce.should_refresh_now("aluminium", now=datetime.datetime(2026, 12, 18, tzinfo=datetime.timezone.utc)) is True)
+check("[7g] should_refresh_now() is a thin bool wrapper over refresh_trigger()",
+      ce.should_refresh_now("thermal_coal", now=_T7 + datetime.timedelta(hours=3)) is False
+      and ce.should_refresh_now("aluminium", now=_T7) is True)
 
 # An Admin Dashboard "manual" test refresh must never count toward,
-# reset, or block either real cadence track.
-_seed_refresh_run("copper", _sched_sun, "manual")
-check("[7h] a 'manual' (admin-test) refresh row is invisible to refresh_kind_due() - copper is "
-      "still due as 'scheduled', exactly as if it had never been refreshed at all",
-      ce.refresh_kind_due("copper", now=_sched_sun + datetime.timedelta(hours=1)) == "scheduled")
+# reset, or block the real "auto" cadence.
+_seed_refresh_run("copper", _T7, "manual", ok=False)
+_seed_refresh_run("copper", _T7, "manual", ok=False)
+_seed_refresh_run("copper", _T7, "manual", ok=False)
+check("[7h] 3 'manual' (admin-test) failed runs are invisible to the real cadence's own "
+      "retry-exhaustion rail - copper is still due as 'first_writeup', exactly as if it had "
+      "never been refreshed at all",
+      ce.refresh_trigger("copper", now=_T7 + datetime.timedelta(hours=1)) == "first_writeup")
 
 
 # ======================================================================

@@ -3,10 +3,23 @@ TASK 109 (Director-directed, 24 Dec 2026) - Admin "run now" buttons for
 an early check: Commodities "Refresh all commodities now", Industries
 "Fill industry names now" (disk pass + capped Yahoo pass) and "Refresh
 explanations now". Owner-only, no change to any score, ranking, gate,
-selection, or any Top 200 tab - every new function below is additive,
-reusing the exact same manual-refresh functions (commodities_engine.
-run_commodity_refresh()/industries_ai_engine.run_industry_refresh())
-the existing 3/5-key admin tests already call.
+selection, or any Top 200 tab.
+
+UPDATED by TASK 115A (Director-directed, 25 Dec 2026, Part A item 3,
+deliberate/documented, not a silent workaround - see that task's own
+test file tests/test_director_task115a_trigger_refresh.py for full
+coverage of the new behaviour): "Refresh all commodities now"/"Refresh
+explanations now" no longer loop run_commodity_refresh()/run_industry_
+refresh() synchronously at the full price - they now submit ONE
+overnight Batches API batch each (commodities_engine.submit_admin_
+refresh_all_batch()/industries_ai_engine.submit_admin_refresh_all_
+batch()) at the Batches API's own half price, with results appearing
+on the NEXT nightly run, not immediately. PART 4's and PART 7's own
+assertions below are updated to match; every other PART is unaffected
+(those two buttons' per-item manual-refresh functions, run_commodity_
+refresh()/run_industry_refresh(), are themselves untouched and still
+used by the existing single/5-key "Run ... test" admin buttons this
+file's own PART 4a/4b and PART 7c/7d still cover).
 
 Run: PYTHONPATH=tests/_network_stub python3 tests/test_director_task109_admin_run_now.py
 """
@@ -120,22 +133,21 @@ with mock.patch.object(iae, "under_monthly_cap", return_value=False):
     check("[4b] run_industry_refresh() refuses once the monthly cap is reached",
           _result["ok"] is False and "cap" in (_result.get("error") or "").lower())
 
-# "Refresh all" loops call the SAME capped function per item, so once the
-# cap is reached, every subsequent call in the loop is refused too - no
-# separate cap-checking logic was added for the loop itself.
+# TASK 115A: "Refresh all" now submits ONE overnight batch via submit_
+# admin_refresh_all_batch(), which itself checks under_monthly_cap()
+# ONCE before building any context (same guard shape as the real
+# submit_commodities_batch()/submit_industries_batch() - see that
+# task's own test file) - so once the cap is reached, the whole
+# submission is refused (batch_id None), not refused "per item".
 with mock.patch.object(ce, "under_monthly_cap", return_value=False):
     _all_result = _app._run_commodities_admin_refresh_all()
-    check("[4c] 'Refresh all commodities now' refuses every commodity once the cap is reached",
-          all(not r.get("ok") for r in _all_result["results"].values())
-          and len(_all_result["results"]) == len(commodities_config.COMMODITIES))
+    check("[4c] 'Refresh all commodities now' submits nothing once the cap is reached",
+          _all_result["batch_id"] is None)
 
 with mock.patch.object(iae, "under_monthly_cap", return_value=False):
     _all_ind_result = _app._run_industries_admin_refresh_all_explanations()
-    # every industry with NO label anywhere is skipped entirely (has_label_anywhere()
-    # gate), so this only asserts about whichever ones DID have a label and were
-    # attempted - all of which must be refused by the cap.
-    check("[4d] 'Refresh explanations now' refuses every attempted industry once the cap is reached",
-          all(not r.get("ok") for r in _all_ind_result["results"].values()))
+    check("[4d] 'Refresh explanations now' submits nothing once the cap is reached",
+          _all_ind_result["batch_id"] is None)
 
 # ======================================================================
 # PART 5: industry_store.learn() is never called with a blank, and
@@ -218,32 +230,42 @@ check("[6d] the Yahoo-call pass is gated by the SAME nightly-lock refusal check 
       "NIGHTLY_LOCK_JOB_NAME" in _lock_src and "_JOB_LOCK_HEARTBEAT_STALE_SECONDS" in _lock_src)
 
 # ======================================================================
-# PART 7: results appear on the pages - the new "refresh all" functions
-# call the EXACT SAME per-item functions (run_commodity_refresh()/run_
-# industry_refresh()) the existing single/5-key admin tests already use
-# and already confirm save to commodities_store.get_commentary()/
-# industries_store.get_explanation() on success - never a second,
-# separate save path of their own.
+# PART 7: results appear on the NEXT nightly run (TASK 115A) - the
+# "refresh all" buttons now submit via the SAME Batches API pipeline
+# the real nightly job polls (poll_and_ingest_commodities_batch()/
+# poll_and_ingest_industries_batch()), which itself already saves via
+# the SAME _ingest_ai_text() the existing single/5-key admin tests
+# confirm writes to commodities_store.get_commentary()/industries_
+# store.get_explanation() on success - never a second, separate save
+# path of their own.
 # ======================================================================
-print("PART 7: results appear on the pages (same save path as the existing tests)")
+print("PART 7: results appear on the next nightly run (Batches API, TASK 115A)")
 
 _refresh_all_src = inspect.getsource(_app._run_commodities_admin_refresh_all)
-check("[7a] 'Refresh all commodities now' calls commodities_engine.run_commodity_refresh() "
-      "per commodity - the same function the existing single-refresh admin test uses, and "
-      "which already saves via commodities_store on success",
-      "commodities_engine.run_commodity_refresh(key)" in _refresh_all_src)
+check("[7a] 'Refresh all commodities now' calls commodities_engine.submit_admin_refresh_all_"
+      "batch() - a real overnight Batches API submission, not the old per-commodity "
+      "synchronous loop",
+      "commodities_engine.submit_admin_refresh_all_batch(" in _refresh_all_src)
 
 _refresh_all_ind_src = inspect.getsource(_app._run_industries_admin_refresh_all_explanations)
-check("[7b] 'Refresh explanations now' calls industries_ai_engine.run_industry_refresh() "
-      "per industry - the same function the existing explanation test uses, and which "
-      "already saves via industries_store on success",
-      "industries_ai_engine.run_industry_refresh(key)" in _refresh_all_ind_src)
+check("[7b] 'Refresh explanations now' calls industries_ai_engine.submit_admin_refresh_all_"
+      "batch() - a real overnight Batches API submission, not the old per-industry "
+      "synchronous loop",
+      "industries_ai_engine.submit_admin_refresh_all_batch(" in _refresh_all_ind_src)
 
-check("[7c] run_commodity_refresh() itself (unchanged) still ends by calling _ingest_ai_text(), "
-      "the one place that writes commodities_store.save_commentary_attempt()",
+check("[7c] submit_admin_refresh_all_batch() (commodities) ends by persisting batch state via "
+      "commodities_store.save_batch_state(), the SAME ingest-on-next-run pipeline the real "
+      "nightly submit_commodities_batch() uses",
+      "save_batch_state(" in inspect.getsource(ce.submit_admin_refresh_all_batch))
+check("[7d] submit_admin_refresh_all_batch() (industries) ends by persisting batch state via "
+      "industries_store.save_batch_state(), the SAME ingest-on-next-run pipeline the real "
+      "nightly submit_industries_batch() uses",
+      "save_batch_state(" in inspect.getsource(iae.submit_admin_refresh_all_batch))
+check("[7e] run_commodity_refresh() itself (unchanged - still used by the single-key admin "
+      "test) still ends by calling _ingest_ai_text()",
       "_ingest_ai_text(" in inspect.getsource(ce.run_commodity_refresh))
-check("[7d] run_industry_refresh() itself (unchanged) still ends by calling _ingest_ai_text(), "
-      "the one place that writes industries_store.save_explanation_attempt()",
+check("[7f] run_industry_refresh() itself (unchanged - still used by the 5-key admin test) "
+      "still ends by calling _ingest_ai_text()",
       "_ingest_ai_text(" in inspect.getsource(iae.run_industry_refresh))
 
 print(f"\nTASK 109 admin-run-now RESULTS: {passed} passed, {failed} failed")

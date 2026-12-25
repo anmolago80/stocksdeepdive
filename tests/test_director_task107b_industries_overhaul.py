@@ -264,8 +264,20 @@ check("[5f] group + search combine (AND, not OR)",
 # (not just the original 37's own "banks"/"utilities" - 105E's own
 # GLOBAL RULE test already covers "utilities").
 # ======================================================================
-print("PART 6: monthly cadence on a new TASK 107B industry key")
+print("PART 6: cadence (TASK 115A's unified trigger rule) on a new TASK 107B industry key")
 
+# UPDATED by TASK 115A (Director-directed, 25 Dec 2026, Part A,
+# deliberate/documented, not a silent workaround): the monthly-
+# checkpoint "due regardless" rule this PART originally exercised is
+# retired, replaced by refresh_trigger()'s own unified rule - see
+# tests/test_director_task115a_trigger_refresh.py for full coverage.
+# [6a]/[6b] below are genuinely unaffected (no explanation exists yet,
+# so trigger (d) 'first_writeup' fires regardless of cadence mechanism
+# - confirmed generic to any industry key, old or new, exactly as
+# this PART always intended). [6c] now confirms the OPPOSITE of what
+# it originally asserted: once a real, UNCHANGED explanation exists,
+# crossing a calendar month boundary by itself changes nothing - there
+# is no more monthly checkpoint to force a refresh.
 _NOW6 = datetime.datetime(2026, 12, 19, 12, 0, tzinfo=datetime.timezone.utc)
 industries_store.save_industry_result(
     "regional_banks", "uk", {"label": "Short bull", "reason": None, "start_date": None, "approx": False,
@@ -276,13 +288,24 @@ check("[6a] a brand-new TASK 107B industry key (never refreshed) is due",
       iae.refresh_due("regional_banks", now=_NOW6) is True)
 with mock.patch.object(industries_store, "_now_iso", return_value=_NOW6.isoformat()):
     industries_store.record_refresh_run("regional_banks", True, headlines_used=2, cost_usd=0.02, model="x")
-check("[6b] right after a successful refresh, same month -> not due again",
+check("[6b] right after a successful refresh, same week -> not due again (the 7-day cooldown)",
       iae.refresh_due("regional_banks", now=_NOW6) is False)
+
+industries_store.save_explanation_attempt("regional_banks", True, good_fields={
+    "summary": "s", "what_changed": "wc", "card_tailwind": "ct", "card_headwind": "ch",
+    "universe_notes": {}, "cycle_or_lasting": "cycle", "cycle_or_lasting_sentence": "x",
+    "what_could_end": ["a", "b"], "label_snapshot": {"uk": "Short bull"},
+    "fund_price_level_snapshot": None,
+})
+with industries_store._conn() as conn:
+    conn.execute("UPDATE industries_explanations SET last_good_at = ? WHERE industry_key = ?",
+                  (_NOW6.isoformat(), "regional_banks"))
 _next_month = ce._most_recent_month_start_utc(_NOW6) + datetime.timedelta(days=40)
-check("[6c] crossing into the next calendar month -> due again on the new monthly checkpoint "
-      "(the SAME commodities_engine._most_recent_month_start_utc() pattern 105E built for "
-      "Commodities, reused here directly - confirmed generic to any industry key, old or new)",
-      iae.refresh_due("regional_banks", now=_next_month) is True)
+check("[6c] crossing into the next calendar month changes NOTHING by itself any more - a real, "
+      "UNCHANGED explanation (same label, well under the 90-day staleness trigger) stays not "
+      "due, confirming the old monthly-checkpoint 'due regardless' rule is genuinely gone, "
+      "generic to any industry key, old or new",
+      iae.refresh_due("regional_banks", now=_next_month) is False)
 
 
 # ======================================================================
