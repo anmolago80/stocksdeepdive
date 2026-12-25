@@ -27,11 +27,14 @@ included so the app can show them as plain (uncoloured) numbers - nothing
 gets invented that Andrew didn't already write down himself.
 """
 
+import copy
 import hashlib
 import json
 import os
 import re
 import sys
+import threading
+import uuid
 from datetime import date, datetime, timezone
 
 import openpyxl
@@ -1637,23 +1640,257 @@ def build(path, anthropic_api_key=None):
     return out
 
 
-# ---- Merge-not-overwrite on re-upload: REMOVED (audit fix 2.11) ----
+# ---- Per-company replace on re-upload (TASK 113, 25 Dec 2026) ----
 #
-# This used to be where merge_compounder_data() + its helpers
-# (_cp_is_empty/_cp_list_item_id/_cp_merge_value) lived - built to stop a
-# fresh/leaner spreadsheet re-upload from silently deleting anything not
-# re-typed into the new file. The admin rebuild flow (app.py) deliberately
-# moved to a full replace instead: "the workbook you upload is exactly
-# what the site shows, and history lives in the archive instead of
-# leaking into the present" (see app.py's rebuild handler, and
-# archive_current_snapshot()/list_archived_snapshots() below, which are
-# the actual safety net now - every rebuild is archived first and
-# browsable via the Research page's snapshot picker). merge_compounder_data()
-# was never called from that path (or anywhere else) once that decision
-# was made, leaving ~85 lines of dead code whose comments described
-# protection that wasn't actually active - removed rather than left to
-# mislead the next reader. Recoverable from git history if a future
-# rebuild flow ever wants merge-on-upload back.
+# Owner's rule: "Research data is a long-term record kept for years. An
+# upload must NEVER delete a company."
+#
+# History: the original merge_compounder_data() merged cell by cell, so a
+# cell the owner deliberately CLEARED kept resurrecting from old data
+# (audit fix 2.11). It was replaced with a full replace, which instead
+# made every company NOT in the uploaded workbook vanish. This is the
+# third version and it works per COMPANY: a company in the upload is
+# replaced outright (nothing of its old data survives, so a cleared cell
+# stays cleared); a company not in the upload is not touched at all.
+#
+# The merge walks whatever structure build() returned rather than a
+# hand-kept list of field names, so a per-company map added to build()
+# later is handled without touching this code. Anywhere in the tree, a
+# dict key that is a known ticker is one company's entry.
+
+# The dicts in build()'s output that are workbook-wide, not per company.
+WORKBOOK_LEVEL_KEYS = frozenset({"wacc_buildup_assumptions"})
+
+
+class ResearchDataError(RuntimeError):
+    """A change to the live research data was refused. The live file is
+    always exactly as it was before the attempt when this is raised."""
+
+
+def _tickers_of(data):
+    return set(((data or {}).get("tickers") or {}).keys())
+
+
+def _normalise_legacy_schema(data):
+    """In-place equivalent of the two one-time migrations in app.py's
+    _load_compounder_data(), so an old archive (or a live file nobody has
+    opened since) lines up with today's section names before merging."""
+    sections = data.get("sections")
+    if isinstance(sections, dict):
+        if "Dividends" in sections and "Retained Earnings" not in sections:
+            sections["Retained Earnings"] = sections.pop("Dividends")
+        for m in (sections.get("Retained Earnings") or {}).get("metrics") or []:
+            if (m.get("key") == "BQ" and m.get("label") == "Retained Earnings (TTM)"
+                    and m.get("format") == "pct"):
+                m["format"] = "cur"
+    return data
+
+
+def _is_metric_list(node):
+    """A list shaped like a section's "metrics": [{"label", "values":
+    {ticker: value}, ...}, ...]."""
+    return isinstance(node, list) and any(
+        isinstance(m, dict) and isinstance(m.get("values"), dict) for m in node)
+
+
+def _pair_metrics(old_metrics, new_metrics):
+    """{index in new_metrics: index in old_metrics} for the metrics that
+    are the same workbook column. Matched on the header LABEL - never on
+    "key", the column letter, which moves whenever a column is inserted.
+    A label repeated within one section is paired in sheet order when both
+    sides have the same number of them; otherwise only on an identical
+    letter AND comment. Anything ambiguous is left unpaired: keeping two
+    columns is safe, mixing two different columns' numbers is not."""
+    by_label_old, by_label_new = {}, {}
+    for i, m in enumerate(old_metrics):
+        by_label_old.setdefault(m.get("label"), []).append(i)
+    for i, m in enumerate(new_metrics):
+        by_label_new.setdefault(m.get("label"), []).append(i)
+    pairs = {}
+    for label, new_idx in by_label_new.items():
+        old_idx = by_label_old.get(label, [])
+        if len(old_idx) == len(new_idx):
+            pairs.update(zip(new_idx, old_idx))
+            continue
+        free = list(old_idx)
+        for n in new_idx:
+            for o in free:
+                if all(old_metrics[o].get(f) == new_metrics[n].get(f) for f in ("key", "comment")):
+                    pairs[n] = o
+                    free.remove(o)
+                    break
+    return pairs
+
+
+def _merge_metric_lists(old_metrics, new_metrics, replace, incoming_is_latest):
+    def values_for(metric, wanted):
+        return {t: v for t, v in (metric.get("values") or {}).items() if wanted(t)}
+
+    old_metrics = [dict(m, values=values_for(m, lambda t: t not in replace)) for m in old_metrics]
+    new_metrics = [dict(m, values=values_for(m, lambda t: t in replace)) for m in new_metrics]
+    pairs = _pair_metrics(old_metrics, new_metrics)
+    if incoming_is_latest:
+        # Follow the new workbook's own column order and descriptions,
+        # then the older columns that only kept companies still have. An
+        # older column nobody has a value in any more is dropped: it holds
+        # no data, and would add an "N/A" tile to every company's page.
+        out = []
+        for n, m in enumerate(new_metrics):
+            if n in pairs:
+                m = dict(m, values={**old_metrics[pairs[n]]["values"], **m["values"]})
+            out.append(m)
+        used = set(pairs.values())
+        return out + [m for o, m in enumerate(old_metrics) if o not in used and m["values"]]
+    out = list(old_metrics)
+    for n, m in enumerate(new_metrics):
+        if n in pairs:
+            o = pairs[n]
+            out[o] = dict(out[o], values={**out[o]["values"], **m["values"]})
+        elif m["values"]:
+            out.append(m)
+    return out
+
+
+def _merge_node(old, new, replace, known, incoming_is_latest):
+    """Merge two dicts at the same place in the data. `replace`: the
+    companies whose entries come from `new` (or disappear when `new` has
+    none). Every other company's entry comes from `old`, untouched."""
+    out = {}
+    for key in list(old) + [k for k in new if k not in old]:
+        if key in known:
+            source = new if key in replace else old
+            if key in source:
+                out[key] = source[key]
+            continue
+        in_old, in_new = key in old, key in new
+        o, n = old.get(key), new.get(key)
+        if key in WORKBOOK_LEVEL_KEYS:
+            out[key] = n if in_new and (incoming_is_latest or not in_old) else o
+        elif _is_metric_list(o) or _is_metric_list(n):
+            out[key] = _merge_metric_lists(
+                o if _is_metric_list(o) else [], n if _is_metric_list(n) else [],
+                replace, incoming_is_latest)
+        elif isinstance(o, dict) or isinstance(n, dict):
+            out[key] = _merge_node(
+                o if isinstance(o, dict) else {}, n if isinstance(n, dict) else {},
+                replace, known, incoming_is_latest)
+        else:
+            out[key] = n if in_new and (incoming_is_latest or not in_old) else o
+    return out
+
+
+def _merge_companies(base, incoming, replace, incoming_is_latest):
+    base = _normalise_legacy_schema(copy.deepcopy(base or {}))
+    incoming = _normalise_legacy_schema(copy.deepcopy(incoming or {}))
+    replace = set(replace)
+    known = _tickers_of(base) | _tickers_of(incoming) | replace
+    merged = _merge_node(base, incoming, replace, known, incoming_is_latest)
+    merged.setdefault("tickers", {})
+    merged.setdefault("sections", {})
+    _assert_untouched(base, merged, _tickers_of(base) - replace, known)
+    return merged
+
+
+def company_records(data, ticker, known=None):
+    """Everything `data` holds on one company, wherever it sits: a sorted
+    list of (path, JSON value). Two datasets hold identical data on a
+    company exactly when these lists are equal."""
+    known = known if known is not None else _tickers_of(data) | {ticker}
+    found = []
+
+    def walk(node, path):
+        if _is_metric_list(node):
+            for m in node:
+                if ticker in (m.get("values") or {}):
+                    found.append((f"{path}/{m.get('label')}",
+                                  json.dumps(m["values"][ticker], sort_keys=True)))
+        elif isinstance(node, dict):
+            for key, child in node.items():
+                if key == ticker:
+                    found.append((path, json.dumps(child, sort_keys=True)))
+                elif key not in known:
+                    walk(child, f"{path}/{key}")
+
+    walk(data or {}, "")
+    return sorted(found)
+
+
+def _assert_untouched(before, after, tickers, known):
+    """The owner's rule, enforced on every write path rather than trusted:
+    raises before anything is saved if any of `tickers` would lose or
+    change a single value."""
+    damaged = [t for t in sorted(tickers)
+               if t not in _tickers_of(after)
+               or company_records(before, t, known) != company_records(after, t, known)]
+    if damaged:
+        raise ResearchDataError(
+            "Stopped before saving: this change would have altered companies it "
+            f"should not touch ({', '.join(damaged)}). Nothing was changed.")
+
+
+def merge_per_ticker_rebuild(old_data, fresh_data, source_file=None,
+                             uploaded_at=None, upload_id=None):
+    """The dataset after uploading a workbook: `old_data` with every
+    company in `fresh_data` replaced outright by its fresh version, and
+    every other company exactly as it was. Workbook-level values
+    (generated_at, build_warnings, sheet names, column descriptions, WACC
+    assumptions) come from `fresh_data`. Neither argument is modified.
+
+    When `upload_id` is given, each uploaded company also gets a
+    company_meta entry saying which file it came from. Owner-only: nothing
+    public reads company_meta."""
+    new_tickers = _tickers_of(fresh_data)
+    merged = _merge_companies(old_data, fresh_data, new_tickers, incoming_is_latest=True)
+    merged["generated_at"] = (fresh_data or {}).get("generated_at")
+    merged["build_warnings"] = list((fresh_data or {}).get("build_warnings") or [])
+    meta = merged.setdefault("company_meta", {})
+    if upload_id:
+        for tkr in new_tickers:
+            meta[tkr] = {"source_file": source_file, "uploaded_at": uploaded_at,
+                         "upload_id": upload_id}
+    return merged
+
+
+def strip_company(data, ticker):
+    """`data` without one company; every other company exactly as it was."""
+    return _merge_companies(data, {}, {ticker}, incoming_is_latest=False)
+
+
+def merge_restored_companies(live_data, snapshot, tickers):
+    """`live_data` plus `tickers` copied back from an archived snapshot,
+    including their company_meta when the snapshot has it. Only companies
+    missing from the live data can be restored, so this can never
+    overwrite newer research with older."""
+    tickers = set(tickers)
+    absent = tickers - _tickers_of(snapshot)
+    if absent:
+        raise ResearchDataError(f"Not in that archive: {', '.join(sorted(absent))}.")
+    already = tickers & _tickers_of(live_data)
+    if already:
+        raise ResearchDataError(f"Already in the live data: {', '.join(sorted(already))}.")
+    return _merge_companies(live_data, snapshot, tickers, incoming_is_latest=False)
+
+
+def companies_missing_from_live(snapshot, live_data):
+    return sorted(_tickers_of(snapshot) - _tickers_of(live_data))
+
+
+COMPANY_META_UNKNOWN = "unknown - predates upload tracking"
+
+
+def company_last_updated_label(data, ticker):
+    """Owner-only "<file> on <date>" text for one company, or
+    COMPANY_META_UNKNOWN - never a guessed date."""
+    entries = (data or {}).get("company_meta")
+    meta = entries.get(ticker) if isinstance(entries, dict) else None
+    try:
+        when = datetime.fromisoformat(meta["uploaded_at"])
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        when = when.astimezone(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+    except (TypeError, KeyError, ValueError):
+        return COMPANY_META_UNKNOWN
+    return f"{meta.get('source_file') or 'unnamed file'} on {when}"
 
 
 ARCHIVE_DIR_NAME = "compounder_archive"
@@ -1665,14 +1902,32 @@ def _cp_archive_dir():
     return path
 
 
+def _write_json_atomic(path, data):
+    """Write to a temp file and swap it in, so a crash or a full disk
+    midway can never leave a truncated file where good data was."""
+    tmp = f"{path}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def archive_current_snapshot():
     """Copy the live compounder_data.json into the archive folder, named
-    by its own generated_at timestamp - called right before a rebuild
-    REPLACES the live data, so every previous dataset stays viewable on
-    the Research page's snapshot picker. Idempotent: re-archiving the
-    same generated_at overwrites the same file rather than duplicating.
+    by its own generated_at timestamp - called right before anything
+    changes the live data, so every previous dataset stays viewable on
+    the Research page's snapshot picker. Re-archiving identical data
+    reuses the existing file. An existing archive is never overwritten
+    with DIFFERENT data (TASK 113: removing a company changes the live
+    data without changing its generated_at, so the same name can come up
+    twice) - a _02, _03... suffix is added instead.
     Returns the archive path, or None if there was nothing to archive."""
-    current_path = os.path.join(_cp_data_dir(), "compounder_data.json")
+    current_path = _live_data_path()
     if not os.path.exists(current_path):
         return None
     try:
@@ -1682,10 +1937,17 @@ def archive_current_snapshot():
         return None
     gen = str(data.get("generated_at") or "unknown")
     safe = "".join(c if (c.isalnum() or c in "T-") else "-" for c in gen)[:19] or "unknown"
-    dest = os.path.join(_cp_archive_dir(), f"compounder_data_{safe}.json")
+    n = 1
+    while True:
+        suffix = "" if n == 1 else f"_{n:02d}"
+        dest = os.path.join(_cp_archive_dir(), f"compounder_data_{safe}{suffix}.json")
+        if not os.path.exists(dest):
+            break
+        if load_snapshot(dest) == data:
+            return dest
+        n += 1
     try:
-        with open(dest, "w") as f:
-            json.dump(data, f, indent=1)
+        _write_json_atomic(dest, data)
     except OSError:
         return None
     return dest
@@ -1719,9 +1981,13 @@ def list_archived_snapshots():
         except (TypeError, ValueError):
             when = "unknown date"
         n = len(data.get("tickers", {}))
+        # Several archives of one rebuild (see archive_current_snapshot())
+        # need distinct labels - the snapshot picker looks them up by label.
+        version = re.search(r"_(\d{2,})\.json$", fn)
+        version = f" (version {int(version.group(1))})" if version else ""
         out.append({
             "path": path, "generated_at": gen,
-            "label": f"{when} - {n} companies", "n_tickers": n,
+            "label": f"{when} - {n} companies{version}", "n_tickers": n,
         })
     out.sort(key=lambda s: s.get("generated_at") or "", reverse=True)
     return out
@@ -1736,11 +2002,211 @@ def load_snapshot(path):
         return None
 
 
+# ---- Changing the live data (TASK 113) ----
+#
+# Every admin action that changes compounder_data.json goes through one of
+# the three functions below. Each one: reads the live file from disk,
+# archives it, works out the new dataset, checks no other company was
+# touched, swaps the new file in, then logs the change. If any step before
+# the swap fails, the live file is left exactly as it was.
+
+UPLOAD_HISTORY_FILE = "research_upload_history.json"
+_LIVE_DATA_LOCK = threading.RLock()
+
+
+def _live_data_path():
+    return os.path.join(_cp_data_dir(), "compounder_data.json")
+
+
+def load_live_data():
+    """The live dataset straight from disk ({} when there is none yet).
+    Raises rather than returning {} when the file exists but can't be
+    read: treating a damaged file as "no data yet" and saving over it
+    would delete every company not in the current upload."""
+    path = _live_data_path()
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise ResearchDataError(
+            f"The current research data file could not be read ({exc}). Nothing was "
+            "changed, so no company is lost - it needs repairing first.") from exc
+    if not isinstance(data, dict):
+        raise ResearchDataError(
+            "The current research data file is not in the expected format. "
+            "Nothing was changed.")
+    return data
+
+
+def write_live_data(data):
+    _write_json_atomic(_live_data_path(), data)
+
+
+def _archive_or_refuse():
+    """Archiving is not optional: no archive, no change."""
+    path = archive_current_snapshot()
+    if path is None and os.path.exists(_live_data_path()):
+        raise ResearchDataError(
+            "The current data could not be archived first, so nothing was changed.")
+    return path
+
+
+def _upload_history_path():
+    return os.path.join(_cp_data_dir(), UPLOAD_HISTORY_FILE)
+
+
+def list_upload_history():
+    """Every upload, removal and restore, newest first."""
+    try:
+        with open(_upload_history_path()) as f:
+            entries = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return list(reversed(entries)) if isinstance(entries, list) else []
+
+
+def append_upload_history_entry(entry):
+    """Append-only. An unreadable log is moved aside, never overwritten."""
+    path = _upload_history_path()
+    with _LIVE_DATA_LOCK:
+        entries = []
+        if os.path.exists(path):
+            try:
+                with open(path) as f:
+                    entries = json.load(f)
+                if not isinstance(entries, list):
+                    raise ValueError("not a list")
+            except ValueError:
+                os.replace(path, f"{path}.unreadable-{uuid.uuid4().hex[:8]}")
+                entries = []
+        _write_json_atomic(path, entries + [entry])
+
+
+def _log_change(action, archive_path, **fields):
+    """(entry, error text or None). The data change has already been saved
+    by now, so a log that can't be written is reported, not raised."""
+    entry = {
+        "upload_id": str(uuid.uuid4()), "action": action,
+        "uploaded_at": datetime.now(timezone.utc).isoformat(), "file_name": None,
+        "added": [], "refreshed": [], "kept_unchanged": 0,
+        "archive_path": archive_path,
+    }
+    entry.update(fields)
+    try:
+        append_upload_history_entry(entry)
+    except OSError as exc:
+        return entry, str(exc)
+    return entry, None
+
+
+def apply_rebuild(fresh_data, file_name, workbook_bytes):
+    """Make a freshly built workbook live. Returns {"data", "added",
+    "refreshed", "kept_unchanged", "entry", "history_error"}.
+
+    "added"/"refreshed" are worked out from the companies in THIS upload,
+    never from the merged dataset, which also holds every kept company -
+    so a company that was merely kept is never announced as updated."""
+    new_tickers = _tickers_of(fresh_data)
+    if not new_tickers:
+        raise ResearchDataError(
+            "No companies were found in the Stock Analysis sheet of that workbook. "
+            "Nothing was changed.")
+    with _LIVE_DATA_LOCK:
+        old_data = load_live_data()
+        old_tickers = _tickers_of(old_data)
+        upload_id = str(uuid.uuid4())
+        uploaded_at = datetime.now(timezone.utc).isoformat()
+        merged = merge_per_ticker_rebuild(
+            old_data, fresh_data, source_file=file_name,
+            uploaded_at=uploaded_at, upload_id=upload_id)
+        archive_path = _archive_or_refuse()
+        # The workbook itself, kept next to the archives. The name must not
+        # start with "compounder_data_" (the snapshot list and the
+        # retention prune both go by that prefix).
+        workbook_path = os.path.join(
+            _cp_archive_dir(),
+            f"upload_{uploaded_at[:19].replace(':', '-')}_{upload_id}.xlsx")
+        with open(workbook_path, "wb") as f:
+            f.write(workbook_bytes)
+        write_live_data(merged)
+        added = sorted(new_tickers - old_tickers)
+        refreshed = sorted(new_tickers & old_tickers)
+        kept = len(old_tickers - new_tickers)
+        entry, history_error = _log_change(
+            "upload", archive_path, upload_id=upload_id, uploaded_at=uploaded_at,
+            file_name=file_name, added=added, refreshed=refreshed,
+            kept_unchanged=kept, workbook_path=workbook_path)
+    return {"data": merged, "added": added, "refreshed": refreshed,
+            "kept_unchanged": kept, "entry": entry, "history_error": history_error}
+
+
+def remove_company(ticker):
+    """Take one company off the live Research data, after archiving it."""
+    with _LIVE_DATA_LOCK:
+        live = load_live_data()
+        if ticker not in _tickers_of(live):
+            raise ResearchDataError(f"{ticker} is not in the live data.")
+        remaining = strip_company(live, ticker)
+        archive_path = _archive_or_refuse()
+        write_live_data(remaining)
+        entry, history_error = _log_change(
+            "remove", archive_path, removed=[ticker],
+            kept_unchanged=len(_tickers_of(remaining)))
+    return {"data": remaining, "entry": entry, "history_error": history_error}
+
+
+def restore_companies(snapshot_path, tickers):
+    """Bring companies missing from the live data back from an archive."""
+    tickers = sorted(set(tickers))
+    if not tickers:
+        raise ResearchDataError("No companies were selected to restore.")
+    with _LIVE_DATA_LOCK:
+        live = load_live_data()
+        snapshot = load_snapshot(snapshot_path)
+        if not isinstance(snapshot, dict):
+            raise ResearchDataError("That archive could not be read. Nothing was changed.")
+        restored = merge_restored_companies(live, snapshot, tickers)
+        archive_path = _archive_or_refuse()
+        write_live_data(restored)
+        entry, history_error = _log_change(
+            "restore", archive_path, restored=tickers, restored_from=snapshot_path,
+            kept_unchanged=len(_tickers_of(live)))
+    return {"data": restored, "entry": entry, "history_error": history_error}
+
+
+def archives_safe_to_prune(candidates, kept):
+    """Which of the `candidates` archive paths (newest first) can go
+    without losing a company: an archive holding a company found neither
+    in the live data nor in any archive being kept is its last copy, and
+    stays. Nothing is prunable while the live data can't be read."""
+    try:
+        covered = _tickers_of(load_live_data())
+    except ResearchDataError:
+        return []
+    for path in kept:
+        covered |= _tickers_of(load_snapshot(path))
+    safe = []
+    for path in candidates:
+        snapshot = load_snapshot(path)
+        if snapshot is None:
+            continue  # can't tell what is in it
+        only_here = _tickers_of(snapshot) - covered
+        if only_here:
+            covered |= only_here
+        else:
+            safe.append(path)
+    return safe
+
+
 if __name__ == "__main__":
     path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PATH
     data = build(path)
-    with open(OUT_PATH, "w") as f:
-        json.dump(data, f, indent=1)
+    if os.path.exists(OUT_PATH):  # same per-company replace as the admin panel
+        with open(OUT_PATH) as f:
+            data = merge_per_ticker_rebuild(json.load(f), data)
+    _write_json_atomic(OUT_PATH, data)
     n_tickers = len(data["tickers"])
     n_metrics = sum(len(s["metrics"]) for s in data["sections"].values())
     print(f"Wrote {OUT_PATH}: {n_tickers} tickers, {n_metrics} metrics across {len(data['sections'])} sections.")

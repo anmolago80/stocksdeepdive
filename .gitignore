@@ -15,3 +15,5 @@ moat_cache/
 admin_data_audit/
 scheduler_*.lock
 source_health/
+research_upload_history.json
+compounder_archive/
