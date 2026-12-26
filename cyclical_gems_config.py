@@ -206,7 +206,10 @@ CYCLICAL_INDUSTRY_KEYS = frozenset({
     "shipping",
     # Trucking
     "trucking",
-    # Railroads (also, unavoidably, "Airports & Air Services" - see module docstring)
+    # Railroads only - "Airports & Air Services" has its own distinct
+    # key (airports_air_services) and is deliberately excluded, since
+    # airports/air services is not one of the Director's named
+    # cyclical sectors - see module docstring for the verified mapping.
     "transport",
     # Integrated freight and logistics
     "integrated_freight_logistics",
