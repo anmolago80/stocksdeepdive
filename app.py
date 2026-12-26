@@ -36034,6 +36034,102 @@ def _render_temp_setback_v2_admin_test_panel():
         st.code(_temp_setback_v2_admin_summary_text(_tsv2_result), language=None)
 
 
+def _cyclical_gems_admin_run(tickers, as_of, log=print):
+    """TASK 116 item 9 - "Cyclical gems - test as of date": runs Step
+    0-3 for each ticker as of `as_of`, using only data/news published
+    by then (cyclical_gems_engine.admin_price_rows()'s own historical
+    fallback for an as_of far in the past; cyclical_gems_ai_engine.
+    fetch_company_headlines()'s own as_of cutoff for news). SAVES
+    NOTHING LIVE - never touches cyclical_gems_store at all."""
+    import cyclical_gems_ai_engine
+    import cyclical_gems_config as cgc
+    import cyclical_gems_engine
+    import industry_store
+
+    rows = []
+    industries_by_ticker = industry_store.get_many(tickers)
+    high_exposure = cyclical_gems_engine.build_high_exposure_tickers(log=log)
+    for ticker in tickers:
+        industry_key = cyclical_gems_engine.industry_key_for_ticker(
+            ticker, yahoo_industry=industries_by_ticker.get(ticker))
+        is_cyclical = (industry_key in cgc.CYCLICAL_INDUSTRY_KEYS or ticker in high_exposure)
+        if not is_cyclical:
+            rows.append({"ticker": ticker, "cyclical": False, "result": None, "ai": None})
+            continue
+        price_rows = cyclical_gems_engine.admin_price_rows(ticker, as_of, log=log)
+        result = cyclical_gems_engine.check(ticker, industry_key, as_of=as_of, log=log, price_rows=price_rows)
+        ai = None
+        if result.get("overall") == "pass":
+            ai = cyclical_gems_ai_engine.run_company_refresh(ticker, result, as_of=as_of, log=log)
+        rows.append({"ticker": ticker, "cyclical": True, "industry_key": industry_key,
+                     "result": result, "ai": ai})
+    return {"run_at_utc": datetime.now(timezone.utc).isoformat(), "as_of": as_of.isoformat(),
+            "rows": rows}
+
+
+def _render_cyclical_gems_admin_test_panel():
+    """Owner-only "Cyclical gems - test as of date" admin section (TASK
+    116, Director-directed, item 9): ticker(s) + an as-of date, runs
+    Step 0-3 as of that date using only data and news published by
+    then, shows checks with figures, colour, card and full analysis.
+    SAVES NOTHING LIVE - a real Step 3 AI call is still made (counted
+    against the owner-only cost estimate shown below, same convention
+    as every other admin AI test on this page), but never writes to
+    cyclical_gems_store."""
+    if not _is_owner_for_temporary_setback_admin():
+        return
+    import cyclical_gems_ai_engine
+
+    st.markdown("### Cyclical gems - test as of date (TASK 116)")
+    st.caption(
+        "Owner-only, on demand - runs Step 0-3 using only data and news published by the chosen "
+        "date (a real Step 3 AI call, full price, counted against the "
+        f"${cyclical_gems_ai_engine.estimate_admin_run_cost_usd(1):.4f}/ticker estimate - this "
+        f"month so far: ${cyclical_gems_ai_engine.cost_this_month_usd():.4f}). Saves nothing live."
+    )
+    _cg_tickers_raw = st.text_input(
+        "Tickers (comma-separated)", value="VALE, BHP.AX", key="admin_cg_tickers_input",
+    )
+    _cg_as_of = st.date_input("As of", value=_date.today(), key="admin_cg_as_of_input")
+
+    if st.button("Run Cyclical gems checks", key="admin_cg_run_btn"):
+        if not _is_owner_for_temporary_setback_admin():
+            st.error("This action isn't available.")
+        else:
+            _tickers = [t.strip().upper() for t in _cg_tickers_raw.split(",") if t.strip()]
+            with st.spinner(f"Running Step 0-3 for {len(_tickers)} ticker(s) as of {_cg_as_of}..."):
+                st.session_state["_cg_admin_result"] = _cyclical_gems_admin_run(_tickers, _cg_as_of)
+
+    _cg_result = st.session_state.get("_cg_admin_result")
+    if _cg_result:
+        st.caption(f"Last run: {_cg_result['run_at_utc']} UTC, as of {_cg_result['as_of']} - "
+                   f"{len(_cg_result['rows'])} ticker(s)")
+        for r in _cg_result["rows"]:
+            st.markdown(f"**{r['ticker']}**")
+            if not r["cyclical"]:
+                st.write("Not cyclical (Step 0) - not assessed by Cyclical gems.")
+                continue
+            result = r["result"]
+            st.write(f"Industry: {r['industry_key']} · Overall: {result.get('overall')}")
+            for name, chk in (result.get("checks") or {}).items():
+                st.write(f"- {name}: {'OK' if chk.get('pass') else ('neutral' if chk.get('pass') is None else 'fail')} "
+                         f"- {chk.get('detail', '')}")
+            ai = r.get("ai")
+            if ai is None:
+                st.write("Step 3: not run (Step 1/2 did not pass).")
+            elif not ai.get("ok"):
+                st.write(f"Step 3: rejected - {ai.get('error')}")
+            else:
+                colour = ai.get("colour")
+                out = ai["ai_output"]
+                st.write(f"Colour: {colour} · Verdict: {out['verdict']} ({out['confidence']})")
+                st.write(f"What turns the cycle: {out['what_turns_the_cycle']}")
+                st.write(f"Vs peers: {out['peer_comparison']}")
+                st.write(f"Watch: {'; '.join(out['watch_signals'])}")
+                st.write(f"What would be structural: {out['what_would_be_structural']}")
+            st.markdown("---")
+
+
 def _render_resubmit_pause_panel():
     """Resubmission pause toggle (3 Oct 2026, owner-directed) - owner-
     only. Flips top100_engine.set_resubmit_paused(), which holds back
@@ -39972,6 +40068,11 @@ def page_admin_dashboard():
         # setback_v2_admin_test_panel()'s own docstring. Purely additive
         # next to the 108A/108B panels above, which it never touches.
         _render_temp_setback_v2_admin_test_panel()
+
+        # --- CYCLICAL GEMS - TEST AS OF DATE admin test (TASK 116,
+        # Director-directed, item 9) - see _render_cyclical_gems_admin_
+        # test_panel()'s own docstring. Saves nothing live.
+        _render_cyclical_gems_admin_test_panel()
 
         # --- INCREMENTAL OPERATING MARGIN admin test (TASK 104, Director-
         # directed, 18 Dec 2026, standing admin-test-before-public rule) -

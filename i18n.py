@@ -5189,6 +5189,34 @@ EN = {
         "damage/verdict/confidence answers, never chosen by the AI itself. This is not "
         "financial advice and not a recommendation to buy or sell any security."
     ),
+    # TASK 116 (Director-directed, 26 Dec 2026) - "Cyclical gems".
+    "top100.tab_cyclical_gems": "Cyclical gems",
+    "cyclical_gems.subtitle": (
+        "Strong cyclical and commodity businesses near the bottom of their "
+        "cycle that look likely to survive it and recover strongly."
+    ),
+    "cyclical_gems.empty": "No cyclical gems found today.",
+    "cyclical_gems.box_prefix": "Cyclical company",
+    "cyclical_gems.card_line_on_tab": "see Cyclical gems ({colour})",
+    "cyclical_gems.card_line_reason": "{reason}",
+    "cyclical_gems.colour.green": "Big opportunity",
+    "cyclical_gems.colour.light_green": "Opportunity",
+    "cyclical_gems.colour.amber": "Watch",
+    "cyclical_gems.colour.red": "Probably structural",
+    "cyclical_gems.colour.pending": "Assessment pending",
+    "cyclical_gems.also_in_top200_badge": "\u2b50 Also in Top 200",
+    "cyclical_gems.verdict_label": "Verdict",
+    "cyclical_gems.watch_label": "Watch",
+    "cyclical_gems.what_turns_label": "What turns the cycle",
+    "cyclical_gems.peer_comparison_label": "Vs peers",
+    "cyclical_gems.structural_label": "What would make this structural",
+    "cyclical_gems.ai_pending": "Full analysis pending.",
+    "cyclical_gems.disclaimer": (
+        "The six checks are computed by fixed rules; the verdict (cyclical, "
+        "structural, or unclear) and full analysis are AI commentary from "
+        "dated public headlines only. This is not financial advice and not "
+        "a recommendation to buy or sell any security."
+    ),
 }
 
 ES = {
@@ -9450,6 +9478,35 @@ ES = {
         "reglas fijas a partir de las respuestas de daño/veredicto/confianza de la IA, nunca "
         "elegido por la IA misma. Esto no es asesoramiento financiero ni una recomendación de "
         "compra o venta de ningún valor."
+    ),
+    # TASK 116 (Director-directed, 26 Dec 2026) - "Cyclical gems".
+    "top100.tab_cyclical_gems": "Joyas cíclicas",
+    "cyclical_gems.subtitle": (
+        "Negocios cíclicos y de materias primas sólidos, cerca del punto más "
+        "bajo de su ciclo, con probabilidad de sobrevivirlo y recuperarse con fuerza."
+    ),
+    "cyclical_gems.empty": "No se encontraron joyas cíclicas hoy.",
+    "cyclical_gems.box_prefix": "Empresa cíclica",
+    "cyclical_gems.card_line_on_tab": "ver Joyas cíclicas ({colour})",
+    "cyclical_gems.card_line_reason": "{reason}",
+    "cyclical_gems.colour.green": "Gran oportunidad",
+    "cyclical_gems.colour.light_green": "Oportunidad",
+    "cyclical_gems.colour.amber": "Vigilar",
+    "cyclical_gems.colour.red": "Probablemente estructural",
+    "cyclical_gems.colour.pending": "Evaluación pendiente",
+    "cyclical_gems.also_in_top200_badge": "\u2b50 También en el Top 200",
+    "cyclical_gems.verdict_label": "Veredicto",
+    "cyclical_gems.watch_label": "Vigilar",
+    "cyclical_gems.what_turns_label": "Qué cambia el ciclo",
+    "cyclical_gems.peer_comparison_label": "Frente a pares",
+    "cyclical_gems.structural_label": "Qué lo haría estructural",
+    "cyclical_gems.ai_pending": "Análisis completo pendiente.",
+    "cyclical_gems.disclaimer": (
+        "Los seis controles se calculan con reglas fijas; el veredicto (cíclico, "
+        "estructural o incierto) y el análisis completo son comentario de IA a "
+        "partir de titulares públicos fechados únicamente. Esto no es "
+        "asesoramiento financiero ni una recomendación de compra o venta de "
+        "ningún valor."
     ),
 }
 

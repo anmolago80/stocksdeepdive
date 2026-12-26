@@ -273,6 +273,28 @@ def card_box_html(ticker, lang):
     own instruction, read fresh here rather than threaded through every
     caller.
 
+    TASK 116 (Director-directed, 26 Dec 2026, item 7): a cyclical
+    company (cyclical_gems_render.is_cyclical() - the store-cached Step
+    0 membership check) gets a COMPLETELY DIFFERENT card line
+    ("Cyclical company - see Cyclical gems (<colour>)" / "Cyclical
+    company - <reason>") instead of EITHER this function's own V1 text
+    or TASK 115B's own V2 card below - this single `if` is the ONE
+    dispatch point every one of top100_render.py's 5 card_box_html()
+    call sites automatically picks up, per this task's own "do NOT
+    duplicate the dispatch logic 5 times - put it in one place"
+    instruction. Checked FIRST, ahead of the V2 check right below: a
+    cyclical company is excluded from Temporary setback's own assessed
+    universe entirely (temp_setback_engine.assessed_universe() AND,
+    once TASK 115B's own assessed_universe_v2() exists, that too - see
+    this task's own handback report), so it should never actually have
+    a V1 OR a V2 result on file to fall back to in the first place;
+    checking cyclical first rather than after the V2 check makes that
+    true by construction here too, not merely by the exclusion upstream
+    - belt and braces, never both displays for the same ticker. Non-
+    cyclical companies are completely unaffected - this branch is
+    simply never taken for them, and TASK 115B's own V2-vs-V1 choice
+    right below is untouched.
+
     TASK 115B (Part B item 6): "the Top 200 commentary is never
     repeated" - when a V2 analysis exists for this ticker AND V2 is
     visible to the current viewer, the V2 card REPLACES this V1 box
@@ -280,6 +302,13 @@ def card_box_html(ticker, lang):
     byte unchanged - a ticker with no V2 analysis, or when V2 isn't
     visible (switch off, or owner-only and viewer isn't the owner),
     always falls back to it, exactly as before this task."""
+    try:
+        import cyclical_gems_render
+        if cyclical_gems_render.is_cyclical(ticker):
+            return cyclical_gems_render.card_line_html(ticker, lang)
+    except Exception:
+        pass  # fail safe to the ORDINARY Temporary setback/V2 line below
+
     if _v2_visible_to_current_viewer():
         v2_html = v2_card_html(ticker, lang)
         if v2_html:

@@ -73,6 +73,36 @@ COMMODITIES_OUTPUT_USD_PER_MTOK = SONNET_OUTPUT_USD_PER_MTOK / 2
 # and any future divergence between the two stay independent.
 INDUSTRIES_MODEL = "claude-sonnet-5-5"
 
+# TASK 116 (Cyclical gems, Director-directed, 26 Dec 2026): the first
+# Opus-tier caller in this codebase - the Director's own spec names
+# "Opus" explicitly for Step 3's deeper, cross-checked verdict (cyclical
+# vs structural), unlike every other AI pipeline here, which uses the
+# Sonnet branch. No existing Opus model string/pricing constant exists
+# anywhere in this codebase to reuse, so both are added fresh here,
+# following this file's own existing naming/pricing-constant convention
+# (MODEL_SONNET + SONNET_*_USD_PER_MTOK, then COMMODITIES_MODEL as its
+# own half-price Batch API tier). DRAFT pricing (flagged for Director
+# review, same as every other draft number in this codebase): this
+# sandboxed dev environment has no way to verify Anthropic's real
+# published Opus per-token rate, so MODEL_OPUS's full-price constants
+# are extrapolated from this file's own existing Sonnet numbers at
+# a conservative ~7.5x input/output multiple (a realistic Opus-vs-
+# Sonnet ratio based on this provider's typical model-tier pricing
+# spread) rather than invented from nothing - MUST be checked against
+# Anthropic's real published rate before CYCLICAL_GEMS_AI_LIVE is ever
+# switched on for real.
+MODEL_OPUS = "claude-opus-5"
+OPUS_INPUT_USD_PER_MTOK = 15.00
+OPUS_OUTPUT_USD_PER_MTOK = 75.00
+
+# Cyclical gems' own Step 3 AI pipeline (temp_setback_ai_engine.py-style
+# overnight Batches API submission) - half of MODEL_OPUS's full price,
+# same "Batch API = half price" rule COMMODITIES_MODEL/INDUSTRIES_MODEL
+# already follow for the Sonnet branch.
+CYCLICAL_GEMS_MODEL = "claude-opus-5-5"
+CYCLICAL_GEMS_INPUT_USD_PER_MTOK = OPUS_INPUT_USD_PER_MTOK / 2
+CYCLICAL_GEMS_OUTPUT_USD_PER_MTOK = OPUS_OUTPUT_USD_PER_MTOK / 2
+
 # The one required label (master AI-readiness instruction: "every
 # AI-written block visibly labelled") every AI-written block on the
 # site shows itself under - defined once here so its wording can never
@@ -121,6 +151,15 @@ def estimate_cost_usd(model, input_tokens, output_tokens, batch=False):
     if model == COMMODITIES_MODEL:
         in_rate = COMMODITIES_INPUT_USD_PER_MTOK if batch else SONNET_INPUT_USD_PER_MTOK
         out_rate = COMMODITIES_OUTPUT_USD_PER_MTOK if batch else SONNET_OUTPUT_USD_PER_MTOK
+        return ((input_tokens or 0) / 1_000_000) * in_rate + \
+               ((output_tokens or 0) / 1_000_000) * out_rate
+    if model == CYCLICAL_GEMS_MODEL:
+        # TASK 116: same "batch=True applies the 50% Batches API
+        # discount" rule as COMMODITIES_MODEL above - full price is
+        # MODEL_OPUS's own rate, batch price is CYCLICAL_GEMS_MODEL's
+        # own (exactly half of it).
+        in_rate = CYCLICAL_GEMS_INPUT_USD_PER_MTOK if batch else OPUS_INPUT_USD_PER_MTOK
+        out_rate = CYCLICAL_GEMS_OUTPUT_USD_PER_MTOK if batch else OPUS_OUTPUT_USD_PER_MTOK
         return ((input_tokens or 0) / 1_000_000) * in_rate + \
                ((output_tokens or 0) / 1_000_000) * out_rate
     return 0.0

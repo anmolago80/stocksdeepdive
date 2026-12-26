@@ -60,6 +60,12 @@ GROUPS = [
     ("grains", "Grains"),
     ("softs", "Softs"),
     ("livestock_dairy", "Livestock and dairy"),
+    # TASK 116 (Director-directed, 26 Dec 2026, item 8): two freight-rate
+    # cards for Cyclical gems' own dry-bulk/tanker-shipping cycle-driver
+    # checks - a NEW group, not folded into an existing one (freight
+    # rates are indices/ETF proxies, not a physical commodity price, so
+    # they don't belong under "industrial_metals"/"energy" etc).
+    ("freight", "Freight"),
 ]
 GROUP_LABELS = dict(GROUPS)
 
@@ -299,6 +305,33 @@ COMMODITIES = [
         "unit": "US$ per hundredweight", "yahoo_ticker": "DC=F",
         "proxy_ticker": None, "proxy_name": None,
         "search_words": ["Class III milk price", "US milk production", "cheese demand dairy"],
+    },
+    {
+        # TASK 116 (Director-directed, 26 Dec 2026, item 8): Cyclical
+        # gems' own "cycle driver" for dry bulk shipping companies (see
+        # cyclical_gems_engine.py's own driver_state()). No direct Yahoo
+        # dry-bulk-freight futures contract is tracked here - BDRY (the
+        # Breakwave Dry Bulk Shipping ETF) is used as the live, tradeable
+        # proxy, per this module's own "proxy_ticker" convention for a
+        # commodity with no direct futures ticker (same pattern as
+        # lithium's LIT). yahoo_ticker is left None (not BDRY itself) so
+        # fetch_commodity_prices()'s own proxy-ticker branch (not the
+        # primary futures branch) is what actually runs, consistent with
+        # every other proxy-only commodity in this file.
+        "key": "dry_bulk_freight", "name": "Dry bulk freight", "group": "freight",
+        "unit": "US$ (BDRY ETF price)", "yahoo_ticker": None,
+        "proxy_ticker": "BDRY", "proxy_name": "Breakwave Dry Bulk Shipping ETF",
+        "search_words": ["dry bulk freight rates", "Baltic Dry Index", "China iron ore shipping demand"],
+    },
+    {
+        # TASK 116 (Director-directed, 26 Dec 2026, item 8): Cyclical
+        # gems' own "cycle driver" for tanker shipping companies. BWET
+        # (the Breakwave Tanker Shipping ETF) is the proxy, same
+        # reasoning as dry_bulk_freight above.
+        "key": "tanker_freight", "name": "Tanker freight", "group": "freight",
+        "unit": "US$ (BWET ETF price)", "yahoo_ticker": None,
+        "proxy_ticker": "BWET", "proxy_name": "Breakwave Tanker Shipping ETF",
+        "search_words": ["tanker freight rates", "crude oil tanker demand", "product tanker rates"],
     },
 ]
 COMMODITIES_BY_KEY = {c["key"]: c for c in COMMODITIES}
@@ -736,6 +769,39 @@ NAMED_EXPOSURE = {
              "reason": "A major coffee roaster (Nescafe/Nespresso); coffee beans are a direct input cost among a much broader consumer-goods portfolio."},
         ],
     },
+    # TASK 116 (Director-directed, 26 Dec 2026, item 8): freight-rate
+    # named exposure. Tickers are industries_config.INDUSTRY_FIXED_
+    # TICKERS["shipping"]'s own already-confirmed tanker/gas-carrier
+    # supplement (STNG/DHT/INSW/TNK/FRO - real crude/product tanker
+    # owners) plus GOGL (Golden Ocean Group, also on that same list) for
+    # dry bulk - see cyclical_gems_engine.py's own DRY_BULK_SHIPPING_
+    # TICKERS/TANKER_SHIPPING_TICKERS docstring for why no other dry
+    # bulk/tanker names are added (this file's own "only tickers
+    # confirmed against this site's own actual scanned universes"
+    # discipline - GASS/FLNG are gas carriers, neither dry bulk nor
+    # tanker, so they have no "helps" entry under either freight key).
+    "dry_bulk_freight": {
+        "helps": [
+            {"ticker": "GOGL", "name": "Golden Ocean Group", "level": "high",
+             "reason": "A pure-play dry bulk shipowner; dry bulk freight rates are its direct revenue driver."},
+        ],
+        "hurts": [],
+    },
+    "tanker_freight": {
+        "helps": [
+            {"ticker": "STNG", "name": "Scorpio Tankers", "level": "high",
+             "reason": "A pure-play product tanker owner; tanker freight rates are its direct revenue driver."},
+            {"ticker": "DHT", "name": "DHT Holdings", "level": "high",
+             "reason": "A pure-play crude tanker owner; tanker freight rates are its direct revenue driver."},
+            {"ticker": "INSW", "name": "International Seaways", "level": "high",
+             "reason": "A pure-play crude/product tanker owner; tanker freight rates are its direct revenue driver."},
+            {"ticker": "TNK", "name": "Teekay Tankers", "level": "high",
+             "reason": "A pure-play product tanker owner; tanker freight rates are its direct revenue driver."},
+            {"ticker": "FRO", "name": "Frontline", "level": "high",
+             "reason": "A pure-play crude tanker owner; tanker freight rates are its direct revenue driver."},
+        ],
+        "hurts": [],
+    },
 }
 
 # INDUSTRY_EXPOSURE: the industry layer (see NAMED_EXPOSURE's own
@@ -971,6 +1037,22 @@ INDUSTRY_EXPOSURE = {
         {"industry": "Packaged Foods", "direction": "hurts", "level": "low",
          "reason": "Coffee is a direct but typically minor input cost relative to a broader food portfolio."},
     ],
+    # TASK 116 (Director-directed, 26 Dec 2026, item 8): "named +
+    # industry exposure (Marine Shipping companies, levels High/Medium/
+    # Low with reasons)" - the INDUSTRY layer's own DEFAULT for a
+    # typical Marine Shipping company (medium: most ship owners carry
+    # mixed fleets with only partial dry-bulk/tanker exposure), refined
+    # per-company by the NAMED_EXPOSURE pure-plays above (GOGL/STNG/DHT/
+    # INSW/TNK/FRO all override this default to "high" for their own
+    # ticker+commodity).
+    "dry_bulk_freight": [
+        {"industry": "Marine Shipping", "direction": "helps", "level": "medium",
+         "reason": "A typical Marine Shipping company carries some dry bulk capacity; dry bulk freight rates are a real but not always dominant share of its revenue mix."},
+    ],
+    "tanker_freight": [
+        {"industry": "Marine Shipping", "direction": "helps", "level": "medium",
+         "reason": "A typical Marine Shipping company carries some tanker capacity; tanker freight rates are a real but not always dominant share of its revenue mix."},
+    ],
 }
 
 # Starting notes for the FIRST AI refresh only (the mock's own sample
@@ -1112,5 +1194,14 @@ STARTING_NOTES = {
     "milk_class_iii": {
         "tailwind": "Strong cheese export demand supports prices.",
         "headwind": "Herd expansion and higher milk-per-cow yields add to supply.",
+    },
+    # TASK 116 (Director-directed, 26 Dec 2026, item 8).
+    "dry_bulk_freight": {
+        "tailwind": "Strong iron ore/coal shipping demand and limited newbuild deliveries tighten tonnage.",
+        "headwind": "A wave of newbuild deliveries outpaces cargo growth.",
+    },
+    "tanker_freight": {
+        "tailwind": "Longer average voyage distances (sanctions-driven rerouting) soak up tonnage.",
+        "headwind": "New tanker newbuild deliveries outpace oil trade growth.",
     },
 }

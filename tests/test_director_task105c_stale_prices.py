@@ -117,14 +117,28 @@ print("\nPART 5: admin 'Check prices' panel marks stale commodities")
 
 import app as _app
 
-_seed(_date_11d)
+# TASK 116 fix round (26 Dec 2026): _run_commodities_admin_price_check()
+# has no `now` parameter of its own - it reads commodities_engine.
+# price_age_days() with NO override, which defaults to the REAL current
+# UTC clock, never this test's own fixed simulated `NOW` (2026-12-24,
+# used only by PART 1-4's own explicit `now=NOW` calls into price_
+# stats()). Seeding PART 5's own dates off `NOW` therefore drifts stale
+# as real wall-clock time moves past 2026-12-24 - exactly the "stale
+# hardcoded assumption" pattern this engagement has hit before (see
+# TASK 111/105E/115's own fix history) - fixed here the same way: a
+# dynamic base (the REAL current time), not a hardcoded constant.
+_real_now = datetime.datetime.now(datetime.timezone.utc)
+_date_11d_real = (_real_now.date() - datetime.timedelta(days=11)).isoformat()
+_date_9d_real = (_real_now.date() - datetime.timedelta(days=9)).isoformat()
+
+_seed(_date_11d_real)
 _result = _app._run_commodities_admin_price_check()
 _gold_row = next(r for r in _result["rows"] if r["key"] == KEY)
 check("[5a] stale commodity's own row is flagged stale=True", _gold_row["stale"] is True)
-check("[5b] stale commodity's own row still carries the real latest_date", _gold_row["latest_date"] == _date_11d)
-check("[5c] stale commodity's own gap text names the last price date", _date_11d in (_gold_row.get("gap") or ""))
+check("[5b] stale commodity's own row still carries the real latest_date", _gold_row["latest_date"] == _date_11d_real)
+check("[5c] stale commodity's own gap text names the last price date", _date_11d_real in (_gold_row.get("gap") or ""))
 
-_seed(_date_9d)
+_seed(_date_9d_real)
 _result_fresh = _app._run_commodities_admin_price_check()
 _gold_row_fresh = next(r for r in _result_fresh["rows"] if r["key"] == KEY)
 check("[5d] fresh commodity's own row is NOT flagged stale", _gold_row_fresh["stale"] is False)

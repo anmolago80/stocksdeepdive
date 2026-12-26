@@ -58,17 +58,69 @@ def _pool_and_extension_rows():
     return top100_store.current_pool() + top100_store.current_asx_extension()
 
 
+def _cyclical_high_exposure_tickers(log=print):
+    """TASK 116 (Director-directed, 26 Dec 2026, item 1's own last
+    sentence: "Cyclical companies are NEVER assessed by Temporary
+    setback - remove them from its universe"). Computed LIVE (not from
+    cyclical_gems_store's own saved Step 0 snapshot) so this exclusion
+    is correct from the very first night this code deploys, with no
+    dependency on Cyclical gems' own nightly job having already run
+    once tonight/ever - see cyclical_gems_engine.build_high_exposure_
+    tickers()'s own docstring for what this actually computes (one
+    commodities_engine.resolve_exposure() call per configured
+    commodity - the SAME cost assessed_universe() already pays calling
+    quality_on_sale_candidates()/near_cutoff_candidates() above).
+    Never raises - a failure here is logged and treated as "nothing is
+    cyclical today" (fails OPEN, not closed): a bug in Cyclical gems'
+    own code must never be able to silently blank out Temporary
+    setback's whole universe."""
+    try:
+        import cyclical_gems_engine
+        return cyclical_gems_engine.build_high_exposure_tickers(log=log)
+    except Exception as e:
+        log(f"[temp_setback] cyclical-exclusion high-exposure lookup failed (excluding nothing): {e}")
+        return set()
+
+
 def assessed_universe(log=print):
     """{ticker: {"company_name", "source_tabs": set(...)}} - the full
     Step 0 union, built straight from the same four saved-data sources
     every Top 200 page tab itself reads (see this module's own
     docstring). Never raises - any one source failing is logged and
     simply contributes nothing, so a bug in one candidate list can
-    never blank out the other three."""
+    never blank out the other three.
+
+    TASK 116 (Director-directed, 26 Dec 2026): a ticker cyclical_gems_
+    engine.is_cyclical_ticker() says is cyclical (metals & mining, oil &
+    gas, chemicals, agricultural inputs, building materials, lumber,
+    marine shipping, trucking, railroads, integrated freight &
+    logistics, airlines, OR rated "high" on some commodity exposure -
+    see cyclical_gems_config.py's own module docstring for the exact
+    rule) is NEVER added here at all - it is assessed by Cyclical gems
+    instead, a separate pipeline with its own, different six checks.
+    This is the Director's own named, single exclusion point (item 1's
+    last sentence) - never a second one anywhere else in this file."""
+    try:
+        import cyclical_gems_engine
+    except Exception as e:
+        log(f"[temp_setback] cyclical_gems_engine import failed (excluding nothing): {e}")
+        cyclical_gems_engine = None
+    high_exposure = _cyclical_high_exposure_tickers(log=log)
     out = {}
+
+    def _is_cyclical(ticker):
+        if cyclical_gems_engine is None:
+            return False
+        try:
+            return cyclical_gems_engine.is_cyclical_ticker(ticker, high_exposure_tickers=high_exposure, log=log)
+        except Exception as e:
+            log(f"[temp_setback] is_cyclical_ticker({ticker}) failed (treating as not cyclical): {e}")
+            return False
 
     def _add(ticker, company_name, tab, not_rated):
         if not ticker:
+            return
+        if _is_cyclical(ticker):
             return
         entry = out.setdefault(ticker, {"company_name": company_name, "source_tabs": set()})
         if company_name and not entry.get("company_name"):

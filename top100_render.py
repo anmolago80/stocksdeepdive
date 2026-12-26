@@ -34,6 +34,7 @@ import rising_stars_store
 import scan_store
 import snapshot_store
 import support_levels_store
+import cyclical_gems_render
 import temp_setback_render
 import top100_engine
 import top100_store
@@ -4853,6 +4854,10 @@ def render_top100_page(lang="en"):
     # its own standalone page/nav entry - same TEMP_SETBACK_PUBLIC/
     # owner visibility rule as before, just relocated.
     _show_temp_setback_tab = temp_setback_render.TEMP_SETBACK_PUBLIC or _is_owner_for_refresh()
+    # TASK 116 (Director-directed, 26 Dec 2026): "Cyclical gems" - a new
+    # tab inside this page, after Temporary setback (item 6) - same
+    # CYCLICAL_GEMS_PUBLIC/owner visibility rule.
+    _show_cyclical_gems_tab = cyclical_gems_render.CYCLICAL_GEMS_PUBLIC or _is_owner_for_refresh()
     # TASK 99c (Director/owner-directed, 12 Dec 2026): ONE box with a
     # radio selector (Top 200/Quality on sale/Rising Stars), replacing
     # TASK 99/99b's tab-following mechanism entirely - see _render_
@@ -5122,6 +5127,16 @@ def render_top100_page(lang="en"):
             _t("tab_temporary_setback", lang),
             lambda: None,
             lambda: temp_setback_render.render_tab(lang),
+        ))
+
+    if _show_cyclical_gems_tab:
+        # TASK 116 (item 6) - no Excel export for this tab either;
+        # render_tab() already renders its own complete body standalone,
+        # same shape as Temporary setback's own tab just above.
+        _tab_specs.append((
+            _t("tab_cyclical_gems", lang),
+            lambda: None,
+            lambda: cyclical_gems_render.render_tab(lang),
         ))
 
     tabs = st.tabs([label for label, _export_fn, _render_fn in _tab_specs])

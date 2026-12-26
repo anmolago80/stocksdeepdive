@@ -175,15 +175,22 @@ check("[4a] no key= value was lost by the reorg", _lost_keys == [])
 # reorg commit's own snapshot, with its own 4 new widget key=
 # values - expected and intentional, same reasoning as the tab
 # selector's own single new key this check already accounted for.
-_EXPECTED_NEW_KEYS_SINCE_REORG = sorted([
-    'key="admin_dashboard_tab"',
+#
+# TASK 116 (Director-directed, 26 Dec 2026, item 9) added its own new
+# "Cyclical gems - test as of date" admin panel widgets - legitimate
+# NEW key= values too. Kept as a set (rather than a frozen, ordered
+# list) so this test keeps verifying "nothing besides these KNOWN
+# additions changed" instead of failing on every later task's own new
+# widget key.
+_known_later_new_keys = {
     'key="admin_tsv2_tickers_input"', 'key="admin_tsv2_as_of_input"',
-    'key="admin_tsv2_estimate_btn"', 'key="admin_tsv2_confirm_btn"',
-])
-check("[4b] the only NEW key= values are the tab selector's own ('admin_dashboard_tab') plus "
-      "TASK 115B's own new 'Temporary setback V2' admin panel widgets - got "
-      f"{_new_keys}",
-      _new_keys == _EXPECTED_NEW_KEYS_SINCE_REORG)
+    'key="admin_tsv2_estimate_btn"', 'key="admin_tsv2_confirm_btn"',  # TASK 115B
+    'key="admin_cg_tickers_input"', 'key="admin_cg_as_of_input"', 'key="admin_cg_run_btn"',  # TASK 116
+}
+check("[4b] the only NEW key= are the tab selector's own ('admin_dashboard_tab') "
+      "plus any known later addition - "
+      f"got {_new_keys}",
+      set(_new_keys) == {'key="admin_dashboard_tab"'} | _known_later_new_keys)
 
 # ======================================================================
 # PART 5: owner-only gate unconditional, before the tab selector.

@@ -2732,6 +2732,123 @@ def _run_temp_setback_v2_ai_job_if_due(state, now, log, log_error=None):
         _release_job_lock("temp_setback_v2_ai")
 
 
+_CYCLICAL_GEMS_HOUR = 2
+_CYCLICAL_GEMS_MINUTE = 0
+
+
+def _cyclical_gems_trigger_due(state, now, log=None, hour=_CYCLICAL_GEMS_HOUR, minute=_CYCLICAL_GEMS_MINUTE):
+    """TASK 116 (Director-directed, 26 Dec 2026): "daily, after Rising
+    Stars" (item 2) - same shape as _temp_setback_trigger_due() just
+    above (gated on _rising_stars_completed_for_pending_scan_day(), not
+    merely on wall-clock ordering), moved 30 minutes later (02:00 UTC)
+    so it never races Temporary setback's own 01:30 UTC Step 1 for the
+    same underlying scan-day data, even though the two pipelines don't
+    actually depend on each other's OUTPUT (only temp_setback_engine.
+    assessed_universe() reads Cyclical gems' own live membership check,
+    never its SAVED state, which is Step 0's own "no scheduling
+    dependency needed" design - see that function's own docstring)."""
+    today = now.strftime("%Y-%m-%d")
+    if state.get("last_cyclical_gems_date") == today:
+        return False
+    gate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if now < gate:
+        return False
+    return _rising_stars_completed_for_pending_scan_day(state, now, log=log)
+
+
+def _run_cyclical_gems_job_if_due(state, now, log, log_error=None):
+    """TASK 116 Step 1/2 - runs cyclical_gems_engine.run_step1_nightly()
+    (builds Step 0 from rising_stars_engine.eligible_candidates(), runs
+    the six checks, ranks the top 20). Own lock ("cyclical_gems"), never
+    colliding with any other job above."""
+    log_error = log_error or log
+    if not _cyclical_gems_trigger_due(state, now, log):
+        return
+    today = now.strftime("%Y-%m-%d")
+    _cyclical_gems_attempts = state.get("cyclical_gems_attempts", {})
+    _n_cyclical_gems_today = _cyclical_gems_attempts.get(today, 0)
+    if _n_cyclical_gems_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Cyclical gems Step 1 for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
+    if not _acquire_job_lock("cyclical_gems", log):
+        log("[scheduler] Cyclical gems job skipped - another process already holds the lock")
+        return
+    try:
+        state = _load_state()
+        state["cyclical_gems_attempts"] = {today: _n_cyclical_gems_today + 1}
+        _save_state(state)
+        _mark_job_started("cyclical_gems", today, datetime.now(timezone.utc))
+        import cyclical_gems_engine
+        log(f"[scheduler] Cyclical gems Step 1 job due for {today} "
+            f"[attempt {_n_cyclical_gems_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
+        _record_job("cyclical_gems", log,
+                    lambda lg: cyclical_gems_engine.run_step1_nightly(now=now, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_cyclical_gems_date"] = today
+        _save_state(state)
+        _clear_job_started("cyclical_gems")
+    except Exception as e:
+        log_error(f"[scheduler] Cyclical gems Step 1 job failed: {e}")
+    finally:
+        _release_job_lock("cyclical_gems")
+
+
+_CYCLICAL_GEMS_AI_HOUR = 2
+_CYCLICAL_GEMS_AI_MINUTE = 15
+
+
+def _cyclical_gems_ai_trigger_due(state, now, hour=_CYCLICAL_GEMS_AI_HOUR, minute=_CYCLICAL_GEMS_AI_MINUTE):
+    """TASK 116 Step 3 - same "waits for THIS SAME DAY's Step 1" shape
+    as _temp_setback_ai_trigger_due()."""
+    today = now.strftime("%Y-%m-%d")
+    if state.get("last_cyclical_gems_ai_date") == today:
+        return False
+    gate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if now < gate:
+        return False
+    return state.get("last_cyclical_gems_date") == today
+
+
+def _run_cyclical_gems_ai_job_if_due(state, now, log, log_error=None):
+    """Polls/submits the Cyclical gems Step 3 verdict Batches API job
+    (cyclical_gems_ai_engine.run_nightly_ai_job()). Own lock
+    ("cyclical_gems_ai")."""
+    log_error = log_error or log
+    if not _cyclical_gems_ai_trigger_due(state, now):
+        return
+    today = now.strftime("%Y-%m-%d")
+    _cyclical_gems_ai_attempts = state.get("cyclical_gems_ai_attempts", {})
+    _n_cyclical_gems_ai_today = _cyclical_gems_ai_attempts.get(today, 0)
+    if _n_cyclical_gems_ai_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Cyclical gems AI for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
+    if not _acquire_job_lock("cyclical_gems_ai", log):
+        log("[scheduler] Cyclical gems AI job skipped - another process already holds the lock")
+        return
+    try:
+        state = _load_state()
+        state["cyclical_gems_ai_attempts"] = {today: _n_cyclical_gems_ai_today + 1}
+        _save_state(state)
+        _mark_job_started("cyclical_gems_ai", today, datetime.now(timezone.utc))
+        import cyclical_gems_ai_engine
+        log(f"[scheduler] Cyclical gems Step 3 (AI) job due for {today} "
+            f"[attempt {_n_cyclical_gems_ai_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
+        _record_job("cyclical_gems_ai", log,
+                    lambda lg: cyclical_gems_ai_engine.run_nightly_ai_job(now=now, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_cyclical_gems_ai_date"] = today
+        _save_state(state)
+        _clear_job_started("cyclical_gems_ai")
+    except Exception as e:
+        log_error(f"[scheduler] Cyclical gems AI job failed: {e}")
+    finally:
+        _release_job_lock("cyclical_gems_ai")
+
+
 def _industries_trigger_due(state, now):
     """TASK 107 (Industries, 19 Dec 2026): True on the first tick
     at/after the most recent Saturday 23:00 UTC checkpoint, if this
@@ -3410,6 +3527,8 @@ def _nightly_tail_due(state, now, cfg):
 _INTERRUPTIBLE_JOB_NAMES = (
     "nightly", "top100", "rising_stars", "commodities", "industries",
     "industries_ai", "temp_setback", "temp_setback_ai",
+    # TASK 116 (Director-directed, 26 Dec 2026).
+    "cyclical_gems", "cyclical_gems_ai",
 )
 
 _INTERRUPTED_JOB_WHAT_IS_LEFT = {
@@ -3458,6 +3577,35 @@ _INTERRUPTED_JOB_ATTEMPTS_KEY = {
     "temp_setback": "temp_setback_attempts",
     "temp_setback_ai": "temp_setback_ai_attempts",
     "top100": "top100_attempts",
+    # TASK 116 (Director-directed, 26 Dec 2026): "cyclical_gems"/
+    # "cyclical_gems_ai" have the EXACT same shape as "temp_setback"/
+    # "temp_setback_ai" just above - a real per-day attempts counter
+    # (cyclical_gems_attempts/cyclical_gems_ai_attempts), keyed by
+    # wall-clock "today" (never a pending-scan-day, so no special case
+    # is needed in _interrupted_job_day_key() below) - included here
+    # on the same reasoning TASK 115C's own module comment gives for
+    # every other wall-clock-daily job: once genuinely exhausted for
+    # the day, the banner should say so precisely ("runs again
+    # tomorrow at 02:00/02:15 UTC") rather than the less accurate
+    # generic "will retry on the next tick" text.
+    #
+    # JUDGMENT CALL (flagged for Director review): TASK 115B's own new
+    # "temp_setback_v2"/"temp_setback_v2_ai" jobs - added to this same
+    # file, around the same time, with the identical job-lock/_mark_
+    # job_started()/per-day-attempts-counter shape - are NOT in
+    # _INTERRUPTIBLE_JOB_NAMES at all (so they never appear in the
+    # interrupted-jobs banner, with or without this dict). No comment
+    # or test anywhere explains that omission, so it reads as an
+    # unaddressed gap in TASK 115B/115C rather than a deliberate "V2
+    # jobs opt out of the banner" precedent. This task's own two jobs
+    # are standalone, full nightly jobs (not a V2 add-on riding beside
+    # an existing one), closer in kind to "temp_setback"/"commodities"/
+    # "industries_ai" above (which DO participate) - so they are
+    # included here. temp_setback_v2/temp_setback_v2_ai's own omission
+    # is left exactly as this rebase found it (not this task's own
+    # change to make).
+    "cyclical_gems": "cyclical_gems_attempts",
+    "cyclical_gems_ai": "cyclical_gems_ai_attempts",
 }
 
 
@@ -3488,6 +3636,9 @@ def _interrupted_job_next_run_hour_minute(job_name, cfg):
         "industries_ai": (_INDUSTRIES_AI_HOUR, _INDUSTRIES_AI_MINUTE),
         "temp_setback": (_TEMP_SETBACK_HOUR, _TEMP_SETBACK_MINUTE),
         "temp_setback_ai": (_TEMP_SETBACK_AI_HOUR, _TEMP_SETBACK_AI_MINUTE),
+        # TASK 116 (Director-directed, 26 Dec 2026).
+        "cyclical_gems": (_CYCLICAL_GEMS_HOUR, _CYCLICAL_GEMS_MINUTE),
+        "cyclical_gems_ai": (_CYCLICAL_GEMS_AI_HOUR, _CYCLICAL_GEMS_AI_MINUTE),
     }[job_name]
 
 
@@ -5876,6 +6027,11 @@ def _loop(log):
                 # and _run_temp_setback_ai_job_if_due()'s own docstrings.
                 _run_temp_setback_job_if_due(state, now, log, log_error=_log_error)
                 _run_temp_setback_ai_job_if_due(state, now, log, log_error=_log_error)
+                # TASK 116 (Director-directed, 26 Dec 2026) - see
+                # _run_cyclical_gems_job_if_due()'s and _run_cyclical_
+                # gems_ai_job_if_due()'s own docstrings.
+                _run_cyclical_gems_job_if_due(state, now, log, log_error=_log_error)
+                _run_cyclical_gems_ai_job_if_due(state, now, log, log_error=_log_error)
 
                 # TASK 115B (Director-directed, 25 Dec 2026, Part B) -
                 # "Temporary setback V2"'s own nightly AI job - see

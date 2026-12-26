@@ -82,6 +82,8 @@ _SCHEMA_MODULES = [
     ("card_blurb_store", "_conn"), ("checklist_store", "_conn"),
     ("comment_triage_store", "_conn"), ("commodities_store", "_conn"),
     ("compare_lists_store", "_conn"),
+    # TASK 116 (Cyclical gems, Director-directed, 26 Dec 2026).
+    ("cyclical_gems_store", "_conn"),
     ("compare_notes_store", "_conn"), ("email_auth", "_conn"),
     ("etf_insights", "_conn"), ("explain_cache_store", "_conn"),
     ("follow_store", "_conn"), ("fx_decision_store", "_conn"),
@@ -206,15 +208,18 @@ check("BACKUP_TABLES['HISTORY'] is exactly the Director's named set",
 check("BACKUP_TABLES['AI'] contains top100_scores plus TASK 105's own commodities "
       "driver/label/commentary/log tables, TASK 107's own industries label/driver/"
       "explanation/refresh-run tables, TASK 108B's own temp_setback explanation/"
-      "refresh-run tables, and TASK 115B's own (Director-directed, 25 Dec 2026, Part "
-      "B, deliberate/documented addition) temp_setback_v2 explanation/refresh-run tables",
+      "refresh-run tables, TASK 115B's own (Director-directed, 25 Dec 2026, Part "
+      "B, deliberate/documented addition) temp_setback_v2 explanation/refresh-run "
+      "tables, and TASK 116's own cyclical_gems explanation/refresh-run tables",
       set(dbe.BACKUP_TABLES["AI"]) == {
           "top100_scores", "commodities_drivers", "commodities_label_state",
           "commodities_commentary", "commodities_change_log", "commodities_refresh_runs",
           "industries_current", "industries_label_log",
           "industries_drivers", "industries_explanations", "industries_refresh_runs",
           "temp_setback_explanations", "temp_setback_refresh_runs",
-          "temp_setback_v2_explanations", "temp_setback_v2_refresh_runs",
+          "temp_setback_v2_explanations", "temp_setback_v2_refresh_runs",  # TASK 115B
+          # TASK 116 (Cyclical gems, Director-directed, 26 Dec 2026).
+          "cyclical_gems_explanations", "cyclical_gems_refresh_runs",
       })
 
 _ANALYTICS_EXPECTED = {

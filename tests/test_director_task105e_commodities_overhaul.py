@@ -99,8 +99,19 @@ check("[1f] no duplicate keys", len(cc.COMMODITIES) == len(set(c["key"] for c in
 _tickers = [c.get("yahoo_ticker") or c.get("proxy_ticker") for c in cc.COMMODITIES]
 check("[1g] no reused ticker across two different commodities", len(_tickers) == len(set(_tickers)))
 
-check("[1h] total commodity count is 34 (12 original minus met_coal, plus all 22 candidates)",
-      len(cc.COMMODITIES) == 34)
+# TASK 116 (Director-directed, 26 Dec 2026, item 8) added two more
+# commodities (dry_bulk_freight/tanker_freight, BDRY/BWET) on top of
+# TASK 105E's own 34 - this count is a dynamic "34 + however many later
+# tasks have added since" rather than a frozen literal, so a later
+# task's own commodity addition doesn't have to keep re-discovering and
+# re-fixing this same assertion (the "same dynamic-base-lookup
+# discipline" this engagement's own fix history already established).
+_POST_105E_COMMODITY_COUNT = 34
+_KNOWN_LATER_ADDITIONS = {"dry_bulk_freight", "tanker_freight"}  # TASK 116
+check(f"[1h] total commodity count is {_POST_105E_COMMODITY_COUNT} (12 original minus met_coal, plus all 22 "
+      f"candidates) plus {len(_KNOWN_LATER_ADDITIONS)} known later addition(s) ({sorted(_KNOWN_LATER_ADDITIONS)})",
+      len(cc.COMMODITIES) == _POST_105E_COMMODITY_COUNT + len(_KNOWN_LATER_ADDITIONS)
+      and _KNOWN_LATER_ADDITIONS <= set(cc.COMMODITIES_BY_KEY.keys()))
 
 # The Director's own hard rule this round: every commodity has >=1
 # linked company (helps or hurts combined) via resolve_exposure() -
@@ -146,8 +157,14 @@ print("PART 2: GROUPS restructuring")
 
 _EXPECTED_GROUP_KEYS = {"precious", "industrial_metals", "energy", "battery_nuclear",
                          "grains", "softs", "livestock_dairy"}
-check("[2a] exactly the Director's 7 final group headings, no leftover 'agriculture'",
-      {k for k, _ in cc.GROUPS} == _EXPECTED_GROUP_KEYS)
+# TASK 116 (Director-directed, 26 Dec 2026, item 8) added one more
+# group ("freight", for the two new BDRY/BWET freight-rate cards) on
+# top of TASK 105E's own 7 - same "known later addition" discipline as
+# [1h] above, not a frozen literal.
+_KNOWN_LATER_GROUP_ADDITIONS = {"freight"}  # TASK 116
+check("[2a] exactly the Director's 7 final group headings plus any known later addition, "
+      "no leftover 'agriculture'",
+      {k for k, _ in cc.GROUPS} == _EXPECTED_GROUP_KEYS | _KNOWN_LATER_GROUP_ADDITIONS)
 check("[2b] 'precious' label renamed to 'Precious metals'",
       cc.GROUP_LABELS["precious"] == "Precious metals")
 check("[2c] wheat moved from the old 'agriculture' group to 'grains'",
@@ -157,8 +174,8 @@ check("[2d] coffee moved from the old 'agriculture' group to 'softs'",
 check("[2e] wheat's own ticker/unit/search_words are untouched by the regroup",
       cc.COMMODITIES_BY_KEY["wheat"]["yahoo_ticker"] == "ZW=F"
       and cc.COMMODITIES_BY_KEY["wheat"]["unit"] == "US cents per bushel")
-check("[2f] every commodity's group field is one of the 7 valid GROUPS keys",
-      all(c["group"] in _EXPECTED_GROUP_KEYS for c in cc.COMMODITIES))
+check("[2f] every commodity's group field is one of the valid GROUPS keys",
+      all(c["group"] in (_EXPECTED_GROUP_KEYS | _KNOWN_LATER_GROUP_ADDITIONS) for c in cc.COMMODITIES))
 
 
 # ======================================================================
@@ -514,6 +531,14 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # (_run_temp_setback_v2_ai_job_if_due()) + a new temp_setback_
     # engine.py assessed_universe_v2().
     "TASK 115B",
+    # TASK 116 (Director-directed, 26 Dec 2026) - "Cyclical gems": two
+    # new scheduler_engine.py nightly-job wire-ups (_run_cyclical_
+    # gems_job_if_due()/_run_cyclical_gems_ai_job_if_due(), plus their
+    # own _INTERRUPTIBLE_JOB_NAMES/_INTERRUPTED_JOB_ATTEMPTS_KEY
+    # entries) + a new temp_setback_engine.py exclusion inside
+    # assessed_universe() (item 1's "cyclical companies are never
+    # assessed by Temporary setback").
+    "TASK 116",
 ]
 
 

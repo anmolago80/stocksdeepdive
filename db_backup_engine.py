@@ -288,6 +288,13 @@ BACKUP_TABLES = {
         # V2 analysis, temp_setback_v2_refresh_runs the permanent,
         # append-only attempt/cost history.
         "temp_setback_v2_explanations", "temp_setback_v2_refresh_runs",
+        # TASK 116 (Cyclical gems, Director-directed, 26 Dec 2026) -
+        # same shape as temp_setback_explanations/temp_setback_
+        # refresh_runs above: cyclical_gems_explanations holds the
+        # last-good AI verdict/confidence/analysis text, cyclical_
+        # gems_refresh_runs the permanent, append-only attempt/cost
+        # history.
+        "cyclical_gems_explanations", "cyclical_gems_refresh_runs",
     ],
     # Page-view/visitor-hash/signin-count aggregates - real, but lower-
     # stakes than USER/HISTORY/AI, and the single biggest contributor
@@ -378,6 +385,16 @@ REBUILDABLE_TABLES = [
     # API state only.
     "temp_setback_v2_headlines", "temp_setback_v2_batch_state",
     "temp_setback_weekly_raw_closes",
+    # TASK 116 (Cyclical gems, Director-directed, 26 Dec 2026) - same
+    # "fully rebuilt/overwritten every run regardless" shape as the
+    # Temporary setback rows above: cyclical_gems_universe/cyclical_
+    # gems_checks are fully replaced every nightly Step 1/2 run (colour
+    # itself is recomputed from the saved AI verdict, which IS backed
+    # up, via cyclical_gems_explanations above); cyclical_gems_
+    # headlines is the latest Step 3 refresh's own headline set;
+    # cyclical_gems_batch_state is in-flight Batches API state only.
+    "cyclical_gems_universe", "cyclical_gems_checks", "cyclical_gems_headlines",
+    "cyclical_gems_batch_state",
     "earnings_watch",
     "etf_fund_facts",
     "explain_cache", "explain_cache_meta",

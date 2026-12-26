@@ -244,7 +244,12 @@ print("[task49_c5_near_cutoff_only] gated-off tabs' relative order preserved OK"
 # TASK 108C (Director-directed, 24 Dec 2026): "Temporary setback" is
 # the SAME owner-override gate shape again (temp_setback_render.
 # TEMP_SETBACK_PUBLIC OR _is_owner_for_refresh()), registered right
-# after "Top 20 Rising Stars" - appended last of all.
+# after "Top 20 Rising Stars".
+#
+# TASK 116 (Director-directed, 26 Dec 2026): "Cyclical gems" is the
+# SAME owner-override gate shape again (cyclical_gems_render.
+# CYCLICAL_GEMS_PUBLIC OR _is_owner_for_refresh()), registered right
+# after "Temporary setback" - appended last of all.
 # ======================================================================
 _at_owner_off = _run_page(email=OWNER_EMAIL)
 _labels_owner_off = [tab.proto.label for tab in _at_owner_off.tabs]
@@ -252,7 +257,7 @@ check("OWNER, every gate unset: owner still sees every optional tab, same full o
       _labels_owner_off == ["Top 20 · Mixed", "Quality on sale", "Top 20 · Australia",
                              "Top 20 · USA", "Top 20 · Foreign US-listed", "Top 20 · Canada",
                              "Full 200", "Near the cut-off", "Risk vs reward", "Top 20 Rising Stars",
-                             "Temporary setback"])
+                             "Temporary setback", "Cyclical gems"])
 print("[task49_c6_owner_override] owner sees every optional tab with every gate unset OK")
 
 # ======================================================================
