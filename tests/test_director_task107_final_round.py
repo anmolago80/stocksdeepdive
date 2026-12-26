@@ -61,7 +61,7 @@ import industries_config as ic
 importlib.reload(industries_store)
 importlib.reload(iae)
 
-NOW = datetime.datetime(2026, 12, 19, 12, 0, tzinfo=datetime.timezone.utc)
+NOW = datetime.datetime(2026, 12, 26, 12, 0, tzinfo=datetime.timezone.utc)
 
 
 def _save_label(industry_key, universe, label, pct_change=12500.0, days_ago=0):

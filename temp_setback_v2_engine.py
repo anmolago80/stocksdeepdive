@@ -386,9 +386,20 @@ def build_numbers_block(ticker, company_name, check_result, industry_classified=
     `industry_classified`: industries_job.classified_companies()'s own
     result, computed ONCE per batch run by the caller and passed in
     here (never re-computed per company - that function scans every
-    saved scan, expensive to call once per ticker)."""
+    saved scan, expensive to call once per ticker).
+
+    TASK 119 (Director-directed, urgent, 26 Dec 2026): `now` must
+    accept EITHER a datetime.date or a datetime.datetime - the admin
+    "as of" test (run_as_of_test_v2()) passes a plain date (straight
+    from st.date_input()), while the real nightly job passes a
+    datetime. Normalized ONCE, here, at the very top, before anything
+    else (including `now` itself, still passed on to commodity_moves()
+    below) ever reads it - same "accepts either, normalize once" fix
+    applied throughout this task; see commodities_engine.price_age_
+    days()'s own matching fix for the one place downstream that still
+    needed its own guard."""
     now = now or _now()
-    as_of = now.date()
+    as_of = now.date() if hasattr(now, "date") else now
     price_fall = (check_result.get("checks") or {}).get("price_fall") or {}
     start_date, end_date, window_days, route = _fall_window(price_fall, as_of)
 
@@ -457,9 +468,15 @@ def refresh_classification_v2(now=None, log=print):
     """Same {"new", "further_fall", "new_results", "safety_net",
     "skipped"} shape as temp_setback_ai_engine._refresh_classification(),
     over v2_eligible_tickers() and temp_setback_store's own V2
-    explanation/refresh-run accessors."""
+    explanation/refresh-run accessors.
+
+    TASK 119: only ever called from submit_temp_setback_v2_batch()
+    (the real nightly job, always `now=None` or a real datetime - no
+    admin "as of" path reaches this function), but `now` is normalized
+    the same defensive way as build_numbers_block() above for
+    consistency, in case that ever changes."""
     now = now or _now()
-    today_iso = now.date().isoformat()
+    today_iso = (now.date() if hasattr(now, "date") else now).isoformat()
     new_today = set(temp_setback_store.new_passer_tickers_on(today_iso))
     groups = {"new": [], "further_fall": [], "new_results": [], "safety_net": [], "skipped": []}
     explanations = {}

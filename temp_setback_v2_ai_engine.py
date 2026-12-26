@@ -495,7 +495,7 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
         temp_setback_store.record_v2_refresh_run(ticker, False, error=error,
                                                     headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,
                                                     model=TEMP_SETBACK_V2_MODEL)
-        return {"ok": False, "error": error}
+        return {"ok": False, "error": error, "cost_usd": cost_usd}
 
     ok, reason = validate_v2_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"])
     if not ok:
@@ -504,7 +504,7 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
         temp_setback_store.record_v2_refresh_run(ticker, False, error=reason,
                                                     headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,
                                                     model=TEMP_SETBACK_V2_MODEL)
-        return {"ok": False, "error": reason}
+        return {"ok": False, "error": reason, "cost_usd": cost_usd}
 
     fall_pct = (ctx["numbers"].get("fall") or {}).get("fall_from_1y_high_pct")
     moat_score = ctx["numbers"].get("moat_score")
@@ -527,7 +527,8 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
     })
     temp_setback_store.record_v2_refresh_run(ticker, True, headlines_used=len(ctx["headlines"]),
                                                 cost_usd=cost_usd, model=TEMP_SETBACK_V2_MODEL)
-    return {"ok": True, "verdict": ai_output["verdict"], "colour": colour, "colour_label": colour_label}
+    return {"ok": True, "verdict": ai_output["verdict"], "colour": colour, "colour_label": colour_label,
+            "cost_usd": cost_usd}
 
 
 def run_company_refresh_v2(ticker, now=None, log=print):
@@ -549,8 +550,12 @@ def run_company_refresh_v2(ticker, now=None, log=print):
         temp_setback_store.record_v2_refresh_run(ticker, False, error=error, model=TEMP_SETBACK_V2_MODEL)
         return {"ok": False, "error": error}
 
+    # TASK 119 (Director-directed, urgent, 26 Dec 2026): pass the SAME
+    # structured-output schema the batch path already sends - without
+    # it, this synchronous admin-test call is free to answer in prose,
+    # which json.loads() below (via _ingest_ai_text()) then chokes on.
     result = ai_client.ask(_SYSTEM_PROMPT, _user_prompt(ctx), model=TEMP_SETBACK_V2_MODEL,
-                            max_tokens=2000, feature="temp_setback_v2", log=log)
+                            max_tokens=2000, feature="temp_setback_v2", log=log, output_schema=_RESPONSE_SCHEMA)
     cost_usd = _sync_cost_usd(result.get("input_tokens"), result.get("output_tokens"))
     try:
         ai_usage_store.record_usage(ai_gate.owner_email(), "temp_setback_v2", TEMP_SETBACK_V2_MODEL,
@@ -827,21 +832,33 @@ def run_as_of_test_v2(tickers, as_of_date, log=print):
         ctx["allowed_numbers"] = driver_engine.allowed_numbers_from_prompt(_SYSTEM_PROMPT, _user_prompt(ctx))
         ctx["allowed_source_ids"] = sorted({h["id"] for h in headlines})
 
+        # TASK 119 (Director-directed, urgent, 26 Dec 2026): pass the
+        # same structured-output schema the batch path already sends -
+        # without it, this synchronous as-of call is free to answer in
+        # prose, which json.loads() below then chokes on ("bad JSON" -
+        # the owner's own live VALE/Cyclical-gems bug report; this is
+        # the same fix applied to V2's own as-of path).
         result = ai_client.ask(_SYSTEM_PROMPT, _user_prompt(ctx), model=TEMP_SETBACK_V2_MODEL,
-                                max_tokens=2000, feature="temp_setback_v2_as_of", log=log)
+                                max_tokens=2000, feature="temp_setback_v2_as_of", log=log,
+                                output_schema=_RESPONSE_SCHEMA)
         if not result.get("ok"):
-            entry["step2"] = {"ok": False, "error": result.get("error")}
+            entry["step2"] = {"ok": False, "error": result.get("error"), "cost_usd": 0.0}
             out[ticker] = entry
             continue
+        # TASK 119: cost_usd computed BEFORE the JSON parse attempt -
+        # real tokens were already spent the moment result["ok"] is
+        # True, so a bad-JSON/validation rejection below must still
+        # report the real cost, never a hardcoded/forgotten 0.0.
+        as_of_cost_usd = _sync_cost_usd(result.get("input_tokens"), result.get("output_tokens"))
         try:
             ai_output = json.loads(result["text"])
         except Exception as e:
-            entry["step2"] = {"ok": False, "error": f"invalid JSON: {e}"}
+            entry["step2"] = {"ok": False, "error": f"invalid JSON: {e}", "cost_usd": as_of_cost_usd}
             out[ticker] = entry
             continue
         ok, reason = validate_v2_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"])
         if not ok:
-            entry["step2"] = {"ok": False, "error": reason}
+            entry["step2"] = {"ok": False, "error": reason, "cost_usd": as_of_cost_usd}
             out[ticker] = entry
             continue
         fall_pct = (numbers.get("fall") or {}).get("fall_from_1y_high_pct")
@@ -849,8 +866,7 @@ def run_as_of_test_v2(tickers, as_of_date, log=print):
             fall_pct, ai_output["damage_to_long_term_earnings"], ai_output["verdict"], ai_output["confidence"],
             numbers.get("moat_score"),
         )
-        cost_usd = _sync_cost_usd(result.get("input_tokens"), result.get("output_tokens"))
         entry["step2"] = {"ok": True, "ai_output": ai_output, "colour": colour, "colour_label": colour_label,
-                            "cost_usd": cost_usd, "numbers": numbers, "headlines": headlines}
+                            "cost_usd": as_of_cost_usd, "numbers": numbers, "headlines": headlines}
         out[ticker] = entry
     return out

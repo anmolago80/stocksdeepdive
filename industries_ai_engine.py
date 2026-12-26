@@ -60,6 +60,17 @@ REFRESH_MIN_DAYS_BETWEEN = 7
 # window.
 MAX_REFRESH_ATTEMPTS_PER_WEEK = 3
 
+# TASK 119 (Director-directed, urgent, 26 Dec 2026): same carve-out as
+# commodities_engine.py's own matching fix - see that module's own
+# comment for the full reasoning. TASK 114 (merged 2026-12-25 06:41
+# UTC) fixed an output_config.format.schema bug that made refresh
+# attempts fail with this exact Anthropic invalid_request_error; an
+# attempt no longer counts toward the 7-day retry cap when EITHER its
+# own stored error text is that schema error, or it happened before
+# the Director's own stated deploy cutoff below.
+_SCHEMA_BUG_ERROR_SUBSTRINGS = ("additionalProperties", "must be explicitly set to false")
+_TASK114_DEPLOY_CUTOFF = datetime.datetime(2026, 12, 25, 6, 43, 0, tzinfo=datetime.timezone.utc)
+
 _HEADLINE_UNIVERSE_QUALIFIERS = {
     "usa": "United States", "australia": "Australia",
     "uk": "United Kingdom", "europe": "Europe",
@@ -87,9 +98,26 @@ def ai_live():
     return (os.environ.get("INDUSTRIES_AI_LIVE") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _attempt_predates_task114_fix(attempt):
+    """True if `attempt` (one {"at", "error"} row from industries_
+    store.refresh_attempts_since()) should NOT count toward the 7-day
+    retry cap - either it IS the TASK 114 schema bug by its own stored
+    error text, or it happened before TASK 114's own deploy fixed it."""
+    error = attempt.get("error") or ""
+    if all(s in error for s in _SCHEMA_BUG_ERROR_SUBSTRINGS):
+        return True
+    try:
+        at = datetime.datetime.fromisoformat(attempt["at"])
+    except (TypeError, ValueError, KeyError):
+        return False  # unparsable timestamp - don't guess, count it as a real attempt
+    return at < _TASK114_DEPLOY_CUTOFF
+
+
 def _retries_exhausted(industry_key, now):
     since = (now - datetime.timedelta(days=7)).isoformat()
-    return industries_store.refresh_attempt_count_since(industry_key, since) >= MAX_REFRESH_ATTEMPTS_PER_WEEK
+    attempts = industries_store.refresh_attempts_since(industry_key, since)
+    counted = [a for a in attempts if not _attempt_predates_task114_fix(a)]
+    return len(counted) >= MAX_REFRESH_ATTEMPTS_PER_WEEK
 
 
 # ----------------------------------------------------------------------
@@ -677,7 +705,7 @@ def _ingest_ai_text(industry_key, ctx, raw_text, cost_usd, now=None, stop_reason
         industries_store.record_refresh_run(industry_key, False, error=error,
                                               headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,
                                               model=ai_client.INDUSTRIES_MODEL)
-        return {"ok": False, "error": error}
+        return {"ok": False, "error": error, "cost_usd": cost_usd}
 
     ok, reason = validate_explanation(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"])
     if not ok:
@@ -686,7 +714,7 @@ def _ingest_ai_text(industry_key, ctx, raw_text, cost_usd, now=None, stop_reason
         industries_store.record_refresh_run(industry_key, False, error=reason,
                                               headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,
                                               model=ai_client.INDUSTRIES_MODEL)
-        return {"ok": False, "error": reason}
+        return {"ok": False, "error": reason, "cost_usd": cost_usd}
 
     today = now.date() if hasattr(now, "date") else now
     new_drivers, driver_log = driver_engine.merge_drivers(
@@ -716,7 +744,7 @@ def _ingest_ai_text(industry_key, ctx, raw_text, cost_usd, now=None, stop_reason
     })
     industries_store.record_refresh_run(industry_key, True, headlines_used=len(ctx["headlines"]),
                                          cost_usd=cost_usd, model=ai_client.INDUSTRIES_MODEL)
-    return {"ok": True, "driver_log": driver_log}
+    return {"ok": True, "driver_log": driver_log, "cost_usd": cost_usd}
 
 
 def run_industry_refresh(industry_key, now=None, log=print):
@@ -745,9 +773,13 @@ def run_industry_refresh(industry_key, now=None, log=print):
         industries_store.record_refresh_run(industry_key, False, error=error, model=ai_client.INDUSTRIES_MODEL)
         return {"ok": False, "error": error}
 
+    # TASK 119 (Director-directed, urgent, 26 Dec 2026): pass the SAME
+    # structured-output schema the batch path already sends - without
+    # it, this synchronous admin-test call is free to answer in prose,
+    # which json.loads() below (via _ingest_ai_text()) then chokes on.
     result = ai_client.ask(
         _SYSTEM_PROMPT, _user_prompt(ctx), model=ai_client.INDUSTRIES_MODEL,
-        max_tokens=3000, feature="industries", log=log,
+        max_tokens=3000, feature="industries", log=log, output_schema=_RESPONSE_SCHEMA,
     )
     cost_usd = ai_client.estimate_cost_usd(
         ai_client.INDUSTRIES_MODEL, result.get("input_tokens"), result.get("output_tokens"), batch=False)

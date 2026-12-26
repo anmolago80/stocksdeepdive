@@ -61,16 +61,15 @@ Verified industry-key mapping (industries_config.py, read fresh,
          (fixed ticker list only)
     "Coking Coal"                       -> coking_coal
     "Thermal Coal"                      -> thermal_coal
-    ALUMINIUM: industries_config.py has NO "Aluminum"/"Aluminium"
-         Yahoo industry string anywhere (confirmed by direct read, not
-         grep alone) and no fixed-ticker list for it either - the
-         Director named aluminium explicitly but this site's own
-         industry scheme has no exact matching bucket for it today.
-         LEFT OUT, not guessed at (e.g. folding Alcoa/AA into
-         diversified_miners would misclassify a pure aluminium
-         producer under an "Other Industrial Metals" iron-ore-flavoured
-         bucket it doesn't belong in) - flagged for Director review,
-         same as every other open gap in this task.
+    ALUMINIUM: CLOSED (TASK 119, Director-directed, urgent, 26 Dec
+         2026) - industries_config.py now has its own dedicated
+         "aluminium" industry ("Aluminium", group "resources") mapped
+         from Yahoo's own "Aluminum" industry string, so Alcoa/AA,
+         South32/S32.AX and every other aluminium producer no longer
+         falls through to diversified_miners' iron-ore-flavoured
+         "Other Industrial Metals & Mining" bucket. This was previously
+         LEFT OUT (see TASK 116's own original handback) because no
+         such mapping existed yet - that gap is now closed.
     "other_precious_metals_mining" (Yahoo "Other Precious Metals &
          Mining" - silver/platinum/palladium miners) is DELIBERATELY
          EXCLUDED - the Director's own list names gold, copper, iron
@@ -191,6 +190,9 @@ CYCLICAL_INDUSTRY_KEYS = frozenset({
     # Metals & mining
     "gold_miners", "copper_miners", "diversified_miners", "steel", "uranium",
     "lithium_batteries", "rare_earths_critical_minerals", "coking_coal", "thermal_coal",
+    # Aluminium (TASK 119, Director-directed, 26 Dec 2026 - closes the
+    # gap this module's own docstring used to flag as "LEFT OUT")
+    "aluminium",
     # Oil & gas (E&P, integrated, drilling, equipment & services, refining - NOT midstream)
     "oil_gas_producers", "oil_gas_e_and_p", "oil_gas_drilling",
     "oil_gas_equipment_services", "oil_gas_refining_marketing",
@@ -222,15 +224,50 @@ CYCLICAL_INDUSTRY_KEYS = frozenset({
 assert CYCLICAL_INDUSTRY_KEYS <= set(ic.INDUSTRIES_BY_KEY.keys()), \
     "cyclical_gems_config.CYCLICAL_INDUSTRY_KEYS contains an unknown industries_config key"
 
+# TASK 119 (Director-directed, urgent, 26 Dec 2026, item 5) - the exact
+# same comment-labeled groupings CYCLICAL_INDUSTRY_KEYS already
+# documents above, built into a queryable dict so cyclical_gems_engine.
+# peer_median_operating_margin()'s own "widen to the related cyclical
+# group when the narrow industry has fewer than 5 size-qualifying
+# peers" rule can look one up without drifting from CYCLICAL_INDUSTRY_
+# KEYS's own comments (changing a comment above without also changing
+# this dict is caught by the self-check assertions just below).
+CYCLICAL_GROUPS = {
+    "metals_mining": ("gold_miners", "copper_miners", "diversified_miners", "steel", "uranium",
+                       "lithium_batteries", "rare_earths_critical_minerals", "coking_coal", "thermal_coal",
+                       "aluminium"),
+    "oil_gas": ("oil_gas_producers", "oil_gas_e_and_p", "oil_gas_drilling",
+                "oil_gas_equipment_services", "oil_gas_refining_marketing"),
+    "chemicals": ("chemicals", "specialty_chemicals"),
+    "agricultural_inputs": ("agricultural_inputs",),
+    "building_materials": ("building_materials",),
+    "lumber_wood": ("lumber_wood_production",),
+    "shipping": ("shipping",),
+    "trucking": ("trucking",),
+    "railroads": ("transport",),
+    "freight_logistics": ("integrated_freight_logistics",),
+    "airlines": ("airlines",),
+}
+CYCLICAL_GROUP_LABELS = {
+    "metals_mining": "metals & mining", "oil_gas": "oil & gas", "chemicals": "chemicals",
+    "agricultural_inputs": "agricultural inputs", "building_materials": "building materials",
+    "lumber_wood": "lumber & wood", "shipping": "marine shipping", "trucking": "trucking",
+    "railroads": "railroads", "freight_logistics": "integrated freight & logistics", "airlines": "airlines",
+}
+CYCLICAL_GROUP_BY_INDUSTRY_KEY = {
+    key: group for group, keys in CYCLICAL_GROUPS.items() for key in keys
+}
+# Self-check: every CYCLICAL_INDUSTRY_KEYS member must belong to
+# exactly one named group, and every group must have a label - a typo
+# here must fail loudly, same as the CYCLICAL_INDUSTRY_KEYS check above.
+assert set(CYCLICAL_GROUP_BY_INDUSTRY_KEY.keys()) == set(CYCLICAL_INDUSTRY_KEYS), \
+    "cyclical_gems_config.CYCLICAL_GROUPS does not exactly cover CYCLICAL_INDUSTRY_KEYS"
+assert set(CYCLICAL_GROUPS.keys()) == set(CYCLICAL_GROUP_LABELS.keys()), \
+    "cyclical_gems_config.CYCLICAL_GROUP_LABELS does not exactly cover CYCLICAL_GROUPS"
+
 # Yahoo industry names left deliberately OUT despite being Director-named
 # or Director-adjacent - documented here (not just in the docstring above)
 # so a test can assert on this list directly.
-ALUMINIUM_LEFT_OUT_REASON = (
-    "industries_config.py has no 'Aluminum'/'Aluminium' Yahoo industry string "
-    "and no fixed-ticker list for it - left out rather than folded into "
-    "diversified_miners (iron-ore-flavoured 'Other Industrial Metals & Mining') "
-    "or any other bucket it doesn't actually belong in. Flagged for Director review."
-)
 OTHER_PRECIOUS_METALS_LEFT_OUT_REASON = (
     "silver/platinum/palladium miners (industries_config key "
     "'other_precious_metals_mining') are not in the Director's own named list "
@@ -281,6 +318,17 @@ ROC_LOOKBACK_YEARS = 5
 # Check 5 - size.
 MARKET_VALUE_MIN_USD = 1_000_000_000
 
+# TASK 119 (Director-directed, urgent, 26 Dec 2026, item 5) - check 2's
+# own peer set: a peer must be at least MARKET_VALUE_MIN_USD (the SAME
+# >=US$1bn size rule check 5/check_size() already uses) to count toward
+# the industry peer median operating margin (otherwise tiny, often
+# loss-making explorers/juniors drag the median down well below what a
+# genuinely large, established competitor is actually posting). If the
+# narrow industry has fewer than this many size-qualifying peers, the
+# peer set widens to the whole related cyclical group (CYCLICAL_GROUPS
+# above) - still size-filtered the same way.
+MIN_SIZE_QUALIFYING_PEERS = 5
+
 # Check 6 - high operating leverage.
 INCREMENTAL_MARGIN_MIN_PCT = 30.0
 INCREMENTAL_MARGIN_MULTIPLE_OF_AVG_MIN = 1.5
@@ -330,6 +378,17 @@ CHECK_ORDER = (
     "cycle_low", "low_cost_producer", "strong_balance_sheet",
     "cash_across_cycle", "size", "operating_leverage",
 )
+
+# TASK 119 (Director-directed, urgent, 26 Dec 2026, item 3): checks 2-4
+# - the ones that read fundamentals_data via cyclical_gems_engine.
+# check()'s own as_of_bundle - as opposed to "cycle_low" (price-only),
+# "size" (market cap from `info`, not a statement), and
+# "operating_leverage" (already has its own "not measurable" neutral
+# state for missing data). The admin "as of" test panel uses this list
+# to show "no financial statements on file for this date" instead of a
+# plain fail for exactly these three when check()'s own "no_statements_
+# as_of" flag is set.
+STATEMENT_DEPENDENT_CHECKS = ("low_cost_producer", "strong_balance_sheet", "cash_across_cycle")
 CARD_LINE_FAIL_REASON = {
     "cycle_low": "not at a cycle low",
     "low_cost_producer": "costs above peers",

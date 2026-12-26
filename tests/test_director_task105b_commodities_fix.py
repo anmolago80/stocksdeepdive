@@ -226,7 +226,7 @@ check("[3c] max_tokens=1200 no longer appears anywhere in commodities_engine.py"
 # ======================================================================
 print("PART 4: per-failure logging")
 
-_now = datetime.datetime(2026, 12, 23, 2, 0, tzinfo=datetime.timezone.utc)
+_now = datetime.datetime(2026, 12, 26, 2, 0, tzinfo=datetime.timezone.utc)
 _logged = []
 
 

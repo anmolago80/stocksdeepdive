@@ -33,6 +33,13 @@ import scan_store
 FUND_HISTORY_PERIOD = "3y"
 LOG_PREFIX = "[industries]"
 
+# TASK 119 (Director-directed, urgent, 26 Dec 2026, item 7) - a ticker
+# marked "no industry on Yahoo" (fill_industry_names_from_yahoo()) is
+# excluded from the next lookup pass for this many days, then becomes
+# eligible again (a company's own listing status / Yahoo's own data
+# can change, so "no industry" is never treated as permanent).
+NO_INDUSTRY_COOLDOWN_DAYS = 30
+
 
 def _now():
     return datetime.datetime.now(datetime.timezone.utc)
@@ -256,13 +263,30 @@ def fill_industry_names_from_yahoo(cap=300, log=print):
     codebase - app.py's own refusal-reason helpers already do this
     check) - this function makes no lock check of its own.
 
-    Returns {"attempted": int, "filled": int, "remaining": int}."""
+    TASK 119 (Director-directed, urgent, 26 Dec 2026, item 7): a ticker
+    whose Yahoo .info genuinely has no "industry" field (a fund/ETF, a
+    delisted/thinly-traded share) is marked via industry_store.mark_
+    no_industry_on_yahoo() and excluded from `missing` for NO_INDUSTRY_
+    COOLDOWN_DAYS - without this, that same unmappable ticker was
+    retried on EVERY press of "Continue with Yahoo lookups", wasting
+    part of each `cap`-sized budget on tickers that can never resolve
+    (the owner's own live evidence: 289/300, 293/300, 295/300 filled
+    across presses). Re-checked periodically (not forever) since a
+    company's own listing status or Yahoo's own data can change.
+
+    Returns {"attempted": int, "filled": int, "no_industry_on_yahoo":
+    int, "remaining": int} - "remaining" is "still to look up" (never
+    attempted yet and not on cooldown), NOT a raw total-missing count."""
     import yfinance as yf
 
+    since = (_now() - datetime.timedelta(days=NO_INDUSTRY_COOLDOWN_DAYS)).isoformat()
+    on_cooldown = industry_store.no_industry_on_yahoo_since(since)
+
     tickers = sorted(_every_company_ticker())
-    missing = [t for t in tickers if not industry_store.get(t)]
+    missing = [t for t in tickers if not industry_store.get(t) and t not in on_cooldown]
     attempted = 0
     filled = 0
+    no_industry = 0
     for t in missing[:max(0, int(cap or 0))]:
         attempted += 1
         try:
@@ -275,10 +299,16 @@ def fill_industry_names_from_yahoo(cap=300, log=print):
             industry_store.learn(t, industry)
             filled += 1
         else:
-            log(f"{LOG_PREFIX} {t}: Yahoo info has no industry field")
-    remaining = sum(1 for t in tickers if not industry_store.get(t))
-    log(f"{LOG_PREFIX} fill-from-yahoo: {filled}/{attempted} filled, {remaining} still unmapped")
-    return {"attempted": attempted, "filled": filled, "remaining": remaining}
+            industry_store.mark_no_industry_on_yahoo(t)
+            no_industry += 1
+            log(f"{LOG_PREFIX} {t}: Yahoo info has no industry field - "
+                f"skipping for {NO_INDUSTRY_COOLDOWN_DAYS} days")
+    on_cooldown_after = industry_store.no_industry_on_yahoo_since(since)
+    remaining = sum(1 for t in tickers if not industry_store.get(t) and t not in on_cooldown_after)
+    log(f"{LOG_PREFIX} fill-from-yahoo: {filled} filled, {no_industry} no industry on Yahoo, "
+        f"{remaining} still to look up")
+    return {"attempted": attempted, "filled": filled, "no_industry_on_yahoo": no_industry,
+            "remaining": remaining}
 
 
 # ----------------------------------------------------------------------

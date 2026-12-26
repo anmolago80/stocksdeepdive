@@ -236,7 +236,14 @@ def price_age_days(latest_daily_date, now=None):
     and `now` (defaults to the real current UTC time) - the single
     staleness calculation price_stats()/the admin price check both use,
     so there is exactly one place that ever decides what "stale" means.
-    None if `latest_daily_date` is falsy/unparsable."""
+    None if `latest_daily_date` is falsy/unparsable.
+
+    TASK 119 (Director-directed, urgent, 26 Dec 2026): `now` accepts
+    EITHER a datetime.date or a datetime.datetime - reachable with a
+    plain date via temp_setback_v2_engine.build_numbers_block()'s own
+    admin "as of" path (commodity_moves() -> price_stats() -> here),
+    which normalizes its own `now`/`as_of` to a date but still passes
+    that same `now` on to commodity_moves()."""
     if not latest_daily_date:
         return None
     try:
@@ -244,7 +251,8 @@ def price_age_days(latest_daily_date, now=None):
     except (TypeError, ValueError):
         return None
     now = now or _now()
-    return (now.date() - latest).days
+    now_date = now.date() if hasattr(now, "date") else now
+    return (now_date - latest).days
 
 
 def price_stats(key, now=None):
@@ -567,10 +575,44 @@ MAX_REFRESH_ATTEMPTS_PER_WEEK = 3
 # the old two-kind design already relied on.
 AUTO_REFRESH_KIND = "auto"
 
+# TASK 119 (Director-directed, urgent, 26 Dec 2026): TASK 114 (merged
+# 2026-12-25 06:41 UTC) fixed an output_config.format.schema bug
+# ("additionalProperties must be explicitly set to false") that made
+# EVERY commodity refresh attempt between 21-25 Dec fail with this
+# exact Anthropic invalid_request_error. _retries_exhausted() below
+# used to count those now-obsolete failures toward the 7-day retry cap,
+# which locked the original 12 commodities out of a real refresh
+# attempt for a full week from their LAST (already-fixed) failure. An
+# attempt no longer counts when EITHER its own stored error text is
+# this exact schema error, OR it happened before the Director's own
+# stated deploy cutoff below (whichever attempts are older than the
+# fix can't possibly be hitting the schema bug by name - e.g. a stored
+# error from before structured outputs even existed - so the cutoff
+# alone is enough to exclude them even without the text match).
+_SCHEMA_BUG_ERROR_SUBSTRINGS = ("additionalProperties", "must be explicitly set to false")
+_TASK114_DEPLOY_CUTOFF = datetime.datetime(2026, 12, 25, 6, 43, 0, tzinfo=datetime.timezone.utc)
+
+
+def _attempt_predates_task114_fix(attempt):
+    """True if `attempt` (one {"at", "error"} row from store.refresh_
+    attempts_since()) should NOT count toward the 7-day retry cap -
+    either it IS the TASK 114 schema bug by its own stored error text,
+    or it happened before TASK 114's own deploy fixed that bug."""
+    error = attempt.get("error") or ""
+    if all(s in error for s in _SCHEMA_BUG_ERROR_SUBSTRINGS):
+        return True
+    try:
+        at = datetime.datetime.fromisoformat(attempt["at"])
+    except (TypeError, ValueError, KeyError):
+        return False  # unparsable timestamp - don't guess, count it as a real attempt
+    return at < _TASK114_DEPLOY_CUTOFF
+
 
 def _retries_exhausted(key, now):
     since = (now - datetime.timedelta(days=7)).isoformat()
-    return store.refresh_attempt_count_since(key, AUTO_REFRESH_KIND, since) >= MAX_REFRESH_ATTEMPTS_PER_WEEK
+    attempts = store.refresh_attempts_since(key, AUTO_REFRESH_KIND, since)
+    counted = [a for a in attempts if not _attempt_predates_task114_fix(a)]
+    return len(counted) >= MAX_REFRESH_ATTEMPTS_PER_WEEK
 
 
 def refresh_trigger(key, now=None):
@@ -929,9 +971,14 @@ def run_commodity_refresh(key, now=None, log=print):
         store.record_refresh_run(key, False, error=error, model=ai_client.COMMODITIES_MODEL, kind="manual")
         return {"ok": False, "error": error}
 
+    # TASK 119 (Director-directed, urgent, 26 Dec 2026): pass the SAME
+    # structured-output schema the batch path already sends via
+    # _batch_request_params()'s own output_config - without it, this
+    # synchronous admin-test call is free to answer in prose, which
+    # json.loads() below then chokes on ("bad JSON").
     result = ai_client.ask(
         _SYSTEM_PROMPT, _user_prompt(ctx), model=ai_client.COMMODITIES_MODEL,
-        max_tokens=3000, feature="commodities", log=log,
+        max_tokens=3000, feature="commodities", log=log, output_schema=_RESPONSE_SCHEMA,
     )
     cost_usd = ai_client.estimate_cost_usd(
         ai_client.COMMODITIES_MODEL, result.get("input_tokens"), result.get("output_tokens"), batch=False)
@@ -989,7 +1036,7 @@ def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None, kind=None, stop_reas
         store.save_commentary_attempt(key, False, error=error)
         store.record_refresh_run(key, False, error=error, headlines_used=len(ctx["headlines"]),
                                   cost_usd=cost_usd, model=ai_client.COMMODITIES_MODEL, kind=kind)
-        return {"ok": False, "error": error}
+        return {"ok": False, "error": error, "cost_usd": cost_usd}
 
     ok, reason = driver_engine.validate_commentary(
         ai_output, allowed_numbers=ctx["allowed_numbers"], allowed_source_ids=ctx["allowed_source_ids"])
@@ -998,9 +1045,14 @@ def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None, kind=None, stop_reas
         store.save_commentary_attempt(key, False, error=reason)
         store.record_refresh_run(key, False, error=reason, headlines_used=len(ctx["headlines"]),
                                   cost_usd=cost_usd, model=ai_client.COMMODITIES_MODEL, kind=kind)
-        return {"ok": False, "error": reason}
+        return {"ok": False, "error": reason, "cost_usd": cost_usd}
 
-    today = now.date()
+    # TASK 119: `now` is already guaranteed to be a real datetime here
+    # (normalized at this function's own top - see above; every caller
+    # passes None or a real datetime, never a plain date - there is no
+    # admin "as of" path into this function), but guarded the same
+    # defensive way as the rest of this task for consistency.
+    today = now.date() if hasattr(now, "date") else now
     new_drivers, driver_log = driver_engine.merge_drivers(
         ctx["drivers"], ai_output.get("drivers") or [], ai_output.get("removed_drivers") or [],
         ctx["allowed_source_ids"], today,
@@ -1037,7 +1089,8 @@ def _ingest_ai_text(key, ctx, raw_text, cost_usd, now=None, kind=None, stop_reas
     })
     store.record_refresh_run(key, True, headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,
                               model=ai_client.COMMODITIES_MODEL, kind=kind)
-    return {"ok": True, "label_changed": label_changed, "driver_log": driver_log, "label_log": label_log}
+    return {"ok": True, "label_changed": label_changed, "driver_log": driver_log, "label_log": label_log,
+            "cost_usd": cost_usd}
 
 
 _BATCH_RESPONSE_SCHEMA = _RESPONSE_SCHEMA

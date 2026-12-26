@@ -287,7 +287,7 @@ def _seed_refresh_run(key, at, kind, ok=True):
         )
 
 
-_T7 = datetime.datetime(2026, 12, 6, 2, 0, tzinfo=datetime.timezone.utc)
+_T7 = datetime.datetime(2026, 12, 26, 2, 0, tzinfo=datetime.timezone.utc)
 
 check("[7a] a commodity that has never been refreshed (no commentary, no runs) is always "
       "due, as 'first_writeup'",

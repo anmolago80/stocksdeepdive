@@ -106,8 +106,15 @@ for name, schema in _ALL_SCHEMAS.items():
 # deliberate/documented update, not a silent workaround) added a
 # genuine fifth: temp_setback_v2_ai_engine.py's own new schema, now
 # itself included in _ALL_SCHEMAS above and covered by this same
-# audit - the count below is updated to 5 to match, not loosened to
-# "at least 4".
+# audit. TASK 119 (Director-directed, urgent, 26 Dec 2026, item 4,
+# ALSO deliberate/documented) adds two more: ai_client.py itself (the
+# new optional output_schema param on ask(), which forwards it to
+# output_config - the plumbing, not a schema definition of its own)
+# and cyclical_gems_ai_engine.py (its admin as-of path now passes its
+# own _RESPONSE_SCHEMA too, AND its batch submission's own pre-
+# existing bug - a non-existent "response_format" field - was fixed to
+# use this same real output_config shape) - the count below is updated
+# to 7 to match, not loosened to "at least 5".
 _grep = subprocess.run(
     ["grep", "-rl", "output_config", "--include=*.py", "."],
     cwd=_repo_root, capture_output=True, text=True,
@@ -116,10 +123,11 @@ _output_config_files = {
     f.strip() for f in _grep.stdout.splitlines()
     if not f.strip().startswith("./tests/")
 }
-check(f"[1-inventory] output_config appears in exactly the 5 known files - got {_output_config_files}",
+check(f"[1-inventory] output_config appears in exactly the 7 known files - got {_output_config_files}",
       _output_config_files == {
           "./commodities_engine.py", "./industries_ai_engine.py",
           "./temp_setback_ai_engine.py", "./temp_setback_v2_ai_engine.py", "./top100_engine.py",
+          "./ai_client.py", "./cyclical_gems_ai_engine.py",
       })
 
 

@@ -418,6 +418,13 @@ REBUILDABLE_TABLES = [
     # overwrite, a live scan naturally rebuilds" shape as sector_cache
     # just above.
     "industry_cache",
+    # TASK 119 (Director-directed, urgent, 26 Dec 2026, item 7) -
+    # industry_store.py's own "no industry on Yahoo, checked on <date>"
+    # 30-day cooldown marker - same naturally-rebuilt-by-a-live-lookup
+    # shape as industry_cache just above (a lost marker simply means
+    # that ticker gets looked up again sooner than its full 30 days,
+    # never a correctness issue).
+    "industry_unmapped",
     "snapshots",
     "stress_long_history_v4", "stress_result_cache_v10",
     "top100_batch_state", "top100_ingest_log", "top100_oneoff_queue",

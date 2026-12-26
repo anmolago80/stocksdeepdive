@@ -819,11 +819,23 @@ def check(ticker, as_of=None, log=print, price_rows=None):
     {"ticker", "as_of", "applicable": bool, "not_applicable_reason": None|
      "bank_insurer"|"fund_etf", "overall": None|"pass"|"fail",
      "checks": {<name>: {"pass": bool, ...figures, "detail": str}, ...},
-     "notes": [str, ...]}
+     "notes": [str, ...], "no_statements_as_of": bool}
 
     Never raises on a missing/thin bundle - a check with insufficient
     data simply reads "pass": False with its own "detail" saying why,
     same as every other state here.
+
+    "no_statements_as_of" (TASK 119, Director-directed, urgent, 26 Dec
+    2026): True when there are ZERO as-of-eligible fiscal years on file
+    at all (eligible_years == 0 - as opposed to some data existing but
+    a company genuinely failing a check on its merits) - distinct from
+    "notes"' own _missing_old_year_note(), which still fires on a THIN
+    (but non-empty) history. The admin "as of" test panels (both this
+    pipeline's own and temp_setback_v2's, which reuses this exact
+    check() call as its Step 1) read this field to show "no financial
+    statements on file for this date" instead of a plain fail for the
+    statement-dependent checks - this field alone never changes
+    "overall"/any individual check's own "pass" value.
 
     `price_rows` (TASK 108B, optional) - forwarded straight to _check_
     price_fall()'s own same-named parameter; see that function's own
@@ -867,6 +879,7 @@ def check(ticker, as_of=None, log=print, price_rows=None):
         "applicable": True, "not_applicable_reason": None,
         "overall": overall, "checks": checks, "notes": notes,
         "fiscal_years_used": eligible_years,
+        "no_statements_as_of": eligible_years == 0,
     }
 
 

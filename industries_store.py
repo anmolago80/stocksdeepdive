@@ -895,6 +895,26 @@ def refresh_attempt_count_since(industry_key, since_iso):
     return int(row[0]) if row else 0
 
 
+def refresh_attempts_since(industry_key, since_iso):
+    """Every ("at", "error") pair for industries_refresh_runs rows of
+    this industry at or after `since_iso` - refresh_attempt_count_
+    since()'s own row-level detail (TASK 119, Director-directed,
+    urgent, 26 Dec 2026), needed so a caller can decide WHICH attempts
+    actually count toward the 7-day retry cap (industries_ai_engine.
+    _retries_exhausted() ignoring TASK 114's own since-fixed schema-bug
+    errors and anything from before that fix's own deploy), same shape
+    as commodities_store.refresh_attempts_since()."""
+    conn = _conn()
+    try:
+        rows = conn.execute(
+            "SELECT at, error FROM industries_refresh_runs WHERE industry_key = ? AND at >= ? ORDER BY id",
+            (industry_key, since_iso),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [{"at": r[0], "error": r[1]} for r in rows]
+
+
 def refresh_runs_since(since_iso):
     """Every refresh run at or after `since_iso` - used by the admin
     panel's own per-run detail (ai_usage_store.usage_by_feature_this_

@@ -176,6 +176,26 @@ INDUSTRIES = [
     {"key": "diversified_miners", "name": "Diversified miners", "group": "resources",
      "yahoo_names": ["Other Industrial Metals & Mining"], "yahoo_prefixes": [],
      "fund": "PICK", "search_words": ["iron ore demand", "diversified miner production", "China steel demand"]},
+    # TASK 119 (Director-directed, urgent, 26 Dec 2026, item 6) - closes
+    # the gap TASK 116's own build flagged (cyclical_gems_config.py's
+    # module docstring used to document this as "LEFT OUT" - now
+    # mapped). Yahoo's own industry string for an aluminium producer
+    # (e.g. Alcoa/AA, South32/S32.AX) is "Aluminum" (American spelling -
+    # this is Yahoo's own literal taxonomy string, matched exactly as
+    # every other yahoo_names entry in this file is; NOT independently
+    # re-verified against a live Yahoo call in this sandboxed dev
+    # environment, which has no network access to finance.yahoo.com -
+    # flagged for the owner to confirm against a real AA/S32.AX lookup
+    # on first live run). "fund": None - unlike gold/copper/diversified/
+    # steel/uranium (each a real, liquid, single-purpose ETF), no
+    # comparably liquid PURE-PLAY aluminium-producer ETF could be
+    # verified as genuinely existing and liquid in this environment
+    # (no network access to check) - never guessed at, same "fund: None
+    # when no good fund exists" convention this file already uses for
+    # chemicals/pipelines_energy_services above.
+    {"key": "aluminium", "name": "Aluminium", "group": "resources",
+     "yahoo_names": ["Aluminum"], "yahoo_prefixes": [],
+     "fund": None, "search_words": ["aluminium price", "alumina supply", "aluminium smelter output"]},
     {"key": "uranium", "name": "Uranium", "group": "energy_power",
      "yahoo_names": ["Uranium"], "yahoo_prefixes": [],
      "fund": "URA", "search_words": ["uranium price", "nuclear reactor restart", "uranium supply contract"]},
@@ -599,7 +619,7 @@ INDUSTRIES = [
      "fund": None, "search_words": ["buy now pay later volumes", "fintech lending growth", "consumer fintech adoption"]},
 ]
 INDUSTRIES_BY_KEY = {i["key"]: i for i in INDUSTRIES}
-assert len(INDUSTRIES) == 148, f"expected 148 industries, got {len(INDUSTRIES)}"
+assert len(INDUSTRIES) == 149, f"expected 149 industries, got {len(INDUSTRIES)}"
 assert len({i["key"] for i in INDUSTRIES}) == len(INDUSTRIES), "duplicate industry key"
 
 # ----------------------------------------------------------------------
@@ -706,6 +726,8 @@ STARTING_NOTES = {
                        "headwind": "Weak construction in China; late, over-budget projects."},
     "diversified_miners": {"tailwind": "Broad demand and large low-cost mines.",
                             "headwind": "China's steel demand is maturing."},
+    "aluminium": {"tailwind": "Construction, packaging and vehicle demand; smelter curtailments.",
+                  "headwind": "High energy costs for smelting; oversupply from new capacity."},
     "uranium": {"tailwind": "Reactor restarts and new builds.",
                 "headwind": "Policy changes; delayed utility purchases."},
     "lithium_batteries": {"tailwind": "Electric vehicles and grid storage.",

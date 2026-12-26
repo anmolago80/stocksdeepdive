@@ -209,27 +209,37 @@ check("[5a] same label, <15% move, recent write-up -> None (no AI call)",
 # ======================================================================
 print("PART 6: commodities - retry-exhaustion safety rail")
 
-_seed_commodity_refresh_run("aluminium", False, ce.AUTO_REFRESH_KIND, NOW)
-_seed_commodity_refresh_run("aluminium", False, ce.AUTO_REFRESH_KIND, NOW + datetime.timedelta(hours=1))
-check("[6a] 2 of 3 failed attempts this week - still due (retries not yet exhausted)",
-      ce.refresh_trigger("aluminium", now=NOW + datetime.timedelta(hours=2)) == "first_writeup")
-_seed_commodity_refresh_run("aluminium", False, ce.AUTO_REFRESH_KIND, NOW + datetime.timedelta(hours=2))
-check("[6b] a 3rd failed attempt in the same 7-day window exhausts retries - no call",
-      ce.refresh_trigger("aluminium", now=NOW + datetime.timedelta(hours=3)) is None)
-check("[6c] once 7 days pass since that 3rd failure, retries are no longer exhausted",
-      ce.refresh_trigger("aluminium", now=NOW + datetime.timedelta(days=8)) == "first_writeup")
+# TASK 119 (Director-directed, urgent, 26 Dec 2026): a LOCAL "now" anchor,
+# after TASK 114's own schema-bug-fix deploy cutoff (2026-12-25T06:43Z) -
+# this PART's own seeded attempts have no error text at all (ok=False with
+# no `error` column set), so _retries_exhausted()'s new carve-out would
+# otherwise exclude EVERY one of them by date alone (the file's own global
+# NOW, 2026-06-15, predates that cutoff) and silently defeat this PART's
+# whole point. Scoped to this PART only - every other PART keeps using the
+# file's own global NOW, untouched.
+_NOW6 = datetime.datetime(2026, 12, 26, 2, 0, tzinfo=datetime.timezone.utc)
 
-_seed_commodity_refresh_run("steel_hrc", True, ce.AUTO_REFRESH_KIND, NOW)
-_seed_commodity_refresh_run("steel_hrc", True, ce.AUTO_REFRESH_KIND, NOW + datetime.timedelta(hours=1))
-_seed_commodity_refresh_run("steel_hrc", True, ce.AUTO_REFRESH_KIND, NOW + datetime.timedelta(hours=2))
+_seed_commodity_refresh_run("aluminium", False, ce.AUTO_REFRESH_KIND, _NOW6)
+_seed_commodity_refresh_run("aluminium", False, ce.AUTO_REFRESH_KIND, _NOW6 + datetime.timedelta(hours=1))
+check("[6a] 2 of 3 failed attempts this week - still due (retries not yet exhausted)",
+      ce.refresh_trigger("aluminium", now=_NOW6 + datetime.timedelta(hours=2)) == "first_writeup")
+_seed_commodity_refresh_run("aluminium", False, ce.AUTO_REFRESH_KIND, _NOW6 + datetime.timedelta(hours=2))
+check("[6b] a 3rd failed attempt in the same 7-day window exhausts retries - no call",
+      ce.refresh_trigger("aluminium", now=_NOW6 + datetime.timedelta(hours=3)) is None)
+check("[6c] once 7 days pass since that 3rd failure, retries are no longer exhausted",
+      ce.refresh_trigger("aluminium", now=_NOW6 + datetime.timedelta(days=8)) == "first_writeup")
+
+_seed_commodity_refresh_run("steel_hrc", True, ce.AUTO_REFRESH_KIND, _NOW6)
+_seed_commodity_refresh_run("steel_hrc", True, ce.AUTO_REFRESH_KIND, _NOW6 + datetime.timedelta(hours=1))
+_seed_commodity_refresh_run("steel_hrc", True, ce.AUTO_REFRESH_KIND, _NOW6 + datetime.timedelta(hours=2))
 check("[6d] 3 SUCCESSFUL attempts in the same week never trip the retry-exhaustion rail "
       "(it only ever engages after a FAILED attempt)",
-      ce.refresh_trigger("steel_hrc", now=NOW + datetime.timedelta(hours=3)) == "first_writeup")
+      ce.refresh_trigger("steel_hrc", now=_NOW6 + datetime.timedelta(hours=3)) == "first_writeup")
 
-_seed_commodity_refresh_run("wti_oil", False, "manual", NOW)
+_seed_commodity_refresh_run("wti_oil", False, "manual", _NOW6)
 check("[6e] a 'manual' (admin single-key test) failed attempt is invisible to the 'auto' "
       "retry-exhaustion rail - wti_oil is still due",
-      ce.refresh_trigger("wti_oil", now=NOW + datetime.timedelta(hours=1)) == "first_writeup")
+      ce.refresh_trigger("wti_oil", now=_NOW6 + datetime.timedelta(hours=1)) == "first_writeup")
 
 
 # ======================================================================
@@ -452,15 +462,21 @@ check("[12b] once 7 days pass, the (still-pending) label change fires",
 # ======================================================================
 print("PART 13: industries - retry-exhaustion safety rail")
 
+# TASK 119: same LOCAL post-cutoff "now" anchor as PART 6 above, and for
+# the same reason - this PART's own seeded attempts carry no error text,
+# so the file's own global (pre-cutoff) NOW would otherwise have every
+# one of them excluded by date alone, silently defeating this PART.
+_NOW13 = datetime.datetime(2026, 12, 26, 2, 0, tzinfo=datetime.timezone.utc)
+
 istore.save_industry_result("capital_markets", "usa", {"label": "Long bull"})
-_seed_industry_refresh_run("capital_markets", False, NOW)
-_seed_industry_refresh_run("capital_markets", False, NOW + datetime.timedelta(hours=1))
-_seed_industry_refresh_run("capital_markets", False, NOW + datetime.timedelta(hours=2))
+_seed_industry_refresh_run("capital_markets", False, _NOW13)
+_seed_industry_refresh_run("capital_markets", False, _NOW13 + datetime.timedelta(hours=1))
+_seed_industry_refresh_run("capital_markets", False, _NOW13 + datetime.timedelta(hours=2))
 check("[13a] 3 failed attempts in the trailing 7-day window exhausts retries - no call "
       "even though capital_markets has no explanation yet",
-      iae.refresh_trigger("capital_markets", now=NOW + datetime.timedelta(hours=3)) is None)
+      iae.refresh_trigger("capital_markets", now=_NOW13 + datetime.timedelta(hours=3)) is None)
 check("[13b] once 7 days pass, retries are no longer exhausted",
-      iae.refresh_trigger("capital_markets", now=NOW + datetime.timedelta(days=8)) == "first_writeup")
+      iae.refresh_trigger("capital_markets", now=_NOW13 + datetime.timedelta(days=8)) == "first_writeup")
 
 
 # ======================================================================

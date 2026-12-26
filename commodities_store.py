@@ -647,6 +647,26 @@ def refresh_attempt_count_since(key, kind, since_iso):
     return row[0] if row else 0
 
 
+def refresh_attempts_since(key, kind, since_iso):
+    """Every ("at", "error") pair for commodities_refresh_runs rows of
+    this key/kind at or after `since_iso` - refresh_attempt_count_
+    since()'s own row-level detail (TASK 119, Director-directed,
+    urgent, 26 Dec 2026), needed so a caller can decide WHICH attempts
+    actually count toward a retry cap (commodities_engine._retries_
+    exhausted() ignoring TASK 114's own since-fixed schema-bug errors
+    and anything from before that fix's own deploy), rather than
+    treating every stored attempt, whatever it failed with, equally."""
+    conn = _conn()
+    try:
+        rows = conn.execute(
+            "SELECT at, error FROM commodities_refresh_runs WHERE key = ? AND kind = ? AND at >= ? ORDER BY id",
+            (key, kind, since_iso),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [{"at": r[0], "error": r[1]} for r in rows]
+
+
 def refresh_runs_since(since_iso):
     """Every refresh run at or after `since_iso` (an ISO timestamp) -
     used to sum this calendar month's cost without needing a second,

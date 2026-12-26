@@ -311,8 +311,14 @@ def run_step1_nightly(now=None, log=print):
     silently dropped from the universe).
 
     Returns {"assessed": int, "checked": int, "passed": int,
-    "yahoo_fallback_calls": int, "yahoo_fallback_skipped": [ticker, ...]}."""
-    as_of = (now or datetime.datetime.now(datetime.timezone.utc)).date()
+    "yahoo_fallback_calls": int, "yahoo_fallback_skipped": [ticker, ...]}.
+
+    TASK 119: only ever called from the real nightly job (always
+    `now=None` or a real datetime - no admin "as of" path reaches this
+    function), but `now` is normalized the same defensive way as every
+    other function this task touched, in case that ever changes."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    as_of = now.date() if hasattr(now, "date") else now
     universe = assessed_universe(log=log)
     temp_setback_store.save_universe([
         {"ticker": t, "company_name": e.get("company_name"), "source_tabs": sorted(e["source_tabs"])}

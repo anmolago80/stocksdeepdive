@@ -165,7 +165,8 @@ def estimate_cost_usd(model, input_tokens, output_tokens, batch=False):
     return 0.0
 
 
-def ask(system_prompt, user_message, model=MODEL_HAIKU, max_tokens=700, feature="ask", log=print):
+def ask(system_prompt, user_message, model=MODEL_HAIKU, max_tokens=700, feature="ask", log=print,
+        output_schema=None):
     """Runs one Anthropic call. Returns a dict, always with every key
     below - never raises:
 
@@ -192,7 +193,22 @@ def ask(system_prompt, user_message, model=MODEL_HAIKU, max_tokens=700, feature=
         here also clears the Admin panel's "AI scoring failing"
         banner, same as a nightly top100 call succeeding would.
     log: where ai_auth_state's own log lines go - defaults to print,
-        same as every other caller of ai_auth_state in this codebase."""
+        same as every other caller of ai_auth_state in this codebase.
+    output_schema: TASK 119 (Director-directed, urgent, 26 Dec 2026) -
+        optional JSON schema dict. When given, passed to Anthropic as
+        `output_config={"format": {"type": "json_schema", "schema":
+        output_schema}}` - the EXACT same structured-output shape
+        every Batches API pipeline on this site already sends with its
+        own request (see e.g. commodities_engine.py's own _batch_
+        request_params()). Omitted (every caller that predates this
+        parameter), behavior is byte-identical to before - the model
+        is free to answer in prose, same as always. A caller that
+        parses `result["text"]` as JSON should ALWAYS pass its own
+        schema here - every admin/as-of synchronous ask() call on this
+        site does, after this same task's own fix (a structured-output
+        response still comes back as an ordinary text content block -
+        resp.content's own block.type is still "text" - so no parsing
+        change was needed here, only the request itself)."""
     result = {"ok": False, "text": None, "error": None,
               "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
               "model": model, "stop_reason": None}
@@ -209,12 +225,15 @@ def ask(system_prompt, user_message, model=MODEL_HAIKU, max_tokens=700, feature=
 
     try:
         client = anthropic.Anthropic(api_key=api_key)
-        resp = client.messages.create(
+        create_kwargs = dict(
             model=model,
             max_tokens=max_tokens,
             system=system_prompt,
             messages=[{"role": "user", "content": user_message}],
         )
+        if output_schema is not None:
+            create_kwargs["output_config"] = {"format": {"type": "json_schema", "schema": output_schema}}
+        resp = client.messages.create(**create_kwargs)
         ai_auth_state.record_success(log=log)
         text = "".join(
             block.text for block in resp.content

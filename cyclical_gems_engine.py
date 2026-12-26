@@ -369,22 +369,13 @@ def _latest_operating_margin(income_df):
     return oi / rev, oi
 
 
-def peer_median_operating_margin(industry_key, exclude_ticker=None, log=print):
-    """Median LATEST operating margin across this ticker's own site
-    industry (industries_store's own ~148-industry TASK 107B scheme -
-    the Director's own spec never asks for a different industry
-    taxonomy than the site already has, so this reuses industries_
-    store.get_membership() rather than peer_context.py's SEPARATE
-    sector/market-based peer scheme, which answers a different
-    question). Unioned across every industries_store universe (the
-    Director's "industry peers on the site", not "same-country peers
-    only"). Reads ONLY fundamentals_data.peek_cached_bundle() - a no-
-    fetch, TTL-ignoring disk cache peek (same one temporary_setback.
-    latest_known_period_end() already uses for exactly this "don't
-    hammer Yahoo across hundreds of peers just to classify one ticker"
-    reason) - never a live Yahoo call per peer. A peer with no cached
-    bundle, or no usable operating margin, is simply excluded from the
-    median - never guessed. None if no peer at all has a usable margin."""
+def _peers_in_industry(industry_key, exclude_ticker=None, log=print):
+    """Every OTHER ticker on the site in `industry_key` (industries_
+    store's own ~148-industry TASK 107B scheme), unioned across every
+    industries_store universe - the Director's "industry peers on the
+    site", not "same-country peers only". Shared by peer_median_
+    operating_margin()'s narrow-industry pass and its own widened-
+    group pass (just called once per key in the group)."""
     peers = set()
     for universe in ic.UNIVERSES:
         try:
@@ -394,7 +385,25 @@ def peer_median_operating_margin(industry_key, exclude_ticker=None, log=print):
                     peers.add(t)
         except Exception as e:
             log(f"[cyclical_gems] get_membership({industry_key}, {universe}) failed: {e}")
-    margins = []
+    return peers
+
+
+def _size_qualifying_peer_margins(peers, log=print):
+    """{ticker: operating_margin} for every peer in `peers` that has
+    BOTH a usable latest operating margin AND a market cap >=
+    cgc.MARKET_VALUE_MIN_USD (the SAME >=US$1bn size rule check_size()
+    already uses) - TASK 119 (Director-directed, urgent, 26 Dec 2026,
+    item 5): a tiny, often loss-making junior/explorer sharing the same
+    Yahoo industry bucket as a large, established producer has no
+    business dragging that producer's own peer-median comparison down.
+    Reads ONLY fundamentals_data.peek_cached_bundle() - a no-fetch,
+    TTL-ignoring disk cache peek (same one temporary_setback.latest_
+    known_period_end() already uses for exactly this "don't hammer
+    Yahoo across hundreds of peers just to classify one ticker" reason)
+    - never a live Yahoo call per peer. A peer with no cached bundle,
+    no usable margin, or no usable market cap is simply excluded -
+    never guessed."""
+    out = {}
     for t in peers:
         try:
             bundle = fundamentals_data.peek_cached_bundle(t)
@@ -406,17 +415,97 @@ def peer_median_operating_margin(industry_key, exclude_ticker=None, log=print):
         if income is None or getattr(income, "empty", True):
             continue
         margin, _ = _latest_operating_margin(income)
-        if margin is not None:
-            margins.append(margin)
-    if not margins:
+        if margin is None:
+            continue
+        mcap = market_cap_usd(bundle, log=log)
+        if mcap is None or mcap < cgc.MARKET_VALUE_MIN_USD:
+            continue
+        out[t] = margin
+    return out
+
+
+def _median(values):
+    values = sorted(values)
+    n = len(values)
+    if n == 0:
         return None
-    margins.sort()
-    n = len(margins)
     mid = n // 2
-    return margins[mid] if n % 2 else (margins[mid - 1] + margins[mid]) / 2
+    return values[mid] if n % 2 else (values[mid - 1] + values[mid]) / 2
 
 
-def check_low_cost_producer(as_of_bundle, peer_median_margin):
+def peer_median_operating_margin(industry_key, exclude_ticker=None, log=print):
+    """{"median": float|None, "peer_count": int, "peer_set_label": str,
+    "widened": bool} - median LATEST operating margin across `industry_
+    key`'s own SIZE-QUALIFYING peers only (>=US$1bn market cap, same
+    rule check_size() uses - item 5's own fix: without this filter, a
+    handful of tiny loss-making explorers/juniors sharing the same
+    Yahoo industry bucket as a large established producer can drag the
+    whole comparison down to a median the producer trivially beats).
+    If the narrow industry has fewer than cgc.MIN_SIZE_QUALIFYING_PEERS
+    size-qualifying peers, widens to every OTHER key in `industry_key`'s
+    own named cyclical group (cgc.CYCLICAL_GROUPS - e.g. diversified_
+    miners widens to the whole "metals & mining" group), still under
+    the SAME size filter. "peer_set_label" names exactly which peer set
+    was actually used, for the check's own transparent detail text.
+    "median"/"peer_count" are 0/None when NOTHING qualifies even after
+    widening - the existing "no industry peer median available on the
+    site today" fallback (check_low_cost_producer()) is unchanged."""
+    narrow_peers = _peers_in_industry(industry_key, exclude_ticker=exclude_ticker, log=log)
+    margins_by_ticker = _size_qualifying_peer_margins(narrow_peers, log=log)
+
+    if len(margins_by_ticker) >= cgc.MIN_SIZE_QUALIFYING_PEERS:
+        return {
+            "median": _median(margins_by_ticker.values()),
+            "peer_count": len(margins_by_ticker),
+            "peer_set_label": industry_key,
+            "widened": False,
+        }
+
+    group_key = cgc.CYCLICAL_GROUP_BY_INDUSTRY_KEY.get(industry_key)
+    if group_key is None:
+        # Not one of the Director's named cyclical groups (shouldn't
+        # happen for anything that reached check() at all, but never
+        # guess at a group that doesn't exist) - use the narrow result,
+        # even if it's thin.
+        return {
+            "median": _median(margins_by_ticker.values()),
+            "peer_count": len(margins_by_ticker),
+            "peer_set_label": industry_key,
+            "widened": False,
+        }
+
+    widened_peers = set()
+    for key in cgc.CYCLICAL_GROUPS[group_key]:
+        if key == industry_key:
+            widened_peers |= narrow_peers
+        else:
+            widened_peers |= _peers_in_industry(key, exclude_ticker=exclude_ticker, log=log)
+    widened_margins = _size_qualifying_peer_margins(widened_peers, log=log)
+    group_label = cgc.CYCLICAL_GROUP_LABELS[group_key]
+    return {
+        "median": _median(widened_margins.values()),
+        "peer_count": len(widened_margins),
+        "peer_set_label": (
+            f"widened to {group_label} - fewer than {cgc.MIN_SIZE_QUALIFYING_PEERS} "
+            f"qualifying {industry_key} peers"
+        ),
+        "widened": True,
+    }
+
+
+def check_low_cost_producer(as_of_bundle, peer_median_margin, peer_set_label=None, peer_count=None):
+    """`peer_set_label`/`peer_count` (TASK 119, Director-directed,
+    urgent, 26 Dec 2026, item 5, both optional): peer_median_
+    operating_margin()'s own "peer_set_label"/"peer_count" - which
+    peer set the median actually came from (the narrow industry_key,
+    or "widened to <group> - ...") and how many peers it had, folded
+    into "detail" so the admin/as-of output is transparent about it,
+    e.g. "...vs industry peer median 7.4% (4 peers, diversified_
+    miners)" or "...(9 peers, widened to metals & mining - fewer than
+    5 qualifying diversified_miners peers)". Omitted (every caller
+    that injects a raw `peer_median_margin` float directly without
+    this context, e.g. a unit test), "detail" is worded exactly as
+    before this parameter existed - byte-identical for that case."""
     income = as_of_bundle.get("income")
     if income is None or getattr(income, "empty", True):
         return {"pass": False, "detail": "income statement unavailable"}
@@ -433,12 +522,16 @@ def check_low_cost_producer(as_of_bundle, peer_median_margin):
     peer_pct = peer_median_margin * 100
     profitable_enough = margin >= cgc.BREAK_EVEN_MARGIN_TOLERANCE_PCT / 100
     ok = margin >= peer_median_margin and profitable_enough
+    detail = f"latest margin {margin_pct:.1f}% vs industry peer median {peer_pct:.1f}%"
+    if peer_set_label:
+        count_text = f"{peer_count} peers, " if peer_count is not None else ""
+        detail += f" ({count_text}{peer_set_label})"
     return {
         "pass": bool(ok),
         "latest_operating_margin_pct": margin_pct,
         "peer_median_operating_margin_pct": peer_pct,
         "operating_income": oi,
-        "detail": f"latest margin {margin_pct:.1f}% vs industry peer median {peer_pct:.1f}%",
+        "detail": detail,
     }
 
 
@@ -729,12 +822,25 @@ def check(ticker, industry_key, as_of=None, log=print, price_rows=None,
     operating_margin()).
 
     Returns {"ticker", "as_of", "overall": "pass"|"fail", "checks": {...},
-    "operating_leverage_neutral": bool} - checks 1-5 ("cycle_low",
-    "low_cost_producer", "strong_balance_sheet", "cash_across_cycle",
-    "size") ALL must pass; check 6 ("operating_leverage") is excluded
-    from the pass/fail gate when "not measurable" (pass is None) - the
-    Director's own "not measurable (not a fail; counts as neutral in
-    ranking)" rule - but still recorded for Step 2's own ranking score."""
+    "operating_leverage_neutral": bool, "no_statements_as_of": bool} -
+    checks 1-5 ("cycle_low", "low_cost_producer", "strong_balance_
+    sheet", "cash_across_cycle", "size") ALL must pass; check 6
+    ("operating_leverage") is excluded from the pass/fail gate when
+    "not measurable" (pass is None) - the Director's own "not
+    measurable (not a fail; counts as neutral in ranking)" rule - but
+    still recorded for Step 2's own ranking score.
+
+    "no_statements_as_of" (TASK 119, Director-directed, urgent, 26 Dec
+    2026): True when there are ZERO as-of-eligible fiscal years on
+    file at all for `as_of_date` (as opposed to some data existing but
+    the company genuinely failing "low_cost_producer"/"strong_balance_
+    sheet"/"cash_across_cycle" on its merits) - the admin "as of" test
+    panel reads this to show "no financial statements on file for this
+    date" instead of a plain fail for those three checks. Never
+    changes "overall" or any individual check's own "pass" value -
+    same read-only-signal convention as temporary_setback.check()'s
+    own identically-named field (reused verbatim: _eligible_fy_count()
+    is that module's own helper, not duplicated here)."""
     as_of_date = as_of or _today()
     if isinstance(as_of_date, datetime.datetime):
         as_of_date = as_of_date.date()
@@ -742,20 +848,26 @@ def check(ticker, industry_key, as_of=None, log=print, price_rows=None,
     if bundle is None:
         bundle = fundamentals_data.get_bundle(ticker) or {}
     as_of_bundle = _as_of_bundle(bundle, as_of_date)
+    eligible_years = temporary_setback._eligible_fy_count(as_of_bundle)
 
     if price_rows is None:
         price_rows = (temp_setback_engine.price_rows_for([ticker]) or {}).get(ticker)
     fall_pct = price_fall_from_3y_high_pct(price_rows, as_of_date)
     drv = driver_state(ticker, industry_key, as_of_date=as_of_date, log=log)
 
+    peer_set_label, peer_count = None, None
     if peer_median_margin is None:
-        peer_median_margin = peer_median_operating_margin(industry_key, exclude_ticker=ticker, log=log)
+        peer_result = peer_median_operating_margin(industry_key, exclude_ticker=ticker, log=log)
+        peer_median_margin = peer_result["median"]
+        peer_set_label = peer_result["peer_set_label"]
+        peer_count = peer_result["peer_count"]
 
     mcap_usd = market_cap_usd(bundle, log=log)
 
     checks = {
         "cycle_low": check_cycle_low(fall_pct, drv),
-        "low_cost_producer": check_low_cost_producer(as_of_bundle, peer_median_margin),
+        "low_cost_producer": check_low_cost_producer(
+            as_of_bundle, peer_median_margin, peer_set_label=peer_set_label, peer_count=peer_count),
         "strong_balance_sheet": check_strong_balance_sheet(as_of_bundle),
         "cash_across_cycle": check_cash_across_cycle(as_of_bundle),
         "size": check_size(mcap_usd),
@@ -768,6 +880,7 @@ def check(ticker, industry_key, as_of=None, log=print, price_rows=None,
         "ticker": ticker, "as_of": as_of_date.isoformat(), "industry_key": industry_key,
         "overall": overall, "checks": checks,
         "operating_leverage_neutral": checks["operating_leverage"]["pass"] is None,
+        "no_statements_as_of": eligible_years == 0,
     }
 
 
@@ -916,10 +1029,17 @@ def run_step1_nightly(now=None, log=print):
     needs an AI verdict, which Step 3 fills in separately, same split
     as every other AI-gated colour/label on this site).
 
-    Returns {"assessed", "checked", "passed", "ranked", "yahoo_fallback_calls"}."""
+    Returns {"assessed", "checked", "passed", "ranked", "yahoo_fallback_calls"}.
+
+    TASK 119: only ever called from the real nightly job (always
+    `now=None` or a real datetime - no admin "as of" path reaches this
+    function, that's cyclical_gems_engine.check()/admin_price_rows()
+    below), but `now` is normalized the same defensive way as every
+    other function this task touched, in case that ever changes."""
     import cyclical_gems_store as store
 
-    as_of = (now or _now()).date()
+    now = now or _now()
+    as_of = now.date() if hasattr(now, "date") else now
     universe = cyclical_universe(log=log)
     store.save_universe(universe)
     tickers = list(universe.keys())

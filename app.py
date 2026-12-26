@@ -35934,7 +35934,7 @@ def _temp_setback_v2_admin_summary_text(result):
             continue
         step2 = entry.get("step2") or {}
         if not step2.get("ok"):
-            lines.append(f"  Step 2: rejected - {step2.get('error')}")
+            lines.append(f"  Step 2: rejected - {step2.get('error')} (cost ${step2.get('cost_usd') or 0:.4f})")
             continue
         ai = step2["ai_output"]
         lines.append(f"  Colour: {step2.get('colour_label')} ({step2.get('colour')})")
@@ -35984,7 +35984,16 @@ def _render_temp_setback_v2_admin_test_panel():
     _tsv2_tickers_raw = st.text_input(
         "Tickers (comma-separated)", value=_TEMP_SETBACK_V2_DEFAULT_TICKERS, key="admin_tsv2_tickers_input",
     )
-    _tsv2_as_of = st.date_input("As of", value=_date.today(), key="admin_tsv2_as_of_input")
+    # TASK 119 (Director-directed, urgent, 26 Dec 2026): Yahoo keeps only
+    # ~4-5 years of financial statement history, so an as-of date older
+    # than that can never have statement checks pass - the earliest
+    # choosable date is capped at 4 years ago (the panel still shows the
+    # dedicated "no financial statements on file" message below rather
+    # than a plain fail for a date right at that edge).
+    _tsv2_as_of = st.date_input(
+        "As of", value=_date.today(), min_value=_date.today() - timedelta(days=365 * 4),
+        key="admin_tsv2_as_of_input",
+    )
 
     if st.button("Show cost estimate", key="admin_tsv2_estimate_btn", disabled=bool(_tsv2_reason)):
         st.session_state["_tsv2_pending"] = True
@@ -36014,14 +36023,27 @@ def _render_temp_setback_v2_admin_test_panel():
         for ticker, entry in _tsv2_result["results"].items():
             step1 = entry["step1"]
             if step1.get("overall") != "pass":
-                st.info(f"{ticker}: Step 1 did not pass ({step1.get('overall')}) - V2 not run")
+                # TASK 119 (Director-directed, urgent, 26 Dec 2026): no
+                # financial statements on file at all for this as-of date
+                # (Yahoo keeps only ~4-5 years) reads as a clear
+                # informational message, not a plain Step 1 fail.
+                if step1.get("no_statements_as_of"):
+                    st.info(
+                        f"{ticker}: no financial statements on file for this date - Yahoo keeps "
+                        "about 4-5 years; choose a date within that range"
+                    )
+                else:
+                    st.info(f"{ticker}: Step 1 did not pass ({step1.get('overall')}) - V2 not run")
                 continue
             if entry.get("searchable") is False:
                 st.error(f"{ticker}: {entry['step2'].get('error')}")
                 continue
             step2 = entry.get("step2") or {}
             if not step2.get("ok"):
-                st.error(f"{ticker}: rejected - {step2.get('error')}")
+                # TASK 119 (Director-directed, urgent, 26 Dec 2026): show
+                # the real cost even on a rejection - a bad-JSON/
+                # validation rejection still spent real tokens.
+                st.error(f"{ticker}: rejected - {step2.get('error')} (cost ${step2.get('cost_usd') or 0:.4f})")
                 continue
             ai = step2["ai_output"]
             st.success(f"{ticker}: {step2.get('colour_label')} ({step2.get('colour')}) - "
@@ -36079,6 +36101,7 @@ def _render_cyclical_gems_admin_test_panel():
     if not _is_owner_for_temporary_setback_admin():
         return
     import cyclical_gems_ai_engine
+    import cyclical_gems_config as cgc
 
     st.markdown("### Cyclical gems - test as of date (TASK 116)")
     st.caption(
@@ -36090,7 +36113,16 @@ def _render_cyclical_gems_admin_test_panel():
     _cg_tickers_raw = st.text_input(
         "Tickers (comma-separated)", value="VALE, BHP.AX", key="admin_cg_tickers_input",
     )
-    _cg_as_of = st.date_input("As of", value=_date.today(), key="admin_cg_as_of_input")
+    # TASK 119 (Director-directed, urgent, 26 Dec 2026): Yahoo keeps only
+    # ~4-5 years of financial statement history, so an as-of date older
+    # than that can never have statement checks pass - the earliest
+    # choosable date is capped at 4 years ago (the panel still shows the
+    # dedicated "no financial statements on file" message below rather
+    # than a plain fail for a date right at that edge).
+    _cg_as_of = st.date_input(
+        "As of", value=_date.today(), min_value=_date.today() - timedelta(days=365 * 4),
+        key="admin_cg_as_of_input",
+    )
 
     if st.button("Run Cyclical gems checks", key="admin_cg_run_btn"):
         if not _is_owner_for_temporary_setback_admin():
@@ -36112,17 +36144,37 @@ def _render_cyclical_gems_admin_test_panel():
             result = r["result"]
             st.write(f"Industry: {r['industry_key']} · Overall: {result.get('overall')}")
             for name, chk in (result.get("checks") or {}).items():
-                st.write(f"- {name}: {'OK' if chk.get('pass') else ('neutral' if chk.get('pass') is None else 'fail')} "
-                         f"- {chk.get('detail', '')}")
+                # TASK 119 (Director-directed, urgent, 26 Dec 2026): a
+                # statement-dependent check failing ONLY because there
+                # are no financial statements on file at all for this
+                # as-of date reads as a clear informational message,
+                # never a plain fail (and never upgraded this way when
+                # the check genuinely failed on its merits - that's
+                # exactly what check()'s own "no_statements_as_of" flag
+                # distinguishes).
+                if (result.get("no_statements_as_of") and name in cgc.STATEMENT_DEPENDENT_CHECKS
+                        and chk.get("pass") is False):
+                    st.info(
+                        f"- {name}: no financial statements on file for this date - Yahoo keeps "
+                        "about 4-5 years; choose a date within that range"
+                    )
+                else:
+                    st.write(f"- {name}: {'OK' if chk.get('pass') else ('neutral' if chk.get('pass') is None else 'fail')} "
+                             f"- {chk.get('detail', '')}")
             ai = r.get("ai")
             if ai is None:
                 st.write("Step 3: not run (Step 1/2 did not pass).")
             elif not ai.get("ok"):
-                st.write(f"Step 3: rejected - {ai.get('error')}")
+                # TASK 119 (Director-directed, urgent, 26 Dec 2026): show
+                # the real cost even on a rejection - a bad-JSON/
+                # validation rejection still spent real tokens (cost_usd
+                # is 0.0 only when the AI call itself never went through).
+                st.write(f"Step 3: rejected - {ai.get('error')} (cost ${ai.get('cost_usd') or 0:.4f})")
             else:
                 colour = ai.get("colour")
                 out = ai["ai_output"]
-                st.write(f"Colour: {colour} · Verdict: {out['verdict']} ({out['confidence']})")
+                st.write(f"Colour: {colour} · Verdict: {out['verdict']} ({out['confidence']}) - "
+                         f"cost ${ai.get('cost_usd') or 0:.4f}")
                 st.write(f"What turns the cycle: {out['what_turns_the_cycle']}")
                 st.write(f"Vs peers: {out['peer_comparison']}")
                 st.write(f"Watch: {'; '.join(out['watch_signals'])}")

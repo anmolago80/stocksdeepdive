@@ -48,6 +48,20 @@ def _conn():
             learned_at TEXT NOT NULL
         )"""
     )
+    # TASK 119 (Director-directed, urgent, 26 Dec 2026, item 7) - a
+    # SEPARATE table (never a blank/None row in industry_cache itself -
+    # learn() below refuses those by design) recording that a real
+    # Yahoo .info fetch for a ticker succeeded but had no usable
+    # "industry" field at all (a fund/ETF, a delisted/thinly-traded
+    # share - genuinely unmappable, not a fetch failure). industries_
+    # job.fill_industry_names_from_yahoo()'s own 30-day "don't keep
+    # retrying this on every press" cooldown reads this table.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS industry_unmapped (
+            ticker TEXT PRIMARY KEY,
+            checked_at TEXT NOT NULL
+        )"""
+    )
     return conn
 
 
@@ -100,7 +114,12 @@ def learn(ticker, industry):
     industry reclassification is rare but real, and there's no local
     signal to tell a stale cached value from a wrong fresh fetch - the
     same tradeoff sector_cache_store.learn() itself makes). Always
-    swallows its own errors."""
+    swallows its own errors.
+
+    TASK 119 (item 7): also clears any "no industry on Yahoo" marker
+    for this ticker - a real industry string learned here (e.g. a
+    later Yahoo reclassification, or the ticker relisting with real
+    data) means that marker no longer reflects reality."""
     if not ticker:
         return
     if not isinstance(industry, str) or not industry.strip():
@@ -115,5 +134,44 @@ def learn(ticker, industry):
                      learned_at = excluded.learned_at""",
                 (str(ticker).strip().upper(), industry.strip(), _now()),
             )
+            conn.execute("DELETE FROM industry_unmapped WHERE ticker = ?", (str(ticker).strip().upper(),))
     except Exception:
         pass
+
+
+def mark_no_industry_on_yahoo(ticker):
+    """Records that a real Yahoo .info fetch for `ticker` succeeded but
+    had no usable "industry" field at all - industries_job.fill_
+    industry_names_from_yahoo()'s own 30-day "don't keep retrying this
+    on every press" cooldown (see no_industry_on_yahoo_since()).
+    UPSERT - re-marking refreshes the cooldown's own start date. Always
+    swallows its own errors."""
+    if not ticker:
+        return
+    try:
+        with _conn() as conn:
+            conn.execute(
+                """INSERT INTO industry_unmapped (ticker, checked_at) VALUES (?, ?)
+                   ON CONFLICT(ticker) DO UPDATE SET checked_at = excluded.checked_at""",
+                (str(ticker).strip().upper(), _now()),
+            )
+    except Exception:
+        pass
+
+
+def no_industry_on_yahoo_since(since_iso):
+    """{ticker, ...} - every ticker marked "no industry on Yahoo" at or
+    after `since_iso` (an ISO timestamp) - industries_job.fill_
+    industry_names_from_yahoo()'s own exclusion set for its 30-day
+    cooldown. Never raises (an empty set on any DB error - degrading to
+    "nothing is on cooldown" is the safe direction, never silently
+    hiding a real ticker from being looked up again)."""
+    try:
+        with _conn() as conn:
+            rows = conn.execute(
+                "SELECT ticker FROM industry_unmapped WHERE checked_at >= ?",
+                (since_iso,),
+            ).fetchall()
+        return {r[0] for r in rows}
+    except Exception:
+        return set()

@@ -34,6 +34,26 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc)
 
 
+def _as_of_date_from(as_of, now):
+    """`as_of` if given, else `now` (or the real current time if `now`
+    is also None) - normalized to a plain date either way. TASK 119
+    (Director-directed, urgent, 26 Dec 2026): `now` itself may be
+    passed as EITHER a datetime.date or a datetime.datetime (every
+    OTHER caller of fetch_company_headlines()/build_cycle_context()
+    below passes a real datetime or None, but nothing stops a future
+    caller passing a plain date via `now` the way temp_setback_v2_
+    engine.build_numbers_block() used to crash on - see that function's
+    own TASK 119 fix) - guarded here, once, shared by both."""
+    if as_of is not None:
+        as_of_date = as_of
+    else:
+        now = now or _now()
+        as_of_date = now.date() if hasattr(now, "date") else now
+    if isinstance(as_of_date, datetime.datetime):
+        as_of_date = as_of_date.date()
+    return as_of_date
+
+
 def ai_live():
     import os
     return os.environ.get("CYCLICAL_GEMS_AI_LIVE", "0").strip() == "1"
@@ -70,10 +90,7 @@ def fetch_company_headlines(ticker, company_name, now=None, as_of=None):
     a strict superset of that function's old behaviour."""
     import portfolio_news_engine as pne
 
-    now = now or _now()
-    as_of_date = as_of or now.date()
-    if isinstance(as_of_date, datetime.datetime):
-        as_of_date = as_of_date.date()
+    as_of_date = _as_of_date_from(as_of, now)
     start_dt = datetime.datetime.combine(
         as_of_date - datetime.timedelta(days=HEADLINE_WINDOW_DAYS), datetime.time.min,
         tzinfo=datetime.timezone.utc,
@@ -208,9 +225,7 @@ def build_cycle_context(ticker, result=None, now=None, headlines=None, as_of=Non
     else:
         driver_text = f"Industry driver: {drv.get('key')}'s own weekly line is currently '{drv.get('label') or 'unset'}'."
 
-    as_of_date = as_of or (now or _now()).date()
-    if isinstance(as_of_date, datetime.datetime):
-        as_of_date = as_of_date.date()
+    as_of_date = _as_of_date_from(as_of, now)
     fall_pct = (checks.get("cycle_low") or {}).get("fall_from_3y_high_pct")
     market_comparison_text = _market_comparison_text(
         ticker, result.get("industry_key"), fall_pct, as_of_date, industry_classified=industry_classified)
@@ -439,21 +454,32 @@ def run_company_refresh(ticker, result, as_of=None, now=None, log=print):
     ctx = build_cycle_context(ticker, result=result, now=now, as_of=as_of)
     if ctx is None:
         return {"ok": False, "ai_output": None, "error": "not a Step 1 passer", "cost_usd": 0.0}
+    # TASK 119 (Director-directed, urgent, 26 Dec 2026): pass the SAME
+    # structured-output schema the batch path sends (its own TASK 119
+    # fix for submit_batch()'s request params below) - without it,
+    # this synchronous as-of call is free to answer in prose, which
+    # json.loads() below chokes on - the owner's own live VALE bug
+    # report ("Step 3: rejected - bad JSON").
     ai_result = ai_client.ask(
         _SYSTEM_PROMPT, _user_prompt(ctx), model=CYCLICAL_GEMS_MODEL,
         max_tokens=ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL, feature="cyclical_gems", log=log,
+        output_schema=_RESPONSE_SCHEMA,
     )
     if not ai_result.get("ok"):
         return {"ok": False, "ai_output": None, "error": ai_result.get("error"), "cost_usd": 0.0}
+    # TASK 119: cost_usd computed BEFORE the JSON parse attempt - real
+    # tokens were already spent the moment ai_result["ok"] is True, so
+    # a bad-JSON/validation rejection below must still report the real
+    # cost, never a hardcoded 0.0 (the owner's own "cost 0.0" report).
+    cost_usd = ai_client.estimate_cost_usd(
+        CYCLICAL_GEMS_MODEL, ai_result.get("input_tokens", 0), ai_result.get("output_tokens", 0), batch=False,
+    )
     import json as _json
     try:
         ai_output = _json.loads(ai_result["text"])
     except Exception as e:
-        return {"ok": False, "ai_output": None, "error": f"bad JSON: {e}", "cost_usd": 0.0}
+        return {"ok": False, "ai_output": None, "error": f"bad JSON: {e}", "cost_usd": cost_usd}
     ok, reason = validate_cycle_output(ai_output, ctx.get("allowed_numbers"), ctx.get("allowed_source_ids"))
-    cost_usd = ai_client.estimate_cost_usd(
-        CYCLICAL_GEMS_MODEL, ai_result.get("input_tokens", 0), ai_result.get("output_tokens", 0), batch=False,
-    )
     if not ok:
         return {"ok": False, "ai_output": None, "error": reason, "cost_usd": cost_usd}
     colour = cyclical_gems_engine.compute_colour(result, ai_verdict=ai_output["verdict"],
@@ -580,8 +606,18 @@ def submit_batch(now=None, log=print):
             model=CYCLICAL_GEMS_MODEL, max_tokens=ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL,
             system=[{"type": "text", "text": _SYSTEM_PROMPT}],
             messages=[{"role": "user", "content": _user_prompt(ctx)}],
-            response_format={"type": "json_schema", "json_schema": {"name": "cyclical_gems_verdict",
-                                                                      "schema": _RESPONSE_SCHEMA, "strict": True}},
+            # TASK 119 (Director-directed, urgent, 26 Dec 2026): fixed -
+            # this was "response_format"/"json_schema", a field name
+            # that does not exist on this SDK's own MessageCreateParams
+            # (verified: not in its own __annotations__ - only
+            # "output_config" is a real param here), so this batch
+            # request was never actually constraining the model's
+            # output at all. "output_config.format" is the SAME shape
+            # every other batch pipeline on this site already uses
+            # (commodities_engine.py/industries_ai_engine.py/temp_
+            # setback_ai_engine.py/temp_setback_v2_ai_engine.py's own
+            # _batch_request_params()).
+            output_config={"format": {"type": "json_schema", "schema": _RESPONSE_SCHEMA}},
         ))
         for ticker, ctx in contexts_by_ticker.items()
     ]

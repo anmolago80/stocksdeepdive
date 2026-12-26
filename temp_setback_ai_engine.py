@@ -190,9 +190,15 @@ def _refresh_classification(now=None, log=print):
     "never"). This is a READ-ONLY classification - it never submits
     anything itself; submit_temp_setback_batch() below applies its own
     a-then-c-then-b-then-d batch-processing order and the MAX_
-    COMPANIES_PER_RUN cap on top of these four lists."""
+    COMPANIES_PER_RUN cap on top of these four lists.
+
+    TASK 119: only ever called from submit_temp_setback_batch() (the
+    real nightly job, always `now=None` or a real datetime - temp
+    setback V1 has no admin "as of" path that reaches this function),
+    but `now` is normalized the same defensive way as every other
+    function this task touched, in case that ever changes."""
     now = now or _now()
-    today_iso = now.date().isoformat()
+    today_iso = (now.date() if hasattr(now, "date") else now).isoformat()
     new_today = set(temp_setback_store.new_passer_tickers_on(today_iso))
     groups = {"new": [], "further_fall": [], "new_results": [], "safety_net": [], "skipped": []}
     explanations = {}
@@ -505,7 +511,7 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
         temp_setback_store.record_refresh_run(ticker, False, error=error,
                                                 headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,
                                                 model=TEMP_SETBACK_MODEL)
-        return {"ok": False, "error": error}
+        return {"ok": False, "error": error, "cost_usd": cost_usd}
 
     ok, reason = validate_cause_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"])
     if not ok:
@@ -514,7 +520,7 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
         temp_setback_store.record_refresh_run(ticker, False, error=reason,
                                                 headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,
                                                 model=TEMP_SETBACK_MODEL)
-        return {"ok": False, "error": reason}
+        return {"ok": False, "error": reason, "cost_usd": cost_usd}
 
     if ai_output["judged_lasting"]:
         # The Director's own rule: judged lasting -> left out entirely.
@@ -526,7 +532,7 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
         log(f"[temp_setback] {ticker}: judged lasting - left out")
         temp_setback_store.record_refresh_run(ticker, True, headlines_used=len(ctx["headlines"]),
                                                 cost_usd=cost_usd, model=TEMP_SETBACK_MODEL)
-        return {"ok": True, "judged_lasting": True}
+        return {"ok": True, "judged_lasting": True, "cost_usd": cost_usd}
 
     temp_setback_store.save_headlines(ticker, ctx["headlines"])
     temp_setback_store.save_explanation_attempt(ticker, True, good_fields={
@@ -538,7 +544,7 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
     })
     temp_setback_store.record_refresh_run(ticker, True, headlines_used=len(ctx["headlines"]),
                                             cost_usd=cost_usd, model=TEMP_SETBACK_MODEL)
-    return {"ok": True, "judged_lasting": False}
+    return {"ok": True, "judged_lasting": False, "cost_usd": cost_usd}
 
 
 def run_company_refresh(ticker, now=None, log=print):
@@ -560,8 +566,12 @@ def run_company_refresh(ticker, now=None, log=print):
         temp_setback_store.record_refresh_run(ticker, False, error=error, model=TEMP_SETBACK_MODEL)
         return {"ok": False, "error": error}
 
+    # TASK 119 (Director-directed, urgent, 26 Dec 2026): pass the SAME
+    # structured-output schema the batch path already sends - without
+    # it, this synchronous admin-test call is free to answer in prose,
+    # which json.loads() below (via _ingest_ai_text()) then chokes on.
     result = ai_client.ask(_SYSTEM_PROMPT, _user_prompt(ctx), model=TEMP_SETBACK_MODEL,
-                            max_tokens=3000, feature="temp_setback", log=log)
+                            max_tokens=3000, feature="temp_setback", log=log, output_schema=_RESPONSE_SCHEMA)
     cost_usd = ai_client.estimate_cost_usd(TEMP_SETBACK_MODEL, result.get("input_tokens"),
                                             result.get("output_tokens"), batch=False)
     try:
