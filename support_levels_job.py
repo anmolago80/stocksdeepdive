@@ -37,6 +37,7 @@ no second resample, same per-ticker try/except this job already has.
 """
 
 import datetime
+import os
 import time
 
 import pandas as pd
@@ -55,6 +56,25 @@ import top100_store
 SUPPORT_LEVELS_CHUNK_SIZE = 175  # tickers per yf.download() batch call - same as nightly_scan.REPRICE_CHUNK_SIZE
 SUPPORT_LEVELS_HISTORY_PERIOD = "5y"
 SUPPORT_LEVELS_MIN_WEEKLY_BARS = support_levels_engine.PIVOT_LEFT_BARS + support_levels_engine.PIVOT_RIGHT_BARS + 1
+
+
+def _peak_scope_audit_verbose_enabled():
+    """TASK 117 item 2 (Director-directed, 26 Dec 2026) - "real problems
+    must never be lost in log noise": the per-ticker [peak_scope_audit]
+    detail line below used to print unconditionally, once per flagged
+    non-.L ticker, every night - this is TASK 53 follow-up code (see
+    its own comment block below for the full audit intent, unchanged
+    by this task: only how loudly it logs changes, never what triggers
+    it or its computation). Gated behind this debug flag so the
+    unconditional summary line stays the nightly-log default and the
+    per-ticker breakdown is opt-in. Same env-var-boolean convention as
+    scheduler_engine._memdiag_enabled()/MEM_DIAG (checked, not
+    invented): "0"/"false"/unset all read as off, "1"/"true"/"yes"/"on"
+    (any case) as on. Re-read every call rather than cached at import
+    time, for the same reason _memdiag_enabled() re-reads: a container
+    env var can change between a redeploy and this process's next
+    nightly run."""
+    return os.environ.get("PEAK_SCOPE_AUDIT_VERBOSE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _pool_and_extension_tickers_with_currency(log=print):
@@ -476,16 +496,29 @@ def compute_and_store_support_levels_for_pool(log=print):
         if _np and _nc and _np > 0 and _nc > 0 and (_np / _nc) > drop_chip_engine.PEAK_TO_CURRENT_IMPLAUSIBLE_RATIO:
             _non_l_large_ratio.append((_nt, _ne))
     if _non_l_large_ratio:
-        for _nt, _ne in _non_l_large_ratio:
-            log(f"[peak_scope_audit] {_nt}: peak={_ne.get('peak_price')} "
-                f"current={_ne.get('current_price')} "
-                f"ratio={_ne['peak_price'] / _ne['current_price']:.1f}x "
-                f"drop={_ne.get('drop_pct')}% peak_implausible={_ne.get('peak_implausible')} "
-                f"(non-.L - the implausible-peak guard never applies to it)")
+        # TASK 117 item 2 (Director-directed, 26 Dec 2026): the
+        # per-ticker breakdown is now opt-in (PEAK_SCOPE_AUDIT_VERBOSE)
+        # - see _peak_scope_audit_verbose_enabled()'s own docstring.
+        # This loop's own computation/trigger is unchanged; only its
+        # logging is now conditional.
+        if _peak_scope_audit_verbose_enabled():
+            for _nt, _ne in _non_l_large_ratio:
+                log(f"[peak_scope_audit] {_nt}: peak={_ne.get('peak_price')} "
+                    f"current={_ne.get('current_price')} "
+                    f"ratio={_ne['peak_price'] / _ne['current_price']:.1f}x "
+                    f"drop={_ne.get('drop_pct')}% peak_implausible={_ne.get('peak_implausible')} "
+                    f"(non-.L - the implausible-peak guard never applies to it)")
+        # Up to 5 example tickers folded directly into the always-on
+        # summary line (all of them when N <= 5) so the signal ("which
+        # names are affected") survives even with the per-ticker detail
+        # above turned off.
+        _audit_examples = ", ".join(_nt for _nt, _ne in _non_l_large_ratio[:5])
+        if len(_non_l_large_ratio) > 5:
+            _audit_examples += f" +{len(_non_l_large_ratio) - 5} more"
         log(f"[peak_scope_audit] {len(_non_l_large_ratio)} of {len(_non_l_tickers_tonight)} "
             f"non-.L ticker(s) have a peak/current ratio > "
             f"{drop_chip_engine.PEAK_TO_CURRENT_IMPLAUSIBLE_RATIO}x tonight - their real "
-            f"drop_pct shows (would have been wrongly hidden before this fix)")
+            f"drop_pct shows (would have been wrongly hidden before this fix): {_audit_examples}")
     else:
         log(f"[peak_scope_audit] 0 of {len(_non_l_tickers_tonight)} non-.L ticker(s) "
             f"have a peak/current ratio > {drop_chip_engine.PEAK_TO_CURRENT_IMPLAUSIBLE_RATIO}x "

@@ -60,6 +60,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import datetime, timezone
 from urllib.parse import urlparse, urlsplit
@@ -78,6 +79,7 @@ from fastapi.staticfiles import StaticFiles
 # Streamlit proxy and websocket included) for its own full duration.
 # See each route's own comment for what it moves and why that's safe.
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 
 import blog_comments_store
 import blog_render
@@ -181,6 +183,99 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                     stream=sys.stdout, force=True)
 log = logging.getLogger("sdd.server")
+
+
+class _RepeatedMessageRateGuard(logging.Filter):
+    """TASK 117 item 4 (Director-directed, 26 Dec 2026) - "real problems
+    must never be lost in log noise": a burst of identical (or near-
+    identical, once %-args are substituted) log lines - the 26 Dec 00:43
+    UTC ASGI-exception burst ("Messages dropped: 2550") is the live
+    evidence - can blow straight through Railway's 500-logs/sec cap and
+    take real, unrelated log lines down with it. This is a GENERIC
+    guard, not tied to that burst or to any other specific message: it
+    tracks (logger name, level, fully-%-formatted message text) seen in
+    the current `_window_seconds`-wide window and, once a single key
+    has been seen more than `_limit` times in that window, suppresses
+    every further occurrence and - once per window, lazily, the next
+    time ANY record passes through this filter after the window has
+    elapsed - emits ONE synthetic line: "<message> (repeated N times)"
+    where N is the total count seen that window (limit included).
+
+    At or below the limit: every occurrence logs normally, unchanged -
+    a one-off error and a handful of retries are never touched.
+
+    Memory is bounded by construction: the per-window dict is simply
+    thrown away and replaced by a fresh one every time the window
+    rolls over (explicitly sanctioned by the Director's brief - "a
+    plain in-memory counter reset every 60s is fine, no need for
+    anything fancier" - this app's own per-minute log-line variety is
+    nowhere near large enough for an unbounded dict to be a real risk,
+    but a reset-per-window design can't grow unbounded even in theory).
+
+    `now_fn` is injectable so tests can drive the window deterministically
+    without a real 60-second sleep; production code (attach() below)
+    always uses the default time.monotonic.
+    """
+
+    def __init__(self, limit=20, window_seconds=60.0, now_fn=time.monotonic):
+        super().__init__()
+        self._limit = limit
+        self._window_seconds = window_seconds
+        self._now = now_fn
+        self._lock = threading.Lock()
+        self._window_start = self._now()
+        self._counts = {}
+        self._handlers = []
+
+    def attach(self, handler):
+        """Register this filter on `handler` so it also knows where to
+        emit the lazily-flushed "(repeated N times)" summary line for
+        that handler (a plain logging.Filter has no way to inject a
+        new record on its own - it can only allow/suppress the record
+        it's given - so the handler reference is kept here instead)."""
+        self._handlers.append(handler)
+        handler.addFilter(self)
+        return self
+
+    def _flush_locked(self):
+        for (logger_name, level, message), count in self._counts.items():
+            if count > self._limit:
+                summary = f"{message} (repeated {count} times)"
+                record = logging.LogRecord(logger_name, level, "<rate-guard>",
+                                           0, summary, (), None)
+                for handler in self._handlers:
+                    try:
+                        handler.emit(record)
+                    except Exception:
+                        pass
+        self._counts = {}
+        self._window_start = self._now()
+
+    def filter(self, record):
+        try:
+            message = record.getMessage()
+        except Exception:
+            # Malformed %-args etc. - never let this guard itself be the
+            # reason a real log line goes missing.
+            return True
+        key = (record.name, record.levelno, message)
+        with self._lock:
+            if self._now() - self._window_start >= self._window_seconds:
+                self._flush_locked()
+            count = self._counts.get(key, 0) + 1
+            self._counts[key] = count
+            return count <= self._limit
+
+
+# Attached to every handler basicConfig() just installed (there's
+# normally exactly one - the stdout StreamHandler above) so it sees
+# every record that would otherwise reach a handler, regardless of
+# which logger it came from (handler-level filters run during
+# propagation; a Logger-level filter would not).
+for _h in logging.getLogger().handlers:
+    _RepeatedMessageRateGuard().attach(_h)
+del _h
+
 # Audit fix A4 / Fable finding S3 (10 Oct 2026): httpx's own internal
 # "HTTP Request: GET http://127.0.0.1:8501/...?..." line (emitted by
 # _client.send() below for every proxied request, full query string
@@ -191,6 +286,33 @@ log = logging.getLogger("sdd.server")
 # logs by raising this one logger's level instead - its "HTTP
 # Request: ..." line is filtered before it ever reaches a handler.
 logging.getLogger("httpx").setLevel(logging.WARNING)
+
+# TASK 117 item 3 (Director-directed, 26 Dec 2026): yfinance's own
+# scrapers/quote.py unconditionally does
+# `warnings.warn("'Ticker.fast_info' is deprecated, use 'Ticker.info'
+# instead.", DeprecationWarning)` inside FastInfo.__init__ - i.e. the
+# warning fires as a side effect of constructing the object `.fast_info`
+# itself returns, baked into the library, not something any call-site
+# change here could avoid. `.info` is NOT a drop-in replacement for it:
+# it's a full quoteSummary scrape (many more fields, one much heavier
+# network call) rather than the deliberately lightweight "fast" quote
+# endpoint fast_info exists to provide, and this codebase has heavy,
+# carefully-reasoned, heavily-tested currency-detection logic (GBp/GBX
+# pence-quoted LSE tickers) built on fast_info's specific dict-like
+# shape and its specific "currency" field across fundamentals_data.py,
+# market_cap_engine.py, portfolio_health_engine.py, quote_recorder.py
+# and nightly_scan.py - swapping the accessor risks silently changing a
+# currency-sensitive numeric value in five files for no behavioural
+# gain. Per CLAUDE.md's "prefer additive changes over editing working
+# code" and the Director's own explicitly-sanctioned fallback, this
+# filters exactly that one message substring (never a blanket
+# DeprecationWarning filter, which could hide an unrelated future
+# deprecation) once, at process start - covering nightly_scan.py's
+# fast_info calls too, since the nightly scheduler runs in this same
+# process (scheduler_engine.start_with_retry(), called later in this
+# same module, calls straight into nightly_scan.py - no subprocess).
+warnings.filterwarnings("ignore", category=DeprecationWarning,
+                        message=r"'Ticker\.fast_info' is deprecated")
 
 PORT = int(os.environ.get("PORT", "8080"))
 STREAMLIT_PORT = int(os.environ.get("STREAMLIT_INTERNAL_PORT", "8501"))
@@ -3387,6 +3509,38 @@ async def _proxy(request: Request):
             '<p><a href="/blog">Read the blog</a> in the meantime.</p>',
             status_code=503, headers={"Retry-After": "10"},
         )
+    except ClientDisconnect:
+        # TASK 117 item 1 (Director-directed, 26 Dec 2026), root cause
+        # confirmed against the 26 Dec 00:43:53-54 UTC production logs
+        # ("Messages dropped: 2550"): `content=request.stream()` above
+        # is consumed LAZILY by httpx while `_client.send()` writes the
+        # request body upstream - so when the CLIENT (browser/bot)
+        # disconnects mid-upload, `Request.stream()`'s own
+        # `async for chunk in self._stream` raises
+        # starlette.requests.ClientDisconnect from deep inside this
+        # send() call. Before this fix nothing here caught it: it's not
+        # an httpx exception, so it propagated straight up through both
+        # of this app's `@app.middleware("http")` functions
+        # (_pulse_counting_middleware, _slow_request_logging_middleware
+        # - both BaseHTTPMiddleware-based, each wrapping call_next() in
+        # an anyio task group), which turned ONE client disconnect into
+        # an "ExceptionGroup: unhandled errors in a TaskGroup" that
+        # uvicorn's run_asgi() then logged as a multi-hundred-line
+        # "Exception in ASGI application" traceback (every frame of
+        # both middleware layers, FastAPI's internals, httpx/httpcore
+        # internals) - once per occurrence. A burst of such disconnects
+        # (bots/scanners opening a connection then abandoning it
+        # mid-request, or a real visitor navigating away mid-upload) in
+        # a short window is exactly what blew through Railway's 500
+        # logs/sec cap. The client is already gone - there is no one to
+        # send a response to - so this logs ONE concise line and
+        # returns a benign response (499, the conventional "client
+        # closed request" code; never read by anyone, the client has
+        # already disconnected) instead of letting the exception
+        # propagate.
+        log.warning("client disconnected mid-upload for %s %s - no response sent",
+                    request.method, request.url.path)
+        return Response(status_code=499)
     except httpx.RequestError as exc:
         log.warning("upstream error for %s: %s", request.url.path, exc)
         return Response("Bad gateway", status_code=502)
@@ -3445,6 +3599,37 @@ async def _proxy(request: Request):
         response.raw_headers = html_headers
         return response
 
+    # TASK 117 item 1 (Director-directed, 26 Dec 2026): the brief also
+    # asked whether a client disconnecting on THIS side - while we're
+    # still streaming Streamlit's response back to them, rather than
+    # while we were reading their request body above - can also raise
+    # a client-disconnect-shaped exception here (either in this body()
+    # generator, or from the plain html_bytes = await upstream.aread()
+    # + HTMLResponse(...) path above). Verified by reading this stack's
+    # actual code (uvicorn 0.54's HttpToolsProtocol, starlette 1.7.0's
+    # Response/StreamingResponse), not assumed:
+    #   - uvicorn's own ASGI `send()` (httptools_impl.py) is a no-op
+    #     ("if self.disconnected: return") once the client is gone - a
+    #     disconnect during a plain Response's single send() call never
+    #     raises anything into this function at all.
+    #   - this app's own ASGI scope advertises "spec_version": "2.3"
+    #     (below starlette's own >= (2, 4) cutoff for raising
+    #     ClientDisconnect from StreamingResponse.__call__ on an
+    #     OSError), so StreamingResponse instead runs stream_response()
+    #     and listen_for_disconnect() as two tasks in one anyio task
+    #     group; a disconnect makes listen_for_disconnect() return
+    #     normally and cancel the OTHER task (this body() generator) -
+    #     a plain, expected anyio cancellation of a task group's own
+    #     making, not an unhandled exception, so it produces no
+    #     "Exception in ASGI application" traceback either.
+    # So, unlike the request-reading side above, no additional except
+    # clause is needed here - this path is already silent on a
+    # downstream disconnect with the libraries this app actually runs.
+    # A genuine upstream failure (Streamlit itself erroring/dying
+    # mid-response) raises a DIFFERENT, non-disconnect exception type
+    # from aiter_raw() (e.g. an httpx.RemoteProtocolError) and is
+    # correctly left to propagate with its full traceback - that is a
+    # real bug, not a vanished client, and must not be swallowed.
     async def body():
         try:
             async for chunk in upstream.aiter_raw():
