@@ -267,9 +267,47 @@ check("A5j: a recent (2 days old) signal_record row survives the 2-year prune",
 
 
 print()
-print("PART A8: admin Nightly jobs table wiring")
+print("PART A7: owner-only Signal history table on Deep Dive")
 
 import app as _app  # noqa: E402
+
+srs.save_signal_record("2026-12-20", "HIST.AX", "Australia", "full", {"price": 10.0})
+srs.save_signal_record("2026-12-21", "HIST.AX", "Australia", "full", {"price": 10.5})
+
+with mock.patch.object(_app.ai_gate, "is_owner", return_value=False), \
+     mock.patch.object(_app.st, "markdown") as _mock_markdown, \
+     mock.patch.object(_app.st, "dataframe") as _mock_dataframe:
+    _app._render_signal_history_table("HIST.AX")
+check("A7a: a non-owner sees NOTHING - zero st.markdown()/st.dataframe() calls",
+      _mock_markdown.call_count == 0 and _mock_dataframe.call_count == 0)
+
+with mock.patch.object(_app.ai_gate, "is_owner", return_value=True), \
+     mock.patch.object(_app.paywall_engine, "current_user_email", return_value="owner@test"), \
+     mock.patch.object(_app.st, "markdown") as _mock_markdown2, \
+     mock.patch.object(_app.st, "dataframe") as _mock_dataframe2, \
+     mock.patch.object(_app.st, "divider"), mock.patch.object(_app.st, "caption"):
+    _app._render_signal_history_table("HIST.AX")
+check("A7b: the owner sees the table rendered (st.dataframe called once)",
+      _mock_dataframe2.call_count == 1)
+_rendered_rows = _mock_dataframe2.call_args[0][0]
+check("A7c: the rendered rows are newest-first (2026-12-21 before 2026-12-20)",
+      _rendered_rows[0]["date"] == "2026-12-21" and _rendered_rows[1]["date"] == "2026-12-20")
+check("A7d: both of HIST.AX's own saved nights are present, nothing else mixed in",
+      len(_rendered_rows) == 2)
+
+with mock.patch.object(_app.ai_gate, "is_owner", return_value=True), \
+     mock.patch.object(_app.paywall_engine, "current_user_email", return_value="owner@test"), \
+     mock.patch.object(_app.st, "markdown") as _mock_markdown3, \
+     mock.patch.object(_app.st, "dataframe") as _mock_dataframe3:
+    _app._render_signal_history_table("NEVER_SEEN.AX")
+check("A7e: a ticker with no saved history yet shows nothing (not even an empty table) "
+      "to the owner either - this is the normal case for most tickers",
+      _mock_markdown3.call_count == 0 and _mock_dataframe3.call_count == 0)
+
+
+print()
+print("PART A8: admin Nightly jobs table wiring")
+
 check("A8a: 'signal_record' has its own admin job label",
       "signal_record" in _app._ADMIN_JOB_LABELS)
 import inspect  # noqa: E402
