@@ -507,10 +507,21 @@ def _batch_text_result(custom_id, text, succeeded=True, input_tokens=1000, outpu
 
 with mock.patch("anthropic.Anthropic") as MockClient:
     instance = MockClient.return_value
-    instance.messages.batches.retrieve.return_value = mock.Mock(processing_status="in_progress")
+    instance.messages.batches.retrieve.return_value = mock.Mock(
+        processing_status="in_progress",
+        request_counts=mock.Mock(succeeded=0, errored=0, processing=36, canceled=0, expired=0),
+        created_at="2026-12-27T02:37:55Z")
     poll_result = ce.poll_and_ingest_commodities_batch(log=lambda *a, **k: None)
-check("[11e] a still-processing batch is left alone - not ingested, state not cleared",
-      poll_result is None and store.get_batch_state() is not None)
+check("[11e] a still-processing batch is left alone - not ingested, state not cleared "
+      # TASK 124 PART E (Director-directed, urgent, 27 Dec 2026): the
+      # owner's own real "Collect results" button showed a fake
+      # "0 ok, 0 failed" for a batch that was genuinely still
+      # in_progress ~10h after submission - poll_and_ingest_
+      # commodities_batch() now returns the REAL status (never a bare
+      # None, which was indistinguishable from "nothing to report").
+      "(now reports its real in_progress status instead of a bare None)",
+      poll_result is not None and poll_result.get("status") == "in_progress"
+      and store.get_batch_state() is not None)
 
 with mock.patch.object(ce.ai_usage_store, "record_usage"), \
      mock.patch("anthropic.Anthropic") as MockClient:

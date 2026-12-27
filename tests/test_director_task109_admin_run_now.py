@@ -255,12 +255,23 @@ check("[7b] 'Refresh explanations now' calls industries_ai_engine.submit_admin_r
 
 check("[7c] submit_admin_refresh_all_batch() (commodities) ends by persisting batch state via "
       "commodities_store.save_batch_state(), the SAME ingest-on-next-run pipeline the real "
-      "nightly submit_commodities_batch() uses",
-      "save_batch_state(" in inspect.getsource(ce.submit_admin_refresh_all_batch))
+      "nightly submit_commodities_batch() uses "
+      # TASK 124 PART B (Director-directed, urgent, 27 Dec 2026): the
+      # direct save_batch_state() call was extracted into a shared
+      # _save_batch_state_or_cancel() helper (which itself still
+      # calls store.save_batch_state() - see that function's own
+      # source) so a batch whose state can't be saved gets cancelled
+      # via the API rather than left an orphan - same "an extraction
+      # changes a source-text check's own marker" precedent as TASK
+      # 120's own SECTION_MARKERS fix.
+      "(via _save_batch_state_or_cancel(), which cancels the batch on save failure instead "
+      "of leaving it orphaned)",
+      "_save_batch_state_or_cancel(" in inspect.getsource(ce.submit_admin_refresh_all_batch))
 check("[7d] submit_admin_refresh_all_batch() (industries) ends by persisting batch state via "
       "industries_store.save_batch_state(), the SAME ingest-on-next-run pipeline the real "
-      "nightly submit_industries_batch() uses",
-      "save_batch_state(" in inspect.getsource(iae.submit_admin_refresh_all_batch))
+      "nightly submit_industries_batch() uses (via _save_batch_state_or_cancel(), same TASK "
+      "124 PART B extraction as commodities above)",
+      "_save_batch_state_or_cancel(" in inspect.getsource(iae.submit_admin_refresh_all_batch))
 check("[7e] run_commodity_refresh() itself (unchanged - still used by the single-key admin "
       "test) still ends by calling _ingest_ai_text()",
       "_ingest_ai_text(" in inspect.getsource(ce.run_commodity_refresh))

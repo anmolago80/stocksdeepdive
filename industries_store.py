@@ -805,6 +805,12 @@ def get_fund_check(industry_key):
 # ----------------------------------------------------------------------
 
 def save_batch_state(batch_id, contexts):
+    # TASK 124 PART B (Director-directed, urgent, 27 Dec 2026):
+    # default=str - a real crash (labels_by_universe's own start_date
+    # is a genuine datetime.date, not a string) AFTER the batch was
+    # already submitted and billed, same established convention as
+    # drop_chip_store.py/support_levels_store.py/top100_engine.py's
+    # own json.dumps(..., default=str) call sites.
     conn = _conn()
     try:
         conn.execute(
@@ -812,7 +818,7 @@ def save_batch_state(batch_id, contexts):
                VALUES (1, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET batch_id=excluded.batch_id,
                  contexts_json=excluded.contexts_json, submitted_at=excluded.submitted_at""",
-            (batch_id, json.dumps(contexts), _now_iso()),
+            (batch_id, json.dumps(contexts, default=str), _now_iso()),
         )
         conn.commit()
     finally:

@@ -103,7 +103,13 @@ ok, bad_num = driver_engine.validate_no_invented_numbers(
     {"summary": "Mortgage volume rose to 99,900 units, per regulators.", "what_changed": "x",
      "card_tailwind": "x", "card_headwind": "x", "drivers": [], "removed_drivers": []},
     ctx["allowed_numbers"])
-check("[2b] an invented 99,900 figure is still rejected", not ok and bad_num == "99900")
+check("[2b] an invented 99,900 figure is still rejected", not ok and bad_num.startswith("99900")
+      # TASK 124 PART F (Director-directed, urgent, 27 Dec 2026): the
+      # rejection reason is now "<number> (in: \"<sentence>\")", not a
+      # bare number, so the next rejection can be judged without
+      # re-running the batch to find it - the number is still the
+      # exact first thing in the string.
+      and "Mortgage volume rose to 99,900 units" in bad_num)
 
 
 # ======================================================================

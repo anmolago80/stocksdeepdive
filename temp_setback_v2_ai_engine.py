@@ -23,6 +23,7 @@ batch, Industries' own batch, or V1's own Step 2 pipeline.
 import concurrent.futures
 import datetime
 import json
+import time
 
 import ai_gate
 import ai_usage_store
@@ -72,6 +73,20 @@ def under_monthly_cap(extra_cost_usd=0.0):
 
 ESTIMATED_MAX_INPUT_TOKENS_PER_CALL = 4000
 ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL = 2000
+
+# TASK 124 PART D (Director-directed, urgent, 27 Dec 2026): a job
+# whose own thread scheduler_engine.py's hard timeout has already
+# abandoned keeps running as an orphaned daemon thread (Python has no
+# way to force-kill a thread) and can still reach batches.create()
+# long after the scheduler itself has moved on and logged "timeout" -
+# same root cause as the real 27 Dec commodities incident (see that
+# module's own TASK 124 comment). This job isn't in scheduler_engine.
+# py's own _JOB_HARD_TIMEOUT_SECONDS override dict, so it gets that
+# module's 900s default - mirrored here LOCALLY (never importing
+# scheduler_engine.py, the orchestrator, back into the job it
+# orchestrates - that would be circular) with a 60s safety margin so
+# this check fires before the scheduler's own "abandoned" log line.
+_SUBMIT_HARD_DEADLINE_SECONDS = 900 - 60
 
 
 def _sync_cost_usd(input_tokens, output_tokens):
@@ -272,7 +287,9 @@ _SYSTEM_PROMPT = (
     "You analyse ONE company's share-price setback in depth, for a stock "
     "research site. Every number below is computed by fixed rules, never by "
     "you - use ONLY the numbers and dated headlines given; never invent a "
-    "figure, date, or event from your own memory. Answer the same five "
+    "figure, date, or event from your own memory. Use numbers only as they "
+    "appear in the input (rounding is fine). Never calculate new figures "
+    "and never use numbers from memory. Answer the same five "
     "questions for EVERY setback, whatever its cause (there is no fixed list "
     "of causes): (a) the specific trigger event(s) and their dates, in your "
     "own words, plus one or more tags from the given list (use 'other' with "
@@ -456,7 +473,10 @@ def _validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
             if 0 <= n <= 3 and n == int(n):
                 continue
             if not any(abs(n - a) <= max(tolerance * abs(a), tolerance) for a in allowed):
-                return False, match
+                # TASK 124 PART F: the containing sentence, not just the
+                # bare number, so a rejection can be judged without
+                # re-running the batch to find it.
+                return False, f'{match} (in: "{(text or "").strip()}")'
     return True, None
 
 
@@ -589,6 +609,27 @@ def _batch_request_params(ctx):
     }
 
 
+def _save_batch_state_or_cancel(client, batch, contexts, log):
+    """TASK 124 PART B (Director-directed, urgent, 27 Dec 2026) - same
+    helper/reasoning as industries_ai_engine.py's own copy: the batch
+    is already submitted and billing by the time this runs, so a
+    failure here must cancel it rather than leave a paid, never-
+    collected orphan with no record anywhere that it exists."""
+    try:
+        temp_setback_store.save_v2_batch_state(batch.id, contexts)
+        return True
+    except Exception as e:
+        log(f"[temp_setback_v2] CRITICAL: batch {batch.id} was submitted but saving its state "
+            f"failed ({e}) - cancelling it now rather than leaving an orphan")
+        try:
+            client.messages.batches.cancel(batch.id)
+            log(f"[temp_setback_v2] batch {batch.id} cancelled successfully")
+        except Exception as cancel_e:
+            log(f"[temp_setback_v2] CRITICAL: failed to cancel orphaned batch {batch.id}: {cancel_e} - "
+                f"it is still billing/running and must be cancelled manually")
+        return False
+
+
 def submit_temp_setback_v2_batch(now=None, log=print):
     """Phase 2: builds ONE real Batches API request per ticker due a
     V2 refresh this run (temp_setback_v2_engine.refresh_classification_
@@ -598,6 +639,7 @@ def submit_temp_setback_v2_batch(now=None, log=print):
     LIVE unset/0 stops this entirely - checked here only, never by
     run_company_refresh_v2() (an explicit owner action)."""
     now = now or _now()
+    _job_start = time.monotonic()
     if not ai_live():
         log("[temp_setback_v2] TEMP_SETBACK_V2_LIVE is off - not submitting a scheduled batch")
         return None
@@ -653,6 +695,14 @@ def submit_temp_setback_v2_batch(now=None, log=print):
         log(f"[temp_setback_v2] anthropic package unavailable - cannot submit batch: {e}")
         return None
 
+    # TASK 124 PART D: this job's own thread may already be an
+    # orphan the scheduler has abandoned (see _SUBMIT_HARD_DEADLINE_
+    # SECONDS's own comment above) - never submit past that.
+    if time.monotonic() - _job_start > _SUBMIT_HARD_DEADLINE_SECONDS:
+        log(f"[temp_setback_v2] past this job's own hard timeout - not submitting "
+            f"(would be an orphaned batch)")
+        return None
+
     requests = [
         Request(custom_id=cid, params=MessageCreateParamsNonStreaming(**_batch_request_params(ctx)))
         for cid, ctx in contexts_by_id.items()
@@ -676,7 +726,8 @@ def submit_temp_setback_v2_batch(now=None, log=print):
     except Exception:
         pass
 
-    temp_setback_store.save_v2_batch_state(batch.id, contexts_by_id)
+    if not _save_batch_state_or_cancel(client, batch, contexts_by_id, log):
+        return None
     log(f"[temp_setback_v2] submitted batch {batch.id} covering {len(contexts_by_id)} companies: "
         f"{', '.join(ctx['ticker'] for ctx in contexts_by_id.values())}")
     return batch.id

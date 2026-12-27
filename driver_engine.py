@@ -210,11 +210,22 @@ def allowed_numbers_from_prompt(system_prompt, user_prompt):
     subset of "the facts" and over-rejected ordinary phrasing that
     happened to reuse a number already in front of the model. Shared
     by every AI feature whose output driver_engine validates
-    (Commodities, Industries) so one fix covers both."""
+    (Commodities, Industries) so one fix covers both.
+
+    TASK 124 PART F (Director-directed, urgent, 27 Dec 2026): whole-
+    number rounding alone still rejected ordinary 1- and 2-decimal
+    rounding ("copper: number not in input: 1.1" - the real input was
+    something like 1.13; "brent_oil: number not in input: 4.9" - real
+    input ~4.87) - a model writing a figure to fewer decimal places
+    than the source data is rounding, the same category this
+    function already excuses for whole numbers, just finer-grained.
+    Also allow each number rounded to 1 and 2 decimal places."""
     combined = _strip_thousands_commas((system_prompt or "") + " " + (user_prompt or ""))
     raw = [float(m) for m in _NUMBER_RE.findall(combined)]
     allowed = set(raw)
     allowed.update(round(n) for n in raw)
+    allowed.update(round(n, 1) for n in raw)
+    allowed.update(round(n, 2) for n in raw)
     allowed.update(float(y) for y in _PROMPT_YEAR_RANGE)
     return list(allowed)
 
@@ -229,7 +240,11 @@ def validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
     in the headlines supplied). A bare small integer (0-3) is always
     allowed without a match, since models routinely write "a second
     mine" or "three refiners" as ordinary language, not a claimed fact.
-    Returns (True, None) or (False, "<the first unmatched number>")."""
+    Returns (True, None) or (False, "<the rejected number> (in: \"<the
+    sentence it appeared in>\")") - TASK 124 PART F (Director-directed,
+    urgent, 27 Dec 2026): the number alone was too little to judge a
+    rejection by; the containing sentence is now included so the next
+    rejection can be judged without re-running the batch to find it."""
     allowed = list(allowed_numbers or [])
     texts = [
         ai_output.get("summary", ""), ai_output.get("what_changed", ""),
@@ -246,7 +261,7 @@ def validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
             if 0 <= n <= 3 and n == int(n):
                 continue
             if not any(abs(n - a) <= max(tolerance * abs(a), tolerance) for a in allowed):
-                return False, match
+                return False, f'{match} (in: "{text.strip()}")'
     return True, None
 
 

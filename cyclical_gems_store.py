@@ -408,7 +408,7 @@ def save_batch_state(batch_id, contexts):
                ON CONFLICT(id) DO UPDATE SET
                  batch_id = excluded.batch_id, contexts_json = excluded.contexts_json,
                  submitted_at = excluded.submitted_at""",
-            (batch_id, json.dumps(contexts), _now_iso()),
+            (batch_id, json.dumps(contexts, default=str), _now_iso()),
         )
         conn.commit()
     finally:

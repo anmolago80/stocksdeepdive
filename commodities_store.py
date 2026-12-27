@@ -495,7 +495,10 @@ def save_batch_state(batch_id, contexts):
     ingest_commodities_batch() needs to validate/merge each result
     later, SNAPSHOTTED at submission time (never re-read live at
     ingest time, which could by then differ from what the AI actually
-    saw)."""
+    saw). TASK 124 PART B (27 Dec 2026): default=str on the json.
+    dumps() below - same defensive convention as industries_store.
+    py's own save_batch_state(), which hit a real date-not-
+    serializable crash AFTER its batch was already submitted."""
     conn = _conn()
     try:
         conn.execute(
@@ -503,7 +506,7 @@ def save_batch_state(batch_id, contexts):
                VALUES (1, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET batch_id=excluded.batch_id,
                  contexts_json=excluded.contexts_json, submitted_at=excluded.submitted_at""",
-            (batch_id, json.dumps(contexts), _now_iso()),
+            (batch_id, json.dumps(contexts, default=str), _now_iso()),
         )
         conn.commit()
     finally:

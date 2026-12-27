@@ -727,7 +727,7 @@ def save_batch_state(batch_id, contexts_by_ticker):
         conn.execute("DELETE FROM temp_setback_batch_state")
         conn.execute(
             "INSERT INTO temp_setback_batch_state (id, batch_id, contexts_json, submitted_at) VALUES (1, ?, ?, ?)",
-            (batch_id, json.dumps(contexts_by_ticker), _now_iso()),
+            (batch_id, json.dumps(contexts_by_ticker, default=str), _now_iso()),
         )
         conn.commit()
     finally:
@@ -968,7 +968,7 @@ def save_v2_batch_state(batch_id, contexts_by_ticker):
         conn.execute(
             "INSERT INTO temp_setback_v2_batch_state (id, batch_id, contexts_json, submitted_at) "
             "VALUES (1, ?, ?, ?)",
-            (batch_id, json.dumps(contexts_by_ticker), _now_iso()),
+            (batch_id, json.dumps(contexts_by_ticker, default=str), _now_iso()),
         )
         conn.commit()
     finally:

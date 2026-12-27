@@ -35950,7 +35950,7 @@ def _run_task122_headline_fetch_test(feature):
             headlines, stats = tsae.fetch_company_headlines_with_stats(
                 ticker, name, now=run_at, deadline=deadline)
             return ticker, headlines, stats, _time.monotonic() - t0
-    else:
+    elif feature == "industries":
         import industries_ai_engine as iae
         items = [(k, k) for k in industries_config.INDUSTRIES_BY_KEY if iae.refresh_trigger(k, now=run_at)]
         max_workers = iae.MAX_INDUSTRY_HEADLINE_FETCH_WORKERS
@@ -35959,6 +35959,24 @@ def _run_task122_headline_fetch_test(feature):
         def _fetch_one(key, _name):
             t0 = _time.monotonic()
             headlines, stats = iae.fetch_industry_headlines_with_stats(
+                key, now=run_at, deadline=deadline)
+            return key, headlines, stats, _time.monotonic() - t0
+    else:
+        # TASK 124 PART C (Director-directed, urgent, 27 Dec 2026):
+        # same shared-batch-deadline shape as Industries above - this
+        # is now what the real nightly commodities job itself uses
+        # (commodities_engine._fetch_commodities_headlines_parallel()),
+        # replacing the old serial-per-word-per-fetcher loop that made
+        # both 27 Dec nightly attempts exceed their 900s hard timeout.
+        import commodities_engine as cmd
+        items = [(c["key"], c["key"]) for c in cmd.cc.COMMODITIES
+                 if cmd.refresh_trigger(c["key"], now=run_at)]
+        max_workers = cmd.MAX_COMMODITY_HEADLINE_FETCH_WORKERS
+        deadline = _time.monotonic() + cmd.COMMODITIES_BATCH_HEADLINE_DEADLINE_SECONDS
+
+        def _fetch_one(key, _name):
+            t0 = _time.monotonic()
+            headlines, stats = cmd.fetch_commodity_headlines_with_stats(
                 key, now=run_at, deadline=deadline)
             return key, headlines, stats, _time.monotonic() - t0
 
@@ -35970,8 +35988,10 @@ def _run_task122_headline_fetch_test(feature):
                 item_key, headlines, stats, elapsed = future.result()
                 if feature == "temp_setback":
                     tsae._merge_source_stats(agg_stats, stats)
-                else:
+                elif feature == "industries":
                     iae._merge_source_stats(agg_stats, stats)
+                else:
+                    cmd._merge_source_stats(agg_stats, stats)
                 rows.append({"item": item_key, "seconds": elapsed,
                              "headline_count": len(headlines), "sources": sorted(stats.keys())})
         finally:
@@ -36033,12 +36053,14 @@ def _render_task122_live_check_admin_panel():
         st.warning(_t122_reason)
 
     st.markdown("#### C1. Headline fetch test (no AI call)")
-    _t122_feature = st.selectbox("Feature", ["Temporary setback", "Industries"], key="_t122_hft_feature")
+    _t122_feature = st.selectbox("Feature", ["Temporary setback", "Industries", "Commodities"],
+                                  key="_t122_hft_feature")
     if st.button("Run headline fetch test", key="_t122_hft_button"):
         if _task122_live_check_refusal_reason():
             st.warning(_task122_live_check_refusal_reason())
         else:
-            feature_key = "temp_setback" if _t122_feature == "Temporary setback" else "industries"
+            feature_key = {"Temporary setback": "temp_setback", "Industries": "industries",
+                            "Commodities": "commodities"}[_t122_feature]
             with st.spinner("Fetching real headlines (no AI call)..."):
                 st.session_state["_t122_hft_result"] = _run_task122_headline_fetch_test(feature_key)
     _t122_hft_result = st.session_state.get("_t122_hft_result")
@@ -36130,11 +36152,33 @@ def _render_task122_live_check_admin_panel():
                           ("_t122_collect_ind_result", "Industries")):
         _result = st.session_state.get(_key)
         if _result:
-            outcome = _result["outcome"] or {}
-            ok_count = len(outcome.get("ingested") or [])
-            failed = outcome.get("failed") or []
-            st.caption(f"{_label}: {ok_count} ok, {len(failed)} failed"
-                       + (f" - first failure: {failed[0]}" if failed else ""))
+            outcome = _result["outcome"]
+            # TASK 124 PART E (Director-directed, urgent, 27 Dec 2026):
+            # outcome is None ONLY when there was genuinely nothing in
+            # flight to poll - a batch that's still processing, or
+            # whose own status check just failed, is now a dict with
+            # a "status" key (poll_and_ingest_*_batch()'s own new
+            # return shape) and must show THAT real status, never the
+            # bare "0 ok, 0 failed" that used to look identical to
+            # "nothing was ever submitted" (the owner's own 10h-old,
+            # genuinely in-flight batch report).
+            if outcome is None:
+                st.caption(f"{_label}: no batch was in flight")
+            elif "status" in outcome:
+                _rc = outcome.get("request_counts") or {}
+                _rc_text = ", ".join(f"{k}={v}" for k, v in _rc.items() if v is not None) or "n/a"
+                if outcome["status"] == "status_check_failed":
+                    st.caption(f"{_label}: batch {outcome.get('batch_id')} - status check failed: "
+                               f"{outcome.get('error')}")
+                else:
+                    st.caption(f"{_label}: batch {outcome.get('batch_id')} is still "
+                               f"'{outcome['status']}' (submitted {outcome.get('submitted_at') or 'unknown'}, "
+                               f"created {outcome.get('created_at') or 'unknown'}) - request counts: {_rc_text}")
+            else:
+                ok_count = len(outcome.get("ingested") or [])
+                failed = outcome.get("failed") or []
+                st.caption(f"{_label}: {ok_count} ok, {len(failed)} failed"
+                           + (f" - first failure: {failed[0]}" if failed else ""))
             for line in _result["log"]:
                 st.text(line)
 
