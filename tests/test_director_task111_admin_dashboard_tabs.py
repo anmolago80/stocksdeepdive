@@ -56,7 +56,15 @@ SECTION_MARKERS = [
     '"### Data & content"',
     "_render_screen_import_admin()",
     '"### Interrupted jobs"',
-    '"### Nightly jobs - last run"',
+    # TASK 120 (Director-directed, 27 Dec 2026) PART A4: the Nightly
+    # jobs table moved to the top of this tab AND was extracted into
+    # its own helper (_render_admin_nightly_jobs_table()) - same
+    # established pattern as _render_rescan_now_control() etc. below,
+    # so the marker is now the call site, not the literal header
+    # string (that string now lives inside the helper's own body,
+    # defined elsewhere in the file - the function-call form is what
+    # actually appears once in page_admin_dashboard's own source).
+    "_render_admin_nightly_jobs_table()",
     'st.button("Run Top 200 job now"',
     '"### Top 200 scoring cost"',
     '"### Weekly scan calendar"',

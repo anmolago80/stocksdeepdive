@@ -152,6 +152,27 @@ def usage_by_feature_this_month():
     return {r[0]: {"count": r[1], "cost_usd": float(r[2])} for r in rows}
 
 
+def usage_by_feature_today():
+    """{feature: {"count": n, "cost_usd": x}} for today (UTC) - same
+    shape as usage_by_feature_this_month() above, just scoped to today.
+    TASK 120 (Director-directed, 27 Dec 2026) PART A4: the Admin
+    Dashboard's Nightly jobs table reads this for the "AI cost" column
+    of commodities/industries_ai/temp_setback_ai/temp_setback_v2_ai -
+    this module is already the authoritative, unified cost record
+    every one of those engines writes to via ai_usage_store.record_
+    usage() (feature="commodities"/"industries"/"temp_setback"/
+    "temp_setback_v2"), so this reads existing data, nothing new
+    tracked."""
+    with _conn() as conn:
+        rows = conn.execute(
+            """SELECT feature, COUNT(*), COALESCE(SUM(cost_usd), 0)
+               FROM ai_usage WHERE created_at >= ?
+               GROUP BY feature ORDER BY 3 DESC""",
+            (_day_start_iso(),),
+        ).fetchall()
+    return {r[0]: {"count": r[1], "cost_usd": float(r[2])} for r in rows}
+
+
 def distinct_users_this_month():
     with _conn() as conn:
         row = conn.execute(

@@ -33714,6 +33714,141 @@ def _admin_fmt_dt(iso_str):
     return dt.astimezone(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
 
 
+def _admin_fmt_dt_brisbane(iso_str):
+    """'DD Mon YYYY, HH:MM Brisbane' from an ISO timestamp, or None -
+    TASK 120 (Director-directed, 27 Dec 2026) PART A4's own Nightly
+    jobs table column. Same fixed UTC+10/no-DST convention as
+    _ledger_today_brisbane() above (Australia/Brisbane has no DST, so
+    this plain offset is correct year-round, not an approximation).
+    Never raises on a malformed/missing value."""
+    if not iso_str:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso_str)
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return (dt.astimezone(timezone.utc) + timedelta(hours=10)).strftime("%d %b %Y, %H:%M Brisbane")
+
+
+# TASK 120 (Director-directed, 27 Dec 2026) PART A4: "the AI cost of
+# that run" per job - maps a _record_job() job_name to the feature
+# string ai_usage_store.record_usage() already stores it under (every
+# one of these engines writes there already - see ai_usage_store.
+# usage_by_feature_today()'s own docstring). cyclical_gems_ai is NOT
+# tracked in ai_usage_store (it predates that module and keeps its own
+# cost table) - handled as its own fallback below, reading cyclical_
+# gems_store's own pre-existing ingest_cost_last_n_days() instead of
+# adding a second, parallel cost tracker.
+_ADMIN_JOB_AI_USAGE_FEATURE = {
+    "commodities": "commodities",
+    "industries_ai": "industries",
+    "temp_setback_ai": "temp_setback",
+    "temp_setback_v2_ai": "temp_setback_v2",
+}
+
+
+def _admin_job_ai_cost_today(job_name):
+    """Today's AI spend (USD) for one _record_job() job, or None for a
+    job that makes no AI call at all. Read-only against each feature's
+    own already-existing cost record - never a new tracker."""
+    _feature = _ADMIN_JOB_AI_USAGE_FEATURE.get(job_name)
+    if _feature:
+        try:
+            import ai_usage_store
+            return ai_usage_store.usage_by_feature_today().get(_feature, {}).get("cost_usd", 0.0)
+        except Exception:
+            return None
+    if job_name == "cyclical_gems_ai":
+        try:
+            import cyclical_gems_store
+            return cyclical_gems_store.ingest_cost_last_n_days(0)
+        except Exception:
+            return None
+    return None
+
+
+# TASK 120 (Director-directed, 27 Dec 2026) PART A3: plain-English
+# labels for the Top 200 sub-steps recorded via admin_metrics_store.
+# record_sub_step_result() - same precedent as _ADMIN_JOB_LABELS above.
+_ADMIN_SUBSTEP_LABELS = {
+    "top200_pool": "Top 200",
+    "asx_extension": "ASX extension",
+    "support_levels": "Support levels",
+    "quality_on_sale": "Quality on sale",
+    "near_cutoff": "Near the cut-off",
+}
+
+
+def _render_admin_nightly_jobs_table():
+    """TASK 120 (Director-directed, 27 Dec 2026) PART A4 - "Nightly
+    jobs - last run": moved to the top of the "Site & jobs" admin tab
+    (was buried after Site pulse/Accounts & traffic/etc.). Adds
+    Brisbane time, a short result-per-job (job_status.detail - see
+    scheduler_engine._record_job()'s own PART A4 comments for how that
+    text is captured), the AI cost of that run, and PART A3's own Top
+    200 sub-step rows (Support levels/Quality on sale/Near cutoff/ASX
+    extension - previously no row of their own at all) folded into
+    the SAME table, indented under "Top 200" so it's clear they ran
+    as part of that job, not as separate scheduled jobs."""
+    st.markdown("### Nightly jobs - last run")
+    with st.container(border=True):
+        try:
+            _jobs = admin_metrics_store.all_job_statuses()
+        except Exception:
+            _jobs = []
+        try:
+            _substeps = admin_metrics_store.all_sub_step_results()
+        except Exception:
+            _substeps = []
+        if _jobs or _substeps:
+            _job_rows = []
+            for _j in _jobs:
+                _icon = {"ok": "✓ ok", "warn": "⚠ warn", "error": "✗ error", "timeout": "⏱ timeout"}.get(
+                    _j["result"], _j["result"])
+                _cost = _admin_job_ai_cost_today(_j["job"])
+                _job_rows.append({
+                    "Job": _ADMIN_JOB_LABELS.get(_j["job"], _j["job"]),
+                    "When (Brisbane)": _admin_fmt_dt_brisbane(_j["last_run_at"]) or "-",
+                    "Result": _icon,
+                    "Duration": (f"{_j['duration_seconds']:.0f}s"
+                                 if _j.get("duration_seconds") is not None else "-"),
+                    "AI cost today": (f"${_cost:.4f}" if _cost is not None else "-"),
+                    "Detail": _j.get("detail") or "",
+                })
+            for _s in _substeps:
+                _s_label = _ADMIN_SUBSTEP_LABELS.get(_s["step"], _s["step"])
+                _s_icon = {"ok": "✓ ok", "error": "✗ error"}.get(_s["status"], _s["status"])
+                _s_count = f"{_s['count']} - " if _s.get("count") is not None else ""
+                _job_rows.append({
+                    "Job": f"    \u21b3 {_s_label}",
+                    "When (Brisbane)": _admin_fmt_dt_brisbane(_s["last_run_at"]) or "-",
+                    "Result": _s_icon,
+                    "Duration": "-",
+                    "AI cost today": "-",
+                    "Detail": _s_count + (_s.get("detail") or ""),
+                })
+            st.dataframe(pd.DataFrame(_job_rows), width='stretch', hide_index=True)
+        else:
+            st.caption("No job runs recorded yet since this feature shipped - "
+                      "each job's row appears here after its next scheduled run.")
+        try:
+            import scheduler_engine
+            _hb_age = scheduler_engine.heartbeat_age_seconds()
+        except Exception:
+            _hb_age = None
+        if _hb_age is None:
+            st.caption("Scheduler heartbeat: not recorded yet.")
+        elif _hb_age < 300:
+            st.caption(f"Scheduler heartbeat: alive - last tick {_hb_age:.0f}s ago.")
+        else:
+            st.markdown(
+                f":red[**Scheduler may be stuck**] - last tick {_hb_age / 60:.0f} "
+                "min ago (expected every few minutes). A redeploy restarts it."
+            )
+
+
 def _interrupted_job_started_display(iso_str):
     """TASK 115C (Director-directed, 25 Dec 2026, Part C fix) - the
     "started at ..." timestamp text for one Interrupted jobs banner
@@ -39396,6 +39531,11 @@ def page_admin_dashboard():
     )
 
     if _admin_tab == "📊 Site & jobs":
+        # TASK 120 (Director-directed, 27 Dec 2026) PART A4: "Nightly
+        # jobs - last run" moved to the TOP of this tab (was buried
+        # after Site pulse/Accounts & traffic/etc. further down).
+        _render_admin_nightly_jobs_table()
+
         st.markdown("#### Site and visitors")
         # --- SITE PULSE - LAST 7 DAYS -----------------------------------
         st.markdown("### Site pulse - last 7 days")
@@ -39971,45 +40111,14 @@ def page_admin_dashboard():
                     f"finished - {_ij['what_is_left']}."
                 )
 
-        # --- NIGHTLY JOBS - LAST RUN --------------------------------------
+        # TASK 120 (Director-directed, 27 Dec 2026) PART A4: the
+        # "Nightly jobs - last run" table itself has moved to the TOP
+        # of this tab - see the new render helper's own call right
+        # after the tab header above. Nothing else in this spot
+        # changed - the Interrupted jobs banner right above this
+        # comment, and the Weekly scan calendar right below, are both
+        # exactly where they were before.
         st.markdown("---")
-        st.markdown("### Nightly jobs - last run")
-        with st.container(border=True):
-            try:
-                _jobs = admin_metrics_store.all_job_statuses()
-            except Exception:
-                _jobs = []
-            if _jobs:
-                _job_rows = []
-                for _j in _jobs:
-                    _icon = {"ok": "✓ ok", "warn": "⚠ warn", "error": "✗ error", "timeout": "⏱ timeout"}.get(
-                        _j["result"], _j["result"])
-                    _job_rows.append({
-                        "Job": _ADMIN_JOB_LABELS.get(_j["job"], _j["job"]),
-                        "When (UTC)": _admin_fmt_dt(_j["last_run_at"]) or "-",
-                        "Result": _icon,
-                        "Duration": (f"{_j['duration_seconds']:.0f}s"
-                                     if _j.get("duration_seconds") is not None else "-"),
-                        "Detail": _j.get("detail") or "",
-                    })
-                st.dataframe(pd.DataFrame(_job_rows), width='stretch', hide_index=True)
-            else:
-                st.caption("No job runs recorded yet since this feature shipped - "
-                          "each job's row appears here after its next scheduled run.")
-            try:
-                import scheduler_engine
-                _hb_age = scheduler_engine.heartbeat_age_seconds()
-            except Exception:
-                _hb_age = None
-            if _hb_age is None:
-                st.caption("Scheduler heartbeat: not recorded yet.")
-            elif _hb_age < 300:
-                st.caption(f"Scheduler heartbeat: alive - last tick {_hb_age:.0f}s ago.")
-            else:
-                st.markdown(
-                    f":red[**Scheduler may be stuck**] - last tick {_hb_age / 60:.0f} "
-                    "min ago (expected every few minutes). A redeploy restarts it."
-                )
 
         # --- WEEKLY SCAN CALENDAR (Part 53.1) -----------------------------
         st.markdown("### Weekly scan calendar")

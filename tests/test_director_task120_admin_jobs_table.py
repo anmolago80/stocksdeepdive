@@ -124,8 +124,11 @@ with mock.patch.object(se, "_JOB_HARD_TIMEOUT_SECONDS", {}):
     se._record_job("commodities", lambda m: None, _real_failure_job)
 check("A1b: a real '0 ok, 13 failed' summary line -> result is 'warn'",
       _status_for("commodities")["result"] == "warn")
-check("A1b: the detail mentions the real failure count",
-      "1 step(s)" in (_status_for("commodities")["detail"] or ""))
+# PART A4: detail now shows the real first-failing line itself (not a
+# bare count) - see that part's own tests further down for dedicated
+# coverage; this just confirms A1's own fixture still carries it.
+check("A1b: the detail shows the real failing line itself (PART A4), not just a count",
+      "13 failed" in (_status_for("commodities")["detail"] or ""))
 
 # -- A1c: a top100-shaped "0 scored, N failed" line (zero on the FIRST
 #    number, not the one before "failed") still counts correctly. ---
@@ -315,6 +318,108 @@ check("A3b: the failing sub-step (support_levels) is recorded as 'error' with th
       and "yfinance chunk download exploded" in _substep("support_levels")["detail"])
 check("A3b: the OTHER sub-steps (quality_on_sale) still recorded normally in the same run",
       _substep("quality_on_sale")["status"] == "ok")
+
+
+print()
+print("=" * 70)
+print("PART A4: short result per job + first real error line")
+print("=" * 70)
+
+# -- A4a: a clean job's own LAST summary line (not the first, not a
+#    housekeeping line in between) becomes job_status.detail. --------
+with mock.patch.object(se, "_JOB_HARD_TIMEOUT_SECONDS", {}):
+    def _clean_summary_job(log):
+        log("[top100] re-selecting pool...")
+        log("[mem] rss=1.23GB after pool selection")
+        log("[top100] batch abc: 105 scored, 0 failed")
+        log("[top100] batch abc: 105/329 passed the quality bar")
+    se._record_job("top100", lambda m: None, _clean_summary_job)
+check("A4a: the job's own LAST summary-shaped line becomes the detail "
+      "(not the first, not the [mem] housekeeping line)",
+      _status_for("top100")["detail"] == "[top100] batch abc: 105/329 passed the quality bar")
+
+# -- A4b: a job with NO summary-shaped line at all (e.g. watchdog -
+#    simple infra jobs with no natural "N of M" line) shows no detail
+#    on a clean run, same as before PART A4 existed. ------------------
+with mock.patch.object(se, "_JOB_HARD_TIMEOUT_SECONDS", {}):
+    def _no_summary_job(log):
+        log("[watchdog] checked 4 portfolios")
+    se._record_job("watchdog", lambda m: None, _no_summary_job)
+check("A4b: a job whose only line has no summary keyword -> no detail invented",
+      _status_for("watchdog")["detail"] == "")
+
+# -- A4c: on 'warn', detail is the FIRST real failing line's own text
+#    (not just a bare count) - and a LATER summary-shaped line in the
+#    same run does not overwrite it (the real error must win). ------
+with mock.patch.object(se, "_JOB_HARD_TIMEOUT_SECONDS", {}):
+    def _warn_then_summary_job(log):
+        log("[industries] semiconductors: batch result ingest failed: ValueError('bad json')")
+        log("[industries] batch xyz: 148 ok, 1 failed")
+    se._record_job("industries_ai", lambda m: None, _warn_then_summary_job)
+check("A4c: 'warn' detail is the real first failing line's own text",
+      _status_for("industries_ai")["detail"]
+      == "[industries] semiconductors: batch result ingest failed: ValueError('bad json')")
+
+# -- A4d: an exception escaping the job entirely still shows the real
+#    exception text as detail (pre-existing 'error' behaviour,
+#    confirmed unaffected by PART A4's own additions). ---------------
+with mock.patch.object(se, "_JOB_HARD_TIMEOUT_SECONDS", {}):
+    def _crashing_job2(log):
+        log("[cyclical_gems] starting...")
+        raise RuntimeError("database locked")
+    try:
+        se._record_job("cyclical_gems", lambda m: None, _crashing_job2)
+    except RuntimeError:
+        pass
+check("A4d: an escaped exception's detail is the real exception text",
+      "database locked" in (_status_for("cyclical_gems")["detail"] or ""))
+
+
+print()
+print("=" * 70)
+print("PART A4b: Brisbane time, AI cost mapping, table moved to top")
+print("=" * 70)
+
+check("A4e: _admin_fmt_dt_brisbane() applies a fixed +10h (no DST) offset",
+      _app._admin_fmt_dt_brisbane("2026-12-27T00:00:00+00:00") == "27 Dec 2026, 10:00 Brisbane")
+check("A4e: _admin_fmt_dt_brisbane() crosses midnight into the next Brisbane day correctly",
+      _app._admin_fmt_dt_brisbane("2026-12-27T15:00:00+00:00") == "28 Dec 2026, 01:00 Brisbane")
+check("A4e: _admin_fmt_dt_brisbane() returns None for a missing/malformed timestamp",
+      _app._admin_fmt_dt_brisbane(None) is None and _app._admin_fmt_dt_brisbane("not a date") is None)
+
+check("A4f: AI-cost feature map covers the 3 TASK 122 live features by their real job_name",
+      _app._ADMIN_JOB_AI_USAGE_FEATURE == {
+          "commodities": "commodities", "industries_ai": "industries",
+          "temp_setback_ai": "temp_setback", "temp_setback_v2_ai": "temp_setback_v2"})
+check("A4f: a job that makes no AI call (watchdog) has no cost mapping -> None",
+      _app._admin_job_ai_cost_today("watchdog") is None)
+with mock.patch("ai_usage_store.usage_by_feature_today",
+                 return_value={"commodities": {"count": 3, "cost_usd": 1.23}}):
+    check("A4f: commodities' AI cost today is read from ai_usage_store.usage_by_feature_today() "
+          "(the SAME store every one of these engines already writes to)",
+          _app._admin_job_ai_cost_today("commodities") == 1.23)
+with mock.patch("cyclical_gems_store.ingest_cost_last_n_days", return_value=0.42):
+    check("A4f: cyclical_gems_ai (not in ai_usage_store) falls back to its own existing "
+          "cyclical_gems_store.ingest_cost_last_n_days(0)",
+          _app._admin_job_ai_cost_today("cyclical_gems_ai") == 0.42)
+
+_dash_src = inspect.getsource(_app.page_admin_dashboard)
+check("A4g: _render_admin_nightly_jobs_table() is called exactly once in page_admin_dashboard()",
+      _dash_src.count("_render_admin_nightly_jobs_table()") == 1)
+_site_jobs_idx = _dash_src.index('if _admin_tab == "📊 Site & jobs":')
+_call_idx = _dash_src.index("_render_admin_nightly_jobs_table()")
+_site_pulse_idx = _dash_src.index('"### Site pulse - last 7 days"')
+check("A4g: the call sits right after entering the 'Site & jobs' tab, BEFORE Site pulse "
+      "(i.e. at the top of the tab, per the Director's own instruction)",
+      _site_jobs_idx < _call_idx < _site_pulse_idx)
+
+_table_fn_src = inspect.getsource(_app._render_admin_nightly_jobs_table)
+check("A4g: the table function reads Brisbane time, not plain UTC, for 'When'",
+      "_admin_fmt_dt_brisbane" in _table_fn_src and '"When (Brisbane)"' in _table_fn_src)
+check("A4g: the table function includes PART A3's own sub-step rows in the SAME table",
+      "all_sub_step_results" in _table_fn_src)
+check("A4g: the table function shows an 'AI cost today' column",
+      "AI cost today" in _table_fn_src)
 
 
 print()

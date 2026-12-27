@@ -4256,6 +4256,17 @@ def _abandoned_worker_status(job_name):
 # it doesn't also match e.g. "10 failed").
 _ZERO_FAILED_RE = re.compile(r"\b0\s+failed\b")
 
+# TASK 120 (Director-directed, 27 Dec 2026) PART A4: "a short result
+# per job" - a line is treated as that job's own summary if it
+# mentions one of these common result words. Deliberately broad (every
+# real nightly job's own summary line uses at least one of these) -
+# see _tracking_log()'s own comment for why the LAST matching line
+# wins, and why a job with none of these is left with no detail
+# (never a reason to invent one).
+_SUMMARY_LINE_RE = re.compile(
+    r"\b(ok|passed|ingested|sent|scored|collected|shown|computed|saved|selected)\b",
+    re.IGNORECASE)
+
 
 def _record_job(job_name, log, run_fn, lock_name=None, cancel_event=None, log_error=None):
     """Director's 2-task queue, TASK 1 (13 Oct 2026): `log_error`
@@ -4358,6 +4369,8 @@ def _record_job(job_name, log, run_fn, lock_name=None, cancel_event=None, log_er
     lock_name = lock_name or job_name
     log_error = log_error or log
     fail_count = [0]
+    first_failure_line = [None]
+    last_summary_line = [None]
 
     def _tracking_log(msg):
         msg_str = str(msg)
@@ -4373,6 +4386,24 @@ def _record_job(job_name, log, run_fn, lock_name=None, cancel_event=None, log_er
         # message with no count at all) still counts exactly as before.
         if "failed" in msg_str and not _ZERO_FAILED_RE.search(msg_str):
             fail_count[0] += 1
+            # PART A4: the FIRST real failing line's own text, verbatim
+            # - shown under a 'warn'/'error' row on the Admin Dashboard
+            # instead of just a bare count, so the owner sees what
+            # actually went wrong without opening the server logs.
+            if first_failure_line[0] is None:
+                first_failure_line[0] = msg_str
+        # PART A4: "a short result per job" - every job already logs
+        # its own domain-specific summary line somewhere in its run
+        # (e.g. "ingested: 40 ok, 0 failed", "105/329 scored",
+        # "3 shown") - captured here (the LAST matching line in the
+        # run, so a job's own FINAL summary wins over an earlier
+        # intermediate one) rather than inventing a new structured-
+        # result API across every _run_* job. A job that never logs
+        # anything matching this (e.g. watchdog/backup - simple infra
+        # jobs with no natural "N of M" summary) just shows no detail
+        # on 'ok', same as before this existed.
+        if _SUMMARY_LINE_RE.search(msg_str):
+            last_summary_line[0] = msg_str
         _refresh_job_lock_heartbeat(lock_name)
         log(msg)
 
@@ -4426,7 +4457,14 @@ def _record_job(job_name, log, run_fn, lock_name=None, cancel_event=None, log_er
             raise run_exc[0]
         if fail_count[0]:
             result = "warn"
-            detail = f"{fail_count[0]} step(s) logged a failure - see server logs"
+            # PART A4: show the actual first failing line, not just a
+            # bare count - falls back to the old count-only message
+            # only if that line was somehow never captured (can't
+            # normally happen - fail_count[0] is only ever incremented
+            # right after setting first_failure_line[0]).
+            detail = first_failure_line[0] or f"{fail_count[0]} step(s) logged a failure - see server logs"
+        elif last_summary_line[0]:
+            detail = last_summary_line[0]
     except BaseException as e:
         # CRITICAL (25 Sep 2026, owner-reported): BaseException, not
         # Exception - _target() above deliberately catches BaseException
