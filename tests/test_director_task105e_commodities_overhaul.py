@@ -550,6 +550,17 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # count, or job-selection logic changed (NIGHTLY_UNIVERSES and
     # every *_HOUR/*_MINUTE constant this task READS are untouched).
     "TASK 120",
+    # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A1/A8) -
+    # the nightly signal record: a new "signal_record_hour" cfg key
+    # (default 3, its own env var), a new _run_signal_record() job
+    # function, and a new scheduling block (same one-calendar-day-
+    # per-run guard/own lock shape as volume_check right next to it) -
+    # plus two new retention-prune calls inside _run_volume_check()'s
+    # existing body (signal_record_store.prune_old_signal_records()/
+    # prune_old_cohort_results(), same "log on failure only" contract
+    # as every prune already there). No existing cadence, retry
+    # count, or job-selection logic changed.
+    "TASK 121A",
 ]
 
 # TASK 120 (Director-directed, 27 Dec 2026, PART A3) legitimately (and

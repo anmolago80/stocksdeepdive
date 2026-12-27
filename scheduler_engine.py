@@ -637,6 +637,17 @@ def _cfg():
         # the same day).
         "rising_stars_hour": int(os.environ.get("RISING_STARS_UTC_HOUR", "0")),
         "rising_stars_minute": int(os.environ.get("RISING_STARS_UTC_MINUTE", "30")),
+        # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A1) -
+        # the nightly signal record. 03:00 UTC: comfortably after every
+        # same-night scoring/membership gate (temp setback AI submit
+        # 01:45, cyclical gems AI submit 02:15, industries AI submit
+        # 02:30 - see signal_record_job.py's own module docstring) so
+        # it reads whatever's ACTUALLY stored at that point, same as a
+        # real visitor would see - never chained off a "pending_for"
+        # scan day like top100/rising_stars above, since there is no
+        # same-night point at which every AI batch has actually
+        # resolved (they're async; this job never waits for them).
+        "signal_record_hour": int(os.environ.get("SIGNAL_RECORD_UTC_HOUR", "3")),
     }
 
 
@@ -3383,6 +3394,29 @@ def _run_volume_check(log):
         quote_snapshot_store.prune_old(log=log)
     except Exception as e:
         log(f"[scheduler] quote snapshot prune failed: {e}")
+    # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A5): same
+    # nightly slot, own two rolling-retention windows (2 years for the
+    # raw nightly rows, 10 years for the cohort result lines - see
+    # signal_record_store.py's own module docstring for why they
+    # differ) - same "log on failure only, never raise" contract as
+    # every prune above.
+    try:
+        import signal_record_store
+        signal_record_store.prune_old_signal_records(log=log)
+        signal_record_store.prune_old_cohort_results(log=log)
+    except Exception as e:
+        log(f"[scheduler] signal record prune failed: {e}")
+
+
+def _run_signal_record(log):
+    """TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A1/A2) -
+    the nightly signal record write. Deferred import, same convention
+    as every other job function in this module. Never raises to its
+    caller - _record_job() itself is the outer safety net, same as
+    every other job registered through it."""
+    import signal_record_job
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    signal_record_job.run_nightly_signal_record(today, log=log)
 
 
 # 17 Sep 2026 (restart-resilience fix): how long after the scan hour a
@@ -6211,6 +6245,27 @@ def _loop(log):
                             _release_job_lock("volume_check")
                     else:
                         log("[scheduler] volume check skipped - another process "
+                            "already holds the lock")
+
+                # TASK 121A (Director-directed, urgent, 27 Dec 2026,
+                # PART A1/A8): nightly signal record - same one-
+                # calendar-day-per-run guard/own hour/own lock as
+                # volume_check above (see signal_record_job.py's own
+                # module docstring for why 03:00 UTC is the safe
+                # point, never chained off top100's own pending_for).
+                if (now.hour >= cfg["signal_record_hour"]
+                        and state.get("last_signal_record_date") != today):
+                    state = _load_state()
+                    state["last_signal_record_date"] = today
+                    _save_state(state)
+                    if _acquire_job_lock("signal_record", log):
+                        try:
+                            log("[scheduler] starting nightly signal record")
+                            _record_job("signal_record", log, _run_signal_record, log_error=_log_error)
+                        finally:
+                            _release_job_lock("signal_record")
+                    else:
+                        log("[scheduler] signal record skipped - another process "
                             "already holds the lock")
 
                 # Top 100 tab, Commit 1: nightly selection + AI-scoring

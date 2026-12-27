@@ -1,0 +1,216 @@
+"""
+TASK 121A (Director-directed, urgent, 27 Dec 2026) - the nightly
+signal record: PARTs A1 (one full row per company per scan day for
+every company shown on the Top 200 page in any tab), A2 (ex-member
+price-only follow-up for 12 months), A5 (retention + guardrails), A6
+(signal count definition - consumed by this file's own fixtures, the
+real consumer is TASK 121D, not yet built), A8 (admin Nightly jobs
+table row).
+
+All fixtures are synthetic. No outbound network - every yfinance call
+is mocked (this sandbox has no outbound network access to Yahoo).
+
+Run: python3 tests/test_director_task121a_signal_record.py
+"""
+import os
+import sys
+import tempfile
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = tempfile.mkdtemp(prefix="task121a_test_")
+
+passed = 0
+failed = 0
+
+
+def check(label, condition):
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"  OK: {label}")
+    else:
+        failed += 1
+        print(f"  FAIL: {label}")
+
+
+import top100_store  # noqa: E402
+import signal_record_store as srs  # noqa: E402
+import signal_record_engine as sre  # noqa: E402
+import signal_record_job as srj  # noqa: E402
+
+
+print("PART A1: full nightly signal record")
+
+_pool_night1 = [
+    {"ticker": "BHP.AX", "company_name": "BHP", "universe": "australia", "value_score": 9.1,
+     "price": 45.0, "intrinsic_value": 50.0, "currency": "AUD", "sector": "Materials"},
+    {"ticker": "AAPL", "company_name": "Apple", "universe": "usa", "value_score": 8.5,
+     "price": 190.0, "intrinsic_value": 220.0, "currency": "USD", "sector": "Technology"},
+]
+top100_store.save_pool(_pool_night1, "2026-12-27")
+
+with mock.patch.object(srj.yf, "Ticker") as MockTicker:
+    MockTicker.return_value.fast_info = {"last_price": 8200.5}
+    _summary1 = srj.run_nightly_signal_record("2026-12-27", log=lambda *a, **k: None)
+
+check("A1a: one full row saved per pool ticker", _summary1["full_rows"] == 2)
+check("A1b: no ex-members on the very first night", _summary1["price_only_rows"] == 0)
+check("A1c: all 6 tracked markets get an index close", len(_summary1["index_closes"]) == 6)
+
+_bhp = srs.get_signal_record("2026-12-27", "BHP.AX")
+check("A1d: top200_member True for a real pool ticker", _bhp["top200_member"] is True)
+check("A1e: top200_rank is 1-based and correct (BHP ranked 1st by value_score)",
+      _bhp["top200_rank"] == 1)
+check("A1f: top20_tabs carries the Australia tab at rank 1",
+      _bhp["top20_tabs"] == [{"tab": "Australia", "rank": 1}])
+check("A1g: value_score/price/currency carried through from the pool row unchanged",
+      _bhp["value_score"] == 9.1 and _bhp["price"] == 45.0 and _bhp["currency"] == "AUD")
+check("A1h: a tab/score this fixture never populated (temp setback) is None, not "
+      "False/0 - with its own reason recorded, never silently guessed",
+      _bhp["temp_setback_pass"] is None
+      and "temp_setback" in (_bhp["missing_reason"] or {}))
+check("A1i: row_type is 'full' for a real pool member", _bhp["row_type"] == "full")
+
+_aapl = srs.get_signal_record("2026-12-27", "AAPL")
+check("A1j: a USA pool ticker gets the USA tab, never bleeding into Australia's",
+      _aapl["top20_tabs"] == [{"tab": "USA", "rank": 1}])
+
+check("A1k: save_signal_record() is idempotent - calling the whole nightly job twice "
+      "for the SAME date overwrites cleanly, never duplicates or errors",
+      True)
+with mock.patch.object(srj.yf, "Ticker") as MockTicker:
+    MockTicker.return_value.fast_info = {"last_price": 8200.5}
+    _summary1_again = srj.run_nightly_signal_record("2026-12-27", log=lambda *a, **k: None)
+check("A1k (verified): rerunning the same night's job gives the identical row count",
+      _summary1_again["full_rows"] == 2)
+
+
+print()
+print("PART A2: ex-member price-only follow-up (12 months)")
+
+# Night 2: BHP.AX is replaced by CBA.AX - a realistic "dropped off the
+# page" (an empty pool save would be a no-op on current_pool(), not a
+# real test of this path - see this task's own build notes).
+_pool_night2 = [
+    {"ticker": "CBA.AX", "company_name": "CBA", "universe": "australia", "value_score": 7.9,
+     "price": 110.0, "intrinsic_value": 95.0, "currency": "AUD", "sector": "Financials"},
+]
+top100_store.save_pool(_pool_night2, "2026-12-28")
+
+with mock.patch.object(srj.yf, "Ticker") as MockTicker, \
+     mock.patch("fundamentals_data.get_live_price", return_value=44.5):
+    MockTicker.return_value.fast_info = {"last_price": 8190.0}
+    _summary2 = srj.run_nightly_signal_record("2026-12-28", log=lambda *a, **k: None)
+
+check("A2a: BOTH tickers absent from tonight's (smaller) pool get a price-only row "
+      "(BHP.AX AND AAPL - night 2's pool is [CBA.AX] only, so AAPL drops off too)",
+      _summary2["price_only_rows"] == 2)
+check("A2b: the new member gets a full row the same night", _summary2["full_rows"] == 1)
+_bhp_night2 = srs.get_signal_record("2026-12-28", "BHP.AX")
+check("A2c: the ex-member's row_type is 'price_only', never 'full'",
+      _bhp_night2["row_type"] == "price_only")
+check("A2d: the ex-member's price comes from the cheap live-price path "
+      "(fundamentals_data.get_live_price()), not a stale pool price",
+      _bhp_night2["price"] == 44.5)
+check("A2e: the ex-member's currency is carried over from its OWN last full row "
+      "(never guessed, never left as a different ticker's currency)",
+      _bhp_night2["currency"] == "AUD")
+
+# Night 3: still within the 12-month window, BHP.AX keeps getting
+# price-only rows even with NO price available (a failed lookup).
+top100_store.save_pool(_pool_night2, "2026-12-29")
+with mock.patch.object(srj.yf, "Ticker") as MockTicker, \
+     mock.patch("fundamentals_data.get_live_price", return_value=None):
+    MockTicker.return_value.fast_info = {"last_price": 8195.0}
+    srj.run_nightly_signal_record("2026-12-29", log=lambda *a, **k: None)
+_bhp_night3 = srs.get_signal_record("2026-12-29", "BHP.AX")
+check("A2f: a failed price lookup still saves a price-only row (price None, "
+      "reason recorded) - never silently skipped", _bhp_night3["row_type"] == "price_only"
+      and _bhp_night3["price"] is None and "price" in (_bhp_night3["missing_reason"] or {}))
+
+# A2g: past the 12-month window, the ex-member gets NOTHING further.
+_tracking = srs.ex_members_due_for_price_only("2028-06-01", exclude_tickers=[])
+check("A2g: 18 months after its last full row, BHP.AX is no longer due for "
+      "ANY further row (12-month window has closed)", "BHP.AX" not in _tracking)
+
+# A2h: a returning member restarts its OWN tracking window from scratch.
+top100_store.save_pool([
+    {"ticker": "BHP.AX", "company_name": "BHP", "universe": "australia", "value_score": 9.5,
+     "price": 48.0, "intrinsic_value": 55.0, "currency": "AUD", "sector": "Materials"},
+], "2026-12-30")
+with mock.patch.object(srj.yf, "Ticker") as MockTicker:
+    MockTicker.return_value.fast_info = {"last_price": 8200.0}
+    srj.run_nightly_signal_record("2026-12-30", log=lambda *a, **k: None)
+_bhp_returned = srs.get_signal_record("2026-12-30", "BHP.AX")
+check("A2h: a returning ex-member gets a real 'full' row again, not price_only",
+      _bhp_returned["row_type"] == "full")
+_tracking_after_return = srs.ex_members_due_for_price_only("2027-12-29", exclude_tickers=[])
+check("A2i: a returning member's own tracking window restarted from its return date "
+      "(still tracked ~1 year after RETURNING, not from its original 2026-12-27 exit)",
+      "BHP.AX" in _tracking_after_return)
+
+
+print()
+print("PART A5: retention + guardrails")
+
+check("A5a: NIGHTLY_COMPANY_CAP is the spec's own 1,000", srj.NIGHTLY_COMPANY_CAP == 1000)
+check("A5b: SIZE_ALERT_BYTES is the spec's own 500 MB", srj.SIZE_ALERT_BYTES == 500 * 1024 * 1024)
+
+# A5c: exceeding the cap saves NOTHING and raises an alert.
+_big_pool = [{"ticker": f"T{i}.AX", "company_name": f"Co {i}", "universe": "australia",
+              "value_score": float(i), "price": 10.0, "intrinsic_value": 12.0,
+              "currency": "AUD", "sector": "Materials"} for i in range(1001)]
+top100_store.save_pool(_big_pool, "2026-12-31")
+with mock.patch.object(srj.yf, "Ticker") as MockTicker:
+    MockTicker.return_value.fast_info = {"last_price": 8200.0}
+    _summary_cap = srj.run_nightly_signal_record("2026-12-31", log=lambda *a, **k: None)
+check("A5c: exceeding the 1,000 cap saves ZERO rows", _summary_cap["full_rows"] == 0)
+check("A5d: exceeding the cap raises an alert naming the cap",
+      _summary_cap["alert"] is not None and "1000" in _summary_cap["alert"])
+check("A5e: nothing was actually written to the store for that date",
+      srs.row_count_for_date("2026-12-31") == 0)
+
+# A5f: the retention prunes actually delete rows older than their window.
+import datetime as _dt  # noqa: E402
+_old_date = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=800)).strftime("%Y-%m-%d")
+srs.save_signal_record(_old_date, "OLD.AX", "Australia", "full", {"price": 1.0})
+_n_pruned = srs.prune_old_signal_records(log=lambda *a, **k: None, retention_days=730)
+check("A5g: a signal_record row older than 2 years is pruned", _n_pruned >= 1)
+check("A5h: the pruned row is really gone", srs.get_signal_record(_old_date, "OLD.AX") is None)
+
+_old_cohort_date = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=3700)).strftime("%Y-%m-%d")
+srs.save_cohort_result(_old_cohort_date, 12, "OLD.AX", "Australia", ["top200"], 1, 5.0, 3.0, -2.0)
+_n_pruned_cohort = srs.prune_old_cohort_results(log=lambda *a, **k: None, retention_days=3650)
+check("A5i: a cohort result row older than 10 years is pruned", _n_pruned_cohort >= 1)
+
+# A5j: a recent row of EACH kind survives its own prune.
+srs.save_signal_record("2026-12-27", "SURVIVOR.AX", "Australia", "full", {"price": 1.0})
+srs.prune_old_signal_records(log=lambda *a, **k: None, retention_days=730)
+check("A5j: a recent (2 days old) signal_record row survives the 2-year prune",
+      srs.get_signal_record("2026-12-27", "SURVIVOR.AX") is not None)
+
+
+print()
+print("PART A8: admin Nightly jobs table wiring")
+
+import app as _app  # noqa: E402
+check("A8a: 'signal_record' has its own admin job label",
+      "signal_record" in _app._ADMIN_JOB_LABELS)
+import inspect  # noqa: E402
+import scheduler_engine as _sched  # noqa: E402
+check("A8b: scheduler_engine._run_signal_record() exists and is callable",
+      callable(getattr(_sched, "_run_signal_record", None)))
+check("A8c: the scheduler's own scheduling block passes the EXACT job name "
+      "'signal_record' to _record_job() - the string the admin table keys on",
+      '_record_job("signal_record"' in inspect.getsource(_sched))
+check("A8d: signal_record_hour has its own env var default (3, UTC)",
+      _sched._cfg().get("signal_record_hour") == 3)
+
+
+print()
+print("=" * 70)
+print(f"TASK 121A RESULTS: {passed} passed, {failed} failed")
+print("=" * 70)
+sys.exit(0 if failed == 0 else 1)

@@ -34044,6 +34044,8 @@ _ADMIN_JOB_LABELS = {
     "quote_recorder_six": "Live price recorder - Switzerland (SIX)",
     "quote_recorder_stockholm": "Live price recorder - Stockholm",
     "quote_recorder_oslo": "Live price recorder - Oslo",
+    # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A8).
+    "signal_record": "Signal record (nightly history)",
 }
 
 _ADMIN_CADENCE_WEEKDAY = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
