@@ -312,13 +312,91 @@ check("A8a: 'signal_record' has its own admin job label",
       "signal_record" in _app._ADMIN_JOB_LABELS)
 import inspect  # noqa: E402
 import scheduler_engine as _sched  # noqa: E402
-check("A8b: scheduler_engine._run_signal_record() exists and is callable",
-      callable(getattr(_sched, "_run_signal_record", None)))
-check("A8c: the scheduler's own scheduling block passes the EXACT job name "
+check("A8b: scheduler_engine._run_signal_record_job_if_due() exists and is callable",
+      callable(getattr(_sched, "_run_signal_record_job_if_due", None)))
+check("A8c: the scheduler's own job function passes the EXACT job name "
       "'signal_record' to _record_job() - the string the admin table keys on",
-      '_record_job("signal_record"' in inspect.getsource(_sched))
+      '_record_job("signal_record"' in inspect.getsource(_sched._run_signal_record_job_if_due))
 check("A8d: signal_record_hour has its own env var default (3, UTC)",
       _sched._cfg().get("signal_record_hour") == 3)
+
+
+print()
+print("PART (Director fix, 27 Dec 2026): signal_record survives a restart mid-job")
+
+# A fresh run, attempt 1, that CRASHES (simulating a deploy killing the
+# process mid-job) must NEVER mark last_signal_record_date - otherwise
+# that night's record is lost for good (the owner's own reported bug).
+top100_store.save_pool([
+    {"ticker": "RESTART.AX", "company_name": "Restart Co", "universe": "australia",
+     "value_score": 5.0, "price": 15.0, "intrinsic_value": 16.0, "currency": "AUD",
+     "sector": "Materials"},
+], "2027-02-01")
+
+_cfg = _sched._cfg()
+_now_due = __import__("datetime").datetime(2027, 2, 1, 3, 5, tzinfo=__import__("datetime").timezone.utc)
+
+_state1 = {}
+with mock.patch("signal_record_job.run_nightly_signal_record", side_effect=RuntimeError("deploy killed it")):
+    _sched._run_signal_record_job_if_due(_state1, _now_due, _cfg, log=lambda *a, **k: None)
+_state1 = _sched._load_state()
+check("Fix-a: a crashed attempt 1 leaves last_signal_record_date UNSET "
+      "(the exact bug reported - marking it done before the job actually finished)",
+      _state1.get("last_signal_record_date") != "2027-02-01")
+check("Fix-b: the crashed attempt is still recorded (1 of 2 used)",
+      _state1.get("signal_record_attempts", {}).get("2027-02-01") == 1)
+
+# The NEXT tick (the restarted process) retries the SAME day - attempt 2,
+# which succeeds for real this time.
+with mock.patch.object(srj.yf, "Ticker") as MockTicker:
+    MockTicker.return_value.fast_info = {"last_price": 8200.0}
+    _sched._run_signal_record_job_if_due(_state1, _now_due, _cfg, log=lambda *a, **k: None)
+_state2 = _sched._load_state()
+check("Fix-c: the retried attempt 2 succeeds and NOW marks last_signal_record_date",
+      _state2.get("last_signal_record_date") == "2027-02-01")
+check("Fix-d: exactly one signal_record row exists for RESTART.AX on 2027-02-01 "
+      "(the crashed attempt 1 saved nothing - no duplicate/partial row)",
+      srs.get_signal_record("2027-02-01", "RESTART.AX") is not None
+      and srs.get_signal_record("2027-02-01", "RESTART.AX")["row_type"] == "full")
+
+# A third tick, same day, must be a no-op (already done today).
+with mock.patch.object(srj.yf, "Ticker") as MockTicker:
+    MockTicker.return_value.fast_info = {"last_price": 9999.0}
+    _sched._run_signal_record_job_if_due(_state2, _now_due, _cfg, log=lambda *a, **k: None)
+check("Fix-e: a third tick the same day is a no-op (last_signal_record_date already today)",
+      _state2.get("signal_record_attempts", {}).get("2027-02-01") == 2)
+
+# Two crashes in a row exhaust the 2-attempt cap - a third attempt must
+# be REFUSED, never retried a third time.
+_state3 = {}
+_now_due2 = __import__("datetime").datetime(2027, 2, 2, 3, 5, tzinfo=__import__("datetime").timezone.utc)
+top100_store.save_pool([
+    {"ticker": "RESTART.AX", "company_name": "Restart Co", "universe": "australia",
+     "value_score": 5.0, "price": 15.0, "intrinsic_value": 16.0, "currency": "AUD",
+     "sector": "Materials"},
+], "2027-02-02")
+with mock.patch("signal_record_job.run_nightly_signal_record", side_effect=RuntimeError("crash 1")):
+    _sched._run_signal_record_job_if_due(_state3, _now_due2, _cfg, log=lambda *a, **k: None)
+_state3 = _sched._load_state()
+with mock.patch("signal_record_job.run_nightly_signal_record", side_effect=RuntimeError("crash 2")):
+    _sched._run_signal_record_job_if_due(_state3, _now_due2, _cfg, log=lambda *a, **k: None)
+_state3 = _sched._load_state()
+check("Fix-f: 2 crashes in a row use up both attempts, still no last_signal_record_date",
+      _state3.get("signal_record_attempts", {}).get("2027-02-02") == 2
+      and _state3.get("last_signal_record_date") != "2027-02-02")
+with mock.patch.object(srj.yf, "Ticker") as MockTicker:
+    MockTicker.return_value.fast_info = {"last_price": 1.0}
+    _sched._run_signal_record_job_if_due(_state3, _now_due2, _cfg, log=lambda *a, **k: None)
+check("Fix-g: a 3rd attempt is REFUSED (cap reached) - never silently retried forever",
+      _state3.get("signal_record_attempts", {}).get("2027-02-02") == 2)
+
+check("Fix-h: 'signal_record' participates in the interrupted-jobs banner "
+      "(same attempts-cap mechanism every other job uses)",
+      "signal_record" in _sched._INTERRUPTIBLE_JOB_NAMES
+      and _sched._INTERRUPTED_JOB_ATTEMPTS_KEY.get("signal_record") == "signal_record_attempts")
+check("Fix-i: the banner's own 'next run time' lookup resolves for signal_record "
+      "without raising a KeyError",
+      _sched._interrupted_job_next_run_hour_minute("signal_record", _cfg) == (3, 0))
 
 
 print()

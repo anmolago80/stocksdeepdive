@@ -3408,15 +3408,51 @@ def _run_volume_check(log):
         log(f"[scheduler] signal record prune failed: {e}")
 
 
-def _run_signal_record(log):
-    """TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A1/A2) -
-    the nightly signal record write. Deferred import, same convention
-    as every other job function in this module. Never raises to its
-    caller - _record_job() itself is the outer safety net, same as
-    every other job registered through it."""
-    import signal_record_job
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    signal_record_job.run_nightly_signal_record(today, log=log)
+def _run_signal_record_job_if_due(state, now, cfg, log, log_error=None):
+    """TASK 121A Director fix (27 Dec 2026): the nightly signal record
+    write. Original build set state["last_signal_record_date"] BEFORE
+    running the job - a restart mid-job (e.g. a deploy landing right
+    at 03:00 UTC) would lose that night's record for good, since the
+    date was already marked done. Fixed to the EXACT same wall-clock-
+    daily attempts-cap shape _run_commodities_job_if_due()/
+    _run_temp_setback_ai_job_if_due() already use: last_signal_
+    record_date is set ONLY after run_nightly_signal_record() returns
+    without raising, and a run that dies mid-job (crash, hard kill)
+    leaves it unset, so the NEXT tick retries the same day - capped at
+    _DAILY_JOB_RETRY_CAP (2) attempts, never unboundedly many. Own
+    lock ("signal_record"), never colliding with any other job above."""
+    log_error = log_error or log
+    today = now.strftime("%Y-%m-%d")
+    if (now.hour < cfg["signal_record_hour"]) or (state.get("last_signal_record_date") == today):
+        return
+    _sr_attempts = state.get("signal_record_attempts", {})
+    _n_sr_today = _sr_attempts.get(today, 0)
+    if _n_sr_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Signal record for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
+    if not _acquire_job_lock("signal_record", log):
+        log("[scheduler] Signal record job skipped - another process already holds the lock")
+        return
+    try:
+        state = _load_state()
+        state["signal_record_attempts"] = {today: _n_sr_today + 1}
+        _save_state(state)
+        _mark_job_started("signal_record", today, datetime.now(timezone.utc))
+        log(f"[scheduler] Signal record job due for {today} "
+            f"[attempt {_n_sr_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
+        import signal_record_job
+        _record_job("signal_record", log,
+                    lambda lg: signal_record_job.run_nightly_signal_record(today, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_signal_record_date"] = today
+        _save_state(state)
+        _clear_job_started("signal_record")
+    except Exception as e:
+        log_error(f"[scheduler] Signal record job failed: {e}")
+    finally:
+        _release_job_lock("signal_record")
 
 
 # 17 Sep 2026 (restart-resilience fix): how long after the scan hour a
@@ -3632,6 +3668,10 @@ _INTERRUPTIBLE_JOB_NAMES = (
     "industries_ai", "temp_setback", "temp_setback_ai",
     # TASK 116 (Director-directed, 26 Dec 2026).
     "cyclical_gems", "cyclical_gems_ai",
+    # TASK 121A (Director-directed, urgent, 27 Dec 2026, restart-
+    # safety fix): same wall-clock-daily attempts-cap shape as
+    # "commodities"/"cyclical_gems" above.
+    "signal_record",
 )
 
 _INTERRUPTED_JOB_WHAT_IS_LEFT = {
@@ -3709,6 +3749,9 @@ _INTERRUPTED_JOB_ATTEMPTS_KEY = {
     # change to make).
     "cyclical_gems": "cyclical_gems_attempts",
     "cyclical_gems_ai": "cyclical_gems_ai_attempts",
+    # TASK 121A (Director-directed, urgent, 27 Dec 2026, restart-
+    # safety fix): wall-clock-daily, same shape as "commodities" above.
+    "signal_record": "signal_record_attempts",
 }
 
 
@@ -3742,6 +3785,11 @@ def _interrupted_job_next_run_hour_minute(job_name, cfg):
         # TASK 116 (Director-directed, 26 Dec 2026).
         "cyclical_gems": (_CYCLICAL_GEMS_HOUR, _CYCLICAL_GEMS_MINUTE),
         "cyclical_gems_ai": (_CYCLICAL_GEMS_AI_HOUR, _CYCLICAL_GEMS_AI_MINUTE),
+        # TASK 121A (Director-directed, urgent, 27 Dec 2026, restart-
+        # safety fix): signal_record has no separate minute constant -
+        # its own trigger is a plain hour gate (cfg["signal_record_
+        # hour"]), same as _run_signal_record_job_if_due()'s own check.
+        "signal_record": (cfg["signal_record_hour"], 0),
     }[job_name]
 
 
@@ -6248,25 +6296,14 @@ def _loop(log):
                             "already holds the lock")
 
                 # TASK 121A (Director-directed, urgent, 27 Dec 2026,
-                # PART A1/A8): nightly signal record - same one-
-                # calendar-day-per-run guard/own hour/own lock as
-                # volume_check above (see signal_record_job.py's own
-                # module docstring for why 03:00 UTC is the safe
-                # point, never chained off top100's own pending_for).
-                if (now.hour >= cfg["signal_record_hour"]
-                        and state.get("last_signal_record_date") != today):
-                    state = _load_state()
-                    state["last_signal_record_date"] = today
-                    _save_state(state)
-                    if _acquire_job_lock("signal_record", log):
-                        try:
-                            log("[scheduler] starting nightly signal record")
-                            _record_job("signal_record", log, _run_signal_record, log_error=_log_error)
-                        finally:
-                            _release_job_lock("signal_record")
-                    else:
-                        log("[scheduler] signal record skipped - another process "
-                            "already holds the lock")
+                # PART A1/A8; restart-safety fix same day): nightly
+                # signal record - own hour/own lock, never chained off
+                # top100's own pending_for (see signal_record_job.py's
+                # own module docstring for why 03:00 UTC is the safe
+                # point) - see _run_signal_record_job_if_due()'s own
+                # docstring for the attempts-cap/safe-marking-order
+                # shape (identical to _run_commodities_job_if_due()).
+                _run_signal_record_job_if_due(state, now, cfg, log, log_error=_log_error)
 
                 # Top 100 tab, Commit 1: nightly selection + AI-scoring
                 # batch poll/submit - one-calendar-scan-day-per-run
