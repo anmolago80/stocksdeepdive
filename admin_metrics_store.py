@@ -198,6 +198,21 @@ def _conn():
             duration_seconds REAL
         )"""
     )
+    # TASK 120 (Director-directed, 27 Dec 2026) PART A3: Support levels,
+    # Quality on sale, Near cutoff and the ASX extension all run INSIDE
+    # the "top100" job (scheduler_engine._run_top100()) and had no row
+    # or result of their own on the Admin Dashboard - same shape as
+    # job_status above, keyed by a sub-step name instead of a job name,
+    # for exactly those four (plus the main "top200_pool" count).
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS top100_substep_status (
+            step TEXT PRIMARY KEY,
+            last_run_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            count INTEGER
+        )"""
+    )
     # Part 53.3 - see this module's own docstring ("PART 53.3 EXCEPTION...")
     # for why this one table is allowed to name a real account.
     conn.execute(
@@ -1124,6 +1139,47 @@ def all_job_statuses():
         return [
             {"job": r[0], "last_run_at": r[1], "result": r[2], "detail": r[3],
              "duration_seconds": r[4]}
+            for r in rows
+        ]
+    except Exception:
+        return []
+
+
+def record_sub_step_result(step, status, detail="", count=None):
+    """TASK 120 (Director-directed, 27 Dec 2026) PART A3 - same shape
+    and same "a metrics write must never take a real job down" contract
+    as record_job_result() above, for a sub-step that runs INSIDE a
+    job (e.g. "support_levels"/"quality_on_sale"/"near_cutoff"/
+    "asx_extension", all inside the "top100" job) rather than being its
+    own _record_job()-wrapped job. `status`: 'ok' | 'error' (a sub-step
+    has no 'warn'/'timeout' bucket of its own - it either produced a
+    count or it didn't). Callers wrap this in try/except, same as every
+    other admin_metrics_store writer."""
+    with _conn() as conn:
+        conn.execute(
+            """INSERT INTO top100_substep_status (step, last_run_at, status, detail, count)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(step) DO UPDATE SET
+                 last_run_at = excluded.last_run_at,
+                 status = excluded.status,
+                 detail = excluded.detail,
+                 count = excluded.count""",
+            (step, datetime.now(timezone.utc).isoformat(), status, detail or "", count),
+        )
+
+
+def all_sub_step_results():
+    """[{'step','last_run_at','status','detail','count'}, ...] ordered
+    by step name - PART A3's own addition to the NIGHTLY JOBS table.
+    Never raises - returns [] on any read error."""
+    try:
+        with _conn() as conn:
+            rows = conn.execute(
+                "SELECT step, last_run_at, status, detail, count "
+                "FROM top100_substep_status ORDER BY step"
+            ).fetchall()
+        return [
+            {"step": r[0], "last_run_at": r[1], "status": r[2], "detail": r[3], "count": r[4]}
             for r in rows
         ]
     except Exception:

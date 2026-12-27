@@ -2564,11 +2564,17 @@ def log_quality_on_sale_nightly_summary(log=print):
     here purely for visibility (this function never queues/submits
     anything, and the real queued group may be smaller once capacity is
     applied there)."""
+    # TASK 120 (Director-directed, 27 Dec 2026) PART A3: returns a
+    # summary dict now (was implicitly None) PURELY so the caller
+    # (scheduler_engine._run_top100()) can record this sub-step's own
+    # result for the Admin Dashboard - every existing log line/return
+    # path below is completely unchanged; this only EXPOSES numbers
+    # the function already computes, never recomputes anything new.
     try:
         result = quality_on_sale_candidates(log=log)
     except Exception as e:
         log(f"[quality_on_sale] nightly summary failed (non-fatal): {e}")
-        return
+        return {"ok": False, "error": str(e)}
     candidates = result.get("candidates") or []
     total_qualifying = result.get("total_qualifying", len(candidates))
     needs_scoring_rows = [
@@ -2600,6 +2606,8 @@ def log_quality_on_sale_nightly_summary(log=print):
             for i, c in enumerate(top20, start=1)
         )
         log(f"[quality_on_sale] top {len(top20)} by rank (* = also in Top 200): {_tickers_str}")
+    return {"ok": True, "shown": len(candidates), "total_qualifying": total_qualifying,
+            "needing_scoring": needing_scoring, "also_in_top_200": also_in_top_200}
 
 
 # TASK 48 part B (Director-directed, 12 Nov 2026) - the "Near the
@@ -2698,6 +2706,33 @@ def near_cutoff_candidates(log=print, max_candidates=NEAR_CUTOFF_MAX_CANDIDATES,
         })
     candidates.sort(key=lambda c: c["value_score"], reverse=True)
     return {"cutoff": cutoff, "candidates": candidates[:max_candidates]}
+
+
+def log_near_cutoff_nightly_summary(log=print):
+    """TASK 120 (Director-directed, 27 Dec 2026) PART A3 - one explicit
+    "[near_cutoff] ..." nightly log summary, same precedent as log_
+    quality_on_sale_nightly_summary() right above (called from
+    scheduler_engine._run_top100() in that same non-fatal try/except -
+    display/reporting only, a failure here must never take down the
+    real Top 200 selection). Calls near_cutoff_candidates() exactly
+    once - never a second, independently-filtered pass over the same
+    data. Returns a summary dict so the caller can record this
+    sub-step's own result for the Admin Dashboard; this is purely a
+    SELECTION-TIME snapshot, same "never knows the eventual scored
+    count" caveat as quality_on_sale's own summary - see that
+    function's own docstring."""
+    try:
+        result = near_cutoff_candidates(log=log)
+    except Exception as e:
+        log(f"[near_cutoff] nightly summary failed (non-fatal): {e}")
+        return {"ok": False, "error": str(e)}
+    candidates = result.get("candidates") or []
+    cutoff = result.get("cutoff")
+    _cutoff_str = f"{cutoff:.2f}" if cutoff is not None else "n/a"
+    log(f"[near_cutoff] {len(candidates)} candidate(s) within {NEAR_CUTOFF_POINTS} points "
+        f"of tonight's cutoff ({_cutoff_str}) - selection snapshot only (actual scoring, if "
+        f"any were queued, is logged separately once a batch carrying them is ingested)")
+    return {"ok": True, "shown": len(candidates), "cutoff": cutoff}
 
 
 def _select_near_cutoff_entrants(prior_entrant_count, daily_entrants_so_far, today, log=print,

@@ -3006,7 +3006,40 @@ def _run_top100(log, scan_day=None):
     job was actually triggered for, never a fresh wall-clock read
     taken after this job has already been running for a while."""
     import top100_engine
+    import top100_store
+
+    # TASK 120 (Director-directed, 27 Dec 2026) PART A3: Support
+    # levels, Quality on sale, Near cutoff and the ASX extension all
+    # run INSIDE this job and had no row/result of their own on the
+    # Admin Dashboard - this helper records each one's own structured
+    # {status, count, error} into admin_metrics_store (step defined
+    # above, next to job_status). admin_metrics_store may be None (see
+    # its own guarded import above) - same None-check every other
+    # write site in this module already uses - and a metrics-store
+    # write must never take a real job down either way.
+    def _record_substep(step, status, detail="", count=None):
+        if admin_metrics_store is None:
+            return
+        try:
+            admin_metrics_store.record_sub_step_result(step, status, detail=detail, count=count)
+        except Exception as e:
+            log(f"[scheduler] {step} sub-step metrics write failed (non-fatal): {e}")
+
     top100_engine.run_nightly(log=log, scan_day=scan_day)
+    # The main Top 200 pool and the ASX extension - read straight from
+    # top100_store (already fresh for tonight; run_nightly() above
+    # just finished selecting it), never recomputed. Each wrapped in
+    # its OWN try/except (not just the metrics write) - a store-read
+    # failure here is display-only and must never look like the real
+    # Top 200 selection (already fine at this point) failed.
+    try:
+        _record_substep("top200_pool", "ok", count=len(top100_store.current_pool()))
+    except Exception as e:
+        log(f"[scheduler] top200_pool count read failed (non-fatal): {e}")
+    try:
+        _record_substep("asx_extension", "ok", count=len(top100_store.current_asx_extension()))
+    except Exception as e:
+        log(f"[scheduler] asx_extension count read failed (non-fatal): {e}")
     # TASK 21 (Director-directed, 25 Oct 2026, memory, "DAILY RETENTION"):
     # end of the 23:00 Top 200 selection job - run_nightly() above calls
     # select_top100_pool(), which re-fetches every real universe's
@@ -3032,9 +3065,17 @@ def _run_top100(log, scan_day=None):
     # explicitly caught and logged rather than left to propagate.
     try:
         import support_levels_job
-        support_levels_job.compute_and_store_support_levels_for_pool(log=log)
+        _sl_result = support_levels_job.compute_and_store_support_levels_for_pool(log=log)
+        # TASK 120 PART A3: _sl_result is the function's own pre-
+        # existing return dict ({"tickers","chunks","computed","failed",
+        # "elapsed_seconds"}) - recorded as-is, nothing recomputed.
+        _record_substep(
+            "support_levels", "ok", count=_sl_result.get("computed"),
+            detail=f"{_sl_result.get('computed')}/{_sl_result.get('tickers')} computed, "
+                   f"{_sl_result.get('failed')} failed/skipped")
     except Exception as e:
         log(f"[scheduler] support levels job failed (non-fatal, display-only): {e}")
+        _record_substep("support_levels", "error", detail=str(e)[:200])
 
     # TASK 44 item 1 follow-up (Director-directed, 12 Nov 2026): one
     # explicit "[quality_on_sale] ..." nightly log summary - runs AFTER
@@ -3044,9 +3085,36 @@ def _run_top100(log, scan_day=None):
     # above - a failure here must never take down the real Top 200
     # selection this job's own success/retry-cap bookkeeping depends on.
     try:
-        top100_engine.log_quality_on_sale_nightly_summary(log=log)
+        _qos_result = top100_engine.log_quality_on_sale_nightly_summary(log=log) or {}
+        # TASK 120 PART A3: record using the summary dict that function
+        # now returns (see its own docstring) - not a second query.
+        if _qos_result.get("ok"):
+            _record_substep(
+                "quality_on_sale", "ok", count=_qos_result.get("shown"),
+                detail=f"{_qos_result.get('shown')} shown, "
+                       f"{_qos_result.get('needing_scoring')} needing scoring")
+        else:
+            _record_substep("quality_on_sale", "error", detail=str(_qos_result.get("error"))[:200])
     except Exception as e:
         log(f"[scheduler] quality-on-sale nightly summary failed (non-fatal, display-only): {e}")
+        _record_substep("quality_on_sale", "error", detail=str(e)[:200])
+
+    # TASK 120 (Director-directed, 27 Dec 2026) PART A3: same precedent
+    # as quality_on_sale's own nightly summary just above, for the
+    # "Near the cut-off" tab - see top100_engine.log_near_cutoff_
+    # nightly_summary()'s own docstring. Display-only/reporting only,
+    # same non-fatal try/except contract.
+    try:
+        _ncu_result = top100_engine.log_near_cutoff_nightly_summary(log=log) or {}
+        if _ncu_result.get("ok"):
+            _record_substep(
+                "near_cutoff", "ok", count=_ncu_result.get("shown"),
+                detail=f"{_ncu_result.get('shown')} candidate(s) near tonight's cutoff")
+        else:
+            _record_substep("near_cutoff", "error", detail=str(_ncu_result.get("error"))[:200])
+    except Exception as e:
+        log(f"[scheduler] near-cutoff nightly summary failed (non-fatal, display-only): {e}")
+        _record_substep("near_cutoff", "error", detail=str(e)[:200])
 
 
 def _run_top100_poll(log):

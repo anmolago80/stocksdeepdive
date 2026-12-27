@@ -242,6 +242,83 @@ check("A8: a run that only logs TASK 122's own new lines plus a clean '0 failed'
 
 print()
 print("=" * 70)
-print(f"TASK 120 PART A1/A8 RESULTS: {passed} passed, {failed} failed")
+print("PART A3: Top 200 sub-steps get their own structured result")
+print("=" * 70)
+import top100_engine
+import top100_store
+
+
+def _substep(step):
+    for row in admin_metrics_store.all_sub_step_results():
+        if row["step"] == step:
+            return row
+    return None
+
+
+with mock.patch.object(top100_engine, "run_nightly", return_value=None), \
+     mock.patch.object(top100_store, "current_pool",
+                        return_value=[{"ticker": f"T{i}"} for i in range(200)]), \
+     mock.patch.object(top100_store, "current_asx_extension",
+                        return_value=[{"ticker": f"A{i}"} for i in range(38)]), \
+     mock.patch("support_levels_job.compute_and_store_support_levels_for_pool",
+                return_value={"tickers": 238, "chunks": 3, "computed": 230, "failed": 8,
+                               "elapsed_seconds": 12.0}), \
+     mock.patch.object(top100_engine, "log_quality_on_sale_nightly_summary",
+                        return_value={"ok": True, "shown": 12, "total_qualifying": 15,
+                                      "needing_scoring": 4, "also_in_top_200": 2}), \
+     mock.patch.object(top100_engine, "log_near_cutoff_nightly_summary",
+                        return_value={"ok": True, "shown": 9, "cutoff": 42.1}), \
+     mock.patch.object(se, "_clear_nightly_only_caches"), \
+     mock.patch.object(se, "_log_mem"), mock.patch.object(se, "_malloc_trim_and_log"):
+    se._run_top100(lambda m: None)
+
+check("A3: top200_pool recorded with the real pool count (200)",
+      _substep("top200_pool") == {"step": "top200_pool", "status": "ok", "count": 200,
+                                   "last_run_at": _substep("top200_pool")["last_run_at"], "detail": ""})
+check("A3: asx_extension recorded with the real extension count (38)",
+      _substep("asx_extension")["count"] == 38 and _substep("asx_extension")["status"] == "ok")
+check("A3: support_levels recorded the real computed count (230), not re-derived",
+      _substep("support_levels")["count"] == 230
+      and "230/238 computed" in _substep("support_levels")["detail"])
+check("A3: quality_on_sale recorded the real shown count (12) from the function's own return",
+      _substep("quality_on_sale")["count"] == 12
+      and "4 needing scoring" in _substep("quality_on_sale")["detail"])
+check("A3: near_cutoff recorded the real shown count (9)",
+      _substep("near_cutoff")["count"] == 9)
+
+# -- A3b: a Top 200 sub-step failing (support_levels raises) while the
+#    real Top 200 selection itself succeeds - must record 'error' for
+#    THAT sub-step only, and must NOT take down _run_top100() as a
+#    whole (the real job's own success is what the scheduler's retry-
+#    cap/day-done bookkeeping depends on). ---------------------------
+with mock.patch.object(top100_engine, "run_nightly", return_value=None), \
+     mock.patch.object(top100_store, "current_pool", return_value=[{"ticker": "X"}]), \
+     mock.patch.object(top100_store, "current_asx_extension", return_value=[]), \
+     mock.patch("support_levels_job.compute_and_store_support_levels_for_pool",
+                side_effect=RuntimeError("yfinance chunk download exploded")), \
+     mock.patch.object(top100_engine, "log_quality_on_sale_nightly_summary",
+                        return_value={"ok": True, "shown": 0, "needing_scoring": 0}), \
+     mock.patch.object(top100_engine, "log_near_cutoff_nightly_summary",
+                        return_value={"ok": True, "shown": 0}), \
+     mock.patch.object(se, "_clear_nightly_only_caches"), \
+     mock.patch.object(se, "_log_mem"), mock.patch.object(se, "_malloc_trim_and_log"):
+    _a3b_raised = None
+    try:
+        se._run_top100(lambda m: None)
+    except Exception as e:
+        _a3b_raised = e
+check("A3b: a sub-step raising does NOT propagate out of _run_top100() "
+      "(the real Top 200 job must not be marked failed for a display-only add-on)",
+      _a3b_raised is None)
+check("A3b: the failing sub-step (support_levels) is recorded as 'error' with the real exception text",
+      _substep("support_levels")["status"] == "error"
+      and "yfinance chunk download exploded" in _substep("support_levels")["detail"])
+check("A3b: the OTHER sub-steps (quality_on_sale) still recorded normally in the same run",
+      _substep("quality_on_sale")["status"] == "ok")
+
+
+print()
+print("=" * 70)
+print(f"TASK 120 RESULTS: {passed} passed, {failed} failed")
 print("=" * 70)
 sys.exit(0 if failed == 0 else 1)
