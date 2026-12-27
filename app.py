@@ -35622,11 +35622,18 @@ def _run_task122_headline_fetch_test(feature):
     Fetches every target IN PARALLEL (same worker-count constants the
     real nightly job uses), timing each one individually. Returns
     {"rows": [{"item", "seconds", "headline_count", "sources"}, ...],
-    "source_stats": {...}, "summary": "X of Y have headlines, none
-    dropped, slowest Zs", "run_at_utc": "..."}."""
+    "source_stats": {...}, "total_seconds": <whole-run elapsed>,
+    "summary": "...", "run_at_utc": "..."}. `summary` is "X of Y have
+    headlines, none dropped, slowest Zs" for temp_setback (a per-
+    ticker budget) but "X of Y have headlines, none dropped, total Zs
+    (budget 420s)" for industries (Director fix, 27 Dec 2026) - that
+    feature's own fetch is bounded by ONE shared batch-wide deadline,
+    not a fresh budget per item, so the real pass criterion is the
+    WHOLE run's total elapsed time, not any single item's own time."""
     import concurrent.futures
     import time as _time
     run_at = datetime.now(timezone.utc)
+    _t122_run_start = _time.monotonic()
     rows = []
     agg_stats = {}
 
@@ -35639,10 +35646,16 @@ def _run_task122_headline_fetch_test(feature):
         universe = temp_setback_store.get_universe()
         items = [(t, (universe.get(t) or {}).get("company_name") or t) for t in run_tickers]
         max_workers = tsae.MAX_HEADLINE_FETCH_WORKERS
-        deadline = _time.monotonic() + tsae.PER_TICKER_HEADLINE_BUDGET_SECONDS
 
+        # Director fix (27 Dec 2026): the per-ticker deadline must be
+        # computed when THIS ticker's own fetch starts running on a
+        # worker thread, not once before every ticker is submitted -
+        # same bug, same fix as tsae._fetch_headlines_parallel() itself
+        # (a shared deadline computed up front starves later-wave
+        # tickers of their own budget).
         def _fetch_one(ticker, name):
             t0 = _time.monotonic()
+            deadline = t0 + tsae.PER_TICKER_HEADLINE_BUDGET_SECONDS
             headlines, stats = tsae.fetch_company_headlines_with_stats(
                 ticker, name, now=run_at, deadline=deadline)
             return ticker, headlines, stats, _time.monotonic() - t0
@@ -35675,13 +35688,29 @@ def _run_task122_headline_fetch_test(feature):
 
     with_headlines = sum(1 for r in rows if r["headline_count"] > 0)
     slowest = max((r["seconds"] for r in rows), default=0.0)
+    total_seconds = _time.monotonic() - _t122_run_start
     # "none dropped" is structurally true here - this test (like the
     # real PART A2 fetch itself) never drops an item from its own
     # results; it's stated explicitly in the summary line per the
     # Director's own exact wording so the owner sees it confirmed, not
     # just assumed.
-    summary = f"{with_headlines} of {len(rows)} have headlines, none dropped, slowest {slowest:.1f}s"
+    #
+    # Director fix (27 Dec 2026): Industries' own fetch is bounded by a
+    # SHARED, batch-wide deadline (INDUSTRY_BATCH_HEADLINE_DEADLINE_
+    # SECONDS=420s - see _fetch_industry_headlines_parallel()'s own
+    # docstring), never a fresh per-item budget like temp_setback's own
+    # PER_TICKER_HEADLINE_BUDGET_SECONDS - so D1b's own pass criterion
+    # is "this whole test's TOTAL elapsed time is under 420s", not
+    # "every item finished within its own budget" (which doesn't apply
+    # the same way here). Temp setback keeps its original per-item
+    # "slowest" wording, since that budget IS per-ticker.
+    if feature == "temp_setback":
+        summary = f"{with_headlines} of {len(rows)} have headlines, none dropped, slowest {slowest:.1f}s"
+    else:
+        summary = (f"{with_headlines} of {len(rows)} have headlines, none dropped, "
+                   f"total {total_seconds:.1f}s (budget 420s)")
     return {"rows": sorted(rows, key=lambda r: r["seconds"], reverse=True), "source_stats": agg_stats,
+            "total_seconds": total_seconds,
             "summary": summary, "run_at_utc": run_at.strftime("%Y-%m-%d %H:%M:%S")}
 
 

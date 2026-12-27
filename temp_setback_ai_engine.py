@@ -374,11 +374,25 @@ def _fetch_headlines_parallel(tickers_with_names, now=None, log=print):
     if not items:
         return results, agg_stats
 
+    # Director fix (27 Dec 2026): the deadline MUST be computed inside the
+    # worker, when that ticker's own fetch actually starts running on a
+    # worker thread - not once here before every ticker is even submitted.
+    # With only MAX_HEADLINE_FETCH_WORKERS threads, a 40-ticker run queues
+    # tickers beyond the first 8; a shared deadline computed at submission
+    # time would already be partly (or fully) spent by the time a later
+    # wave's ticker actually starts, silently starving it of GDELT/NewsAPI
+    # - the exact opposite of PER_TICKER_HEADLINE_BUDGET_SECONDS's own
+    # intent (EVERY ticker gets its own full budget). _worker() below
+    # starts that ticker's own clock only once a thread is actually
+    # running it.
+    def _worker(ticker, name):
+        deadline = time.monotonic() + PER_TICKER_HEADLINE_BUDGET_SECONDS
+        return fetch_company_headlines_with_stats(ticker, name, now, deadline, log)
+
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_HEADLINE_FETCH_WORKERS)
     try:
-        deadline = time.monotonic() + PER_TICKER_HEADLINE_BUDGET_SECONDS
         future_to_ticker = {
-            pool.submit(fetch_company_headlines_with_stats, ticker, name, now, deadline, log): ticker
+            pool.submit(_worker, ticker, name): ticker
             for ticker, name in items
         }
         waves = -(-len(items) // MAX_HEADLINE_FETCH_WORKERS)  # ceil division

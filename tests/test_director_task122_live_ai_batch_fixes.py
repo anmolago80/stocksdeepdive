@@ -52,6 +52,7 @@ import datetime
 import os
 import sys
 import tempfile
+import threading
 import time
 from unittest import mock
 
@@ -83,6 +84,33 @@ import industries_store
 import portfolio_news_engine as pne
 import temp_setback_ai_engine as tsae
 import temp_setback_store
+
+# Director fix (27 Dec 2026): this file's own mocking relies entirely on
+# every call site patching the right low-level fetcher
+# (pne._fetch_yf_news/_fetch_asx_announcements/_fetch_google_news/
+# _fetch_gdelt/_fetch_newsapi) - tests/_network_stub (TASK 6) only ever
+# stubbed yfinance's own cookie/crumb warm-up, never these generic HTTP
+# fetchers, so a call site that's missing its own mock reaches real
+# network instead of failing loudly. Same mechanism as test_director_
+# overnight_task6_no_network_sweep.py's own socket.connect() guard -
+# applied here for this file's WHOLE run (not just one subprocess probe)
+# so a future test added to this file can never silently leak a real
+# (sandbox-blocked) connection attempt again; it now fails the test
+# outright with a clear message pointing at the missing mock instead.
+import socket as _socket
+
+
+def _deny_real_network(self, *_a, **_kw):
+    raise AssertionError(
+        "TASK 122 test made a REAL network connection attempt - a call site is "
+        "missing its own mock.patch.object() on the low-level pne._fetch_* "
+        "function it exercises. Every headline/AI-fetch path in this file must "
+        "be mocked at that level, never left to reach (and fail against) real "
+        "network."
+    )
+
+
+_socket.socket.connect = _deny_real_network
 
 NOW = datetime.datetime(2026, 12, 27, 3, 0, 0, tzinfo=datetime.timezone.utc)
 
@@ -220,6 +248,57 @@ check("A2: every requested ticker is present in the result dict (never dropped)"
       set(results.keys()) == {"FAST1", "FAST2", "SLOW.AX"})
 check("A2: the slow ticker still got a result - zero headlines, not missing",
       results.get("SLOW.AX") == [])
+
+# -- A2f (Director fix, 27 Dec 2026): the per-ticker deadline must be
+#    computed when THAT ticker's own fetch actually starts running on a
+#    worker thread, not once before the whole batch is submitted - a
+#    shared deadline computed at submission time would already be
+#    mostly spent by the time a LATER wave's ticker starts (only
+#    MAX_HEADLINE_FETCH_WORKERS run at once), starving it of its own
+#    GDELT/NewsAPI budget. 40 tickers, 8 workers (5 waves), each
+#    ticker's "fast sources" simulated as taking 0.15s - wave 5's
+#    tickers (33rd-40th) don't even START until ~0.6s after submission.
+#    With the bug, their deadline (set once at submission, budget=1.0s)
+#    would already be only ~0.4s away by the time they start; fixed,
+#    every ticker - including the 40th - gets its own fresh ~1.0s from
+#    its own start. --------------------------------------------------
+_a2f_call_log = []
+_a2f_lock = threading.Lock()
+_A2F_BUDGET = 1.0
+_A2F_PER_TICKER_SLEEP = 0.15
+
+
+def _a2f_fake_fetch(ticker, name, now=None, deadline=None, log=print):
+    start = time.monotonic()
+    time.sleep(_A2F_PER_TICKER_SLEEP)  # simulated slow fast-sources stage
+    with _a2f_lock:
+        _a2f_call_log.append({"ticker": ticker, "start": start, "deadline": deadline})
+    return [{"title": f"{ticker} h", "date": "2026-12-20", "id": "h1"}], {}
+
+
+_a2f_tickers = [(f"T{i}", f"Ticker {i}") for i in range(40)]
+with mock.patch.object(tsae, "PER_TICKER_HEADLINE_BUDGET_SECONDS", _A2F_BUDGET), \
+     mock.patch.object(tsae, "MAX_HEADLINE_FETCH_WORKERS", 8), \
+     mock.patch.object(tsae, "_OUTER_WAIT_SAFETY_CUSHION_SECONDS", 5.0), \
+     mock.patch.object(tsae, "fetch_company_headlines_with_stats", side_effect=_a2f_fake_fetch):
+    _a2f_results, _a2f_stats = tsae._fetch_headlines_parallel(_a2f_tickers, now=NOW, log=lambda *a: None)
+
+check("A2f: all 40 tickers got a result", len(_a2f_results) == 40)
+check("A2f: deadline was recorded for every one of the 40 calls", len(_a2f_call_log) == 40)
+# The 40th ticker submitted is whichever call started LATEST (last wave) -
+# this is the one the OLD shared-deadline bug would have starved.
+_a2f_last_call = max(_a2f_call_log, key=lambda c: c["start"])
+_a2f_own_budget_remaining = _a2f_last_call["deadline"] - _a2f_last_call["start"]
+check(f"A2f: the last-starting ticker ({_a2f_last_call['ticker']}) still got its own "
+      f"~{_A2F_BUDGET}s budget from ITS OWN start (got {_a2f_own_budget_remaining:.2f}s), "
+      "not a budget already eaten by earlier waves",
+      _a2f_own_budget_remaining > _A2F_BUDGET * 0.8)
+# Every ticker, not just the last, should see roughly the same fresh
+# budget from its own start - proves this isn't a coincidence of one.
+_a2f_min_remaining = min(c["deadline"] - c["start"] for c in _a2f_call_log)
+check("A2f: EVERY ticker (not just the last) got close to its own full budget "
+      f"from its own start (min across all 40 = {_a2f_min_remaining:.2f}s)",
+      _a2f_min_remaining > _A2F_BUDGET * 0.8)
 check("A2: the fast tickers got their real headlines", len(results.get("FAST1") or []) == 1)
 
 # -- A2d: zero headlines -> "no recent headlines found" fed to the
