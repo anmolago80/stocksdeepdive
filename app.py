@@ -92,6 +92,7 @@ import commodities_store
 import industries_config
 import industries_render
 import industries_store
+import estimate_revision_render
 import temp_setback_render
 import currency_risk_render
 import currency_risk_engine
@@ -13056,6 +13057,18 @@ def page_deep_dive():
         # above for the Compounder View tabs themselves, so passing it
         # through here is free.
         _render_deep_dive_ask_box(_dd, acv_sections=_acv_sections)
+
+        # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A3's
+        # own display half) - the same forecast line shown on every
+        # Top 200 card (estimate_revision_render.forecast_line_html()),
+        # here too so Deep Dive carries it even for a ticker outside
+        # the current Top 200 pool. Returns "" (nothing drawn) unless
+        # visible to the current viewer or this ticker has no saved
+        # revision data yet - never a placeholder.
+        _estimate_revision_line = estimate_revision_render.forecast_line_html(
+            _dd["ticker"], st.session_state.get("lang", "en"))
+        if _estimate_revision_line:
+            st.markdown(_estimate_revision_line, unsafe_allow_html=True)
 
         # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A7) -
         # owner-only "Signal history" table, last thing on the page
@@ -34079,6 +34092,7 @@ _ADMIN_JOB_LABELS = {
     "quote_recorder_oslo": "Live price recorder - Oslo",
     # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A8).
     "signal_record": "Signal record (nightly history)",
+    "signal_cohort": "Signal cohort results (monthly)",
 }
 
 _ADMIN_CADENCE_WEEKDAY = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}

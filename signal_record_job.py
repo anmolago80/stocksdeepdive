@@ -33,6 +33,9 @@ SCOPE GAP as signal_record_engine.py's own per-company market
 tagging (neither is a peer_context.market_for() country bucket).
 """
 
+import concurrent.futures
+import time
+
 import yfinance as yf
 
 import signal_record_engine as sre
@@ -172,3 +175,122 @@ def run_nightly_signal_record(date, log=print):
         "size_bytes": size_bytes,
         "alert": alert,
     }
+
+
+def _fetch_daily_prices(ticker, log=print):
+    """[(date_str, close), ...] ascending - the real historical daily
+    close series a cohort's own return/drawdown math needs (A4).
+    period="max" (same convention as currency_risk_engine.py's own FX
+    history fetch) so a 12-month-old cohort_date is always covered,
+    unlike app.get_price_history()'s own 6-month window. Best-effort:
+    [] on any failure, never raises (the caller's own compute_cohort_
+    result() already treats missing coverage as "not enough data
+    yet", never a guess)."""
+    try:
+        hist = yf.Ticker(ticker).history(period="max", interval="1d")
+        if hist is None or hist.empty or "Close" not in hist.columns:
+            return []
+        return [(ts.strftime("%Y-%m-%d"), float(close))
+                for ts, close in hist["Close"].items() if close == close]  # == self: skip NaN
+    except Exception as e:
+        log(f"[signal_record] daily price history fetch failed for {ticker}: {e}")
+        return []
+
+
+# Same bounded-worker/shared-deadline shape as signal_record_engine's
+# own fetch_estimate_revisions_parallel() (TASK 122/124 PART C's
+# architecture) - a serial per-ticker yfinance loop over up to the
+# A5 1,000-company cap would risk the exact kind of job timeout
+# TASK 124 PART C fixed for the commodities nightly job.
+MAX_COHORT_PRICE_FETCH_WORKERS = 12
+COHORT_PRICE_FETCH_DEADLINE_SECONDS = 300
+
+
+def run_monthly_cohort_job(today, log=print):
+    """TASK 121A2 PART A4's own nightly entry point - for each window
+    in signal_record_engine.COHORT_WINDOW_MONTHS (1/3/6/12), looks
+    back to the cohort_date whose window finishes AS OF `today`, and
+    computes+saves every one of that night's tickers' own cohort
+    result (signal_record_engine.compute_cohort_result()) - once per
+    (cohort_date, window_months, ticker), never recomputed once saved
+    (checked via already-saved tickers for that exact combo, so a
+    ticker whose price history simply wasn't available yet gets
+    retried on a LATER call rather than being skipped forever).
+
+    Safe to call every night (idempotent, same convention as every
+    other job in this module) - a combo with nothing new to compute
+    is a fast no-op (one store read, no yfinance calls). Every
+    ticker's own price history is fetched through ONE shared bounded
+    pool/deadline across every window, not a fresh budget per window."""
+    pending_items = []  # [(cohort_date, window_months, ticker, full_row, market), ...]
+    skipped_existing = 0
+    for window_months in sre.COHORT_WINDOW_MONTHS:
+        cohort_date = sre._add_months(today, -window_months)
+        tickers = srs.tickers_with_full_row(cohort_date)
+        if not tickers:
+            continue
+        already_done = {
+            r["ticker"] for r in srs.cohort_results(window_months=window_months, since_date=cohort_date)
+            if r["cohort_date"] == cohort_date
+        }
+        for ticker in tickers:
+            if ticker in already_done:
+                skipped_existing += 1
+                continue
+            full_row = srs.get_signal_record(cohort_date, ticker)
+            if not full_row or full_row.get("row_type") != "full":
+                continue
+            pending_items.append((cohort_date, window_months, ticker, full_row, full_row.get("market")))
+
+    if not pending_items:
+        return {"saved": 0, "skipped_existing": skipped_existing, "not_enough_data": 0}
+    log(f"[signal_record] monthly cohort job: {len(pending_items)} (cohort_date, window, "
+        f"ticker) combo(s) to compute")
+
+    unique_tickers = list(dict.fromkeys(item[2] for item in pending_items))
+    deadline = time.monotonic() + COHORT_PRICE_FETCH_DEADLINE_SECONDS
+    daily_prices_by_ticker = {}
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_COHORT_PRICE_FETCH_WORKERS)
+    try:
+        futures = {}
+        for ticker in unique_tickers:
+            if time.monotonic() > deadline:
+                log(f"[signal_record] cohort price-fetch deadline reached - "
+                    f"{len(unique_tickers) - len(futures)} ticker(s) left with no price data this run")
+                break
+            futures[pool.submit(_fetch_daily_prices, ticker, log)] = ticker
+        for future in concurrent.futures.as_completed(futures):
+            ticker = futures[future]
+            try:
+                daily_prices_by_ticker[ticker] = future.result()
+            except Exception as e:
+                log(f"[signal_record] cohort price-fetch worker failed for {ticker}: {e}")
+                daily_prices_by_ticker[ticker] = []
+    finally:
+        pool.shutdown(wait=False)
+
+    saved = 0
+    not_enough_data = 0
+    index_cache = {}
+    for cohort_date, window_months, ticker, full_row, market in pending_items:
+        daily_prices = daily_prices_by_ticker.get(ticker, [])
+        cache_key = (market, cohort_date, window_months)
+        if cache_key not in index_cache:
+            end_date = sre._add_months(cohort_date, window_months)
+            index_cache[cache_key] = srs.index_close_series(market, cohort_date, end_date) if market else []
+        result = sre.compute_cohort_result(
+            cohort_date, window_months, ticker, market, full_row,
+            daily_prices, index_cache[cache_key],
+        )
+        if result is None:
+            not_enough_data += 1
+            continue
+        srs.save_cohort_result(
+            cohort_date, window_months, ticker, market,
+            result["signals"], result["signal_count"], result["return_pct"],
+            result["index_return_pct"], result["worst_drawdown_pct"],
+        )
+        saved += 1
+    log(f"[signal_record] monthly cohort job: {saved} saved, "
+        f"{skipped_existing} already done, {not_enough_data} not enough data yet")
+    return {"saved": saved, "skipped_existing": skipped_existing, "not_enough_data": not_enough_data}

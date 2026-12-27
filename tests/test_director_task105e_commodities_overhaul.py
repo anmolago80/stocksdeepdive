@@ -561,6 +561,15 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # as every prune already there). No existing cadence, retry
     # count, or job-selection logic changed.
     "TASK 121A",
+    # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4) -
+    # monthly cohort results: a new "signal_cohort_hour" cfg key
+    # (default 4, its own env var), a new _run_signal_cohort_job_
+    # if_due() job function (same restart-safe shape as _run_signal_
+    # record_job_if_due() right next to it), and its own scheduling
+    # block/_INTERRUPTIBLE_JOB_NAMES/_INTERRUPTED_JOB_ATTEMPTS_KEY/
+    # _interrupted_job_next_run_hour_minute() entries. No existing
+    # cadence, retry count, or job-selection logic changed.
+    "TASK 121A2",
 ]
 
 # TASK 120 (Director-directed, 27 Dec 2026, PART A3) legitimately (and

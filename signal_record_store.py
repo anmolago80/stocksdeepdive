@@ -271,6 +271,38 @@ def get_signal_history(ticker, limit=None):
         conn.close()
 
 
+def get_latest_estimate_revisions(tickers):
+    """TASK 121A2 PART A3 (display): {ticker: {"direction", "pct",
+    "date"}} for every ticker in `tickers` that has at least one
+    saved signal_record row with a non-None estimate_revision_
+    direction - the LATEST such row per ticker. One query for the
+    whole batch (built to render up to ~200 Top 200 cards without 200
+    separate DB reads, same "batch read, not N reads" convention as
+    every other per-card data source on that page). A ticker absent
+    from the result simply has no estimate-revision data yet - never
+    a KeyError, the caller treats a missing key the same as None."""
+    tickers = [t for t in (tickers or []) if t]
+    if not tickers:
+        return {}
+    conn = _conn()
+    try:
+        placeholders = ",".join("?" for _ in tickers)
+        cur = conn.execute(
+            f"SELECT ticker, date, estimate_revision_direction, estimate_revision_90d_pct "
+            f"FROM signal_record WHERE ticker IN ({placeholders}) "
+            f"AND estimate_revision_direction IS NOT NULL "
+            f"AND date = (SELECT MAX(date) FROM signal_record AS s2 "
+            f"WHERE s2.ticker = signal_record.ticker AND s2.estimate_revision_direction IS NOT NULL)",
+            tickers,
+        )
+        out = {}
+        for ticker, date, direction, pct in cur.fetchall():
+            out[ticker] = {"direction": direction, "pct": pct, "date": date}
+        return out
+    finally:
+        conn.close()
+
+
 def tickers_with_full_row(date):
     """[ticker, ...] - every ticker that already has a "full" row for
     `date` - used by the nightly job to know which of tonight's ex-

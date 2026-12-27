@@ -31,8 +31,10 @@ membership/rank are NOT recorded yet. Signal record rows are
 otherwise complete and correct; this is a scope note, not a bug.
 """
 
+import calendar
 import concurrent.futures
 import time
+from datetime import datetime
 
 import yfinance as yf
 
@@ -428,3 +430,124 @@ def fetch_estimate_revisions_parallel(tickers, log=print):
     for ticker in tickers:
         results.setdefault(ticker, None)
     return results
+
+
+# TASK 121A2 (Director-directed, urgent, 27 Dec 2026) - PART A4:
+# monthly cohort results (1/3/6/12-month windows), populated from the
+# signal_record rows this module already builds. Every function below
+# is a PURE function over already-fetched data (a full_row dict, a
+# [(date, close), ...] price series) - never calls yfinance itself;
+# signal_record_job.py's own job does the real fetching and calls
+# these to turn that data into a signal_cohort_result row.
+COHORT_WINDOW_MONTHS = (1, 3, 6, 12)
+
+# How many calendar days a series' own last data point may lag behind
+# the window's own end date and still count as "covers the window"
+# (weekends + a holiday or two near month-end) - see _price_on_or_
+# before()'s own docstring for why this guard exists.
+_END_PRICE_MAX_LAG_DAYS = 10
+
+
+def signals_for_row(row):
+    """Which of `row`'s own signal fields fired that night - the
+    cohort's own "which list(s) earned this ticker a spot" breakdown.
+    A row with none of these set (e.g. a price_only row) has no
+    signals at all - never guessed as "top200" by default."""
+    signals = []
+    if row.get("top200_member"):
+        signals.append("top200")
+    for tab in (row.get("top20_tabs") or []):
+        signals.append(f"top20_{tab}")
+    if row.get("quality_on_sale"):
+        signals.append("quality_on_sale")
+    if row.get("near_cutoff"):
+        signals.append("near_cutoff")
+    if row.get("rising_stars"):
+        signals.append("rising_stars")
+    if row.get("temp_setback_pass"):
+        signals.append("temp_setback")
+    if row.get("cyclical_gems_pass"):
+        signals.append("cyclical_gems")
+    return signals
+
+
+def _add_months(date_str, months):
+    dt = datetime.strptime(date_str, "%Y-%m-%d")
+    total_month = dt.month - 1 + months
+    year = dt.year + total_month // 12
+    month = total_month % 12 + 1
+    day = min(dt.day, calendar.monthrange(year, month)[1])
+    return dt.replace(year=year, month=month, day=day).strftime("%Y-%m-%d")
+
+
+def _price_on_or_before(series, date_str, max_lag_days=None):
+    """`series` is [(date_str, value), ...] in ANY order - the latest
+    value at or before `date_str` (a cohort's start/end date is rarely
+    itself a trading day), or None when every entry in `series` is
+    after `date_str` (not enough history yet - fail open, never
+    guessed/interpolated).
+
+    `max_lag_days`, when given, additionally requires the matched date
+    to be within that many calendar days of `date_str` - without this,
+    a series that simply stops partway through the window (the window
+    hasn't finished being fetched/elapsed yet) would silently return
+    its own LAST real price as if it were the window's end price,
+    understating/fabricating a return instead of correctly reporting
+    "not enough data yet". The start-of-window lookup never needs this
+    (cohort_date is always inside the series the caller fetched for
+    it); only the end-of-window lookup passes it."""
+    candidates = [(d, v) for d, v in series if d <= date_str and v is not None]
+    if not candidates:
+        return None
+    matched_date, value = max(candidates, key=lambda pair: pair[0])
+    if max_lag_days is not None:
+        lag = (datetime.strptime(date_str, "%Y-%m-%d")
+               - datetime.strptime(matched_date, "%Y-%m-%d")).days
+        if lag > max_lag_days:
+            return None
+    return value
+
+
+def compute_cohort_result(cohort_date, window_months, ticker, market, full_row,
+                           daily_prices, index_closes):
+    """One signal_cohort_result row for (cohort_date, window_months,
+    ticker) - a dict with "signals"/"signal_count"/"return_pct"/
+    "index_return_pct"/"worst_drawdown_pct" - or None when `full_row`
+    had no signals that night, or there isn't enough price history to
+    cover the window yet (fail open: the caller simply doesn't save a
+    row rather than saving a guessed one).
+
+    `daily_prices`/`index_closes`: [(date_str, close), ...] covering
+    at least cohort_date through cohort_date + window_months - the
+    caller's own historical fetch (this function never calls
+    yfinance). `index_return_pct` is None (not the whole result) when
+    the index series doesn't cover the window - a ticker's own return
+    is never withheld just because the benchmark side is incomplete."""
+    signals = signals_for_row(full_row)
+    if not signals:
+        return None
+    end_date = _add_months(cohort_date, window_months)
+    start_price = _price_on_or_before(daily_prices, cohort_date)
+    end_price = _price_on_or_before(daily_prices, end_date, max_lag_days=_END_PRICE_MAX_LAG_DAYS)
+    if start_price is None or end_price is None or start_price == 0:
+        return None
+    return_pct = (end_price / start_price - 1.0) * 100.0
+    window_prices = [v for d, v in daily_prices if cohort_date <= d <= end_date and v is not None]
+    worst_drawdown_pct = 0.0
+    if window_prices:
+        peak = window_prices[0]
+        for price in window_prices:
+            peak = max(peak, price)
+            if peak:
+                worst_drawdown_pct = min(worst_drawdown_pct, (price / peak - 1.0) * 100.0)
+    start_index = _price_on_or_before(index_closes, cohort_date)
+    end_index = _price_on_or_before(index_closes, end_date, max_lag_days=_END_PRICE_MAX_LAG_DAYS)
+    index_return_pct = (
+        (end_index / start_index - 1.0) * 100.0
+        if start_index and end_index else None
+    )
+    return {
+        "signals": signals, "signal_count": len(signals),
+        "return_pct": return_pct, "index_return_pct": index_return_pct,
+        "worst_drawdown_pct": worst_drawdown_pct,
+    }

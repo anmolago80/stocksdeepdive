@@ -35,6 +35,7 @@ import scan_store
 import snapshot_store
 import support_levels_store
 import cyclical_gems_render
+import estimate_revision_render
 import temp_setback_render
 import top100_engine
 import top100_store
@@ -1658,7 +1659,8 @@ def _render_row(rank, row, lang, finer_industry, sort_mode, origin_badge_html=No
         + _inversion_line_html(score_row, lang)
         + _competitive_landscape_html(score_row, lang)
         + _headwind_line_html(score_row, lang)
-        + temp_setback_render.card_box_html(ticker, lang) +
+        + temp_setback_render.card_box_html(ticker, lang)
+        + estimate_revision_render.forecast_line_html(ticker, lang) +
         "</div>",
         unsafe_allow_html=True,
     )
@@ -2959,6 +2961,7 @@ def _shelf_row_html(row, lang, origin_badge_html=None, recent_badge_html=None):
         # own single-line flex container) - "the box never disappears"
         # rule, even on this no-dimensions shelf row.
         + temp_setback_render.card_box_html(ticker, lang)
+        + estimate_revision_render.forecast_line_html(ticker, lang)
     )
 
 
@@ -3047,6 +3050,7 @@ def _not_rated_row_html(detail, lang):
         # sibling block - same "never disappears" rule as every other
         # Top 200 row/card.
         + temp_setback_render.card_box_html(detail["ticker"], lang)
+        + estimate_revision_render.forecast_line_html(detail["ticker"], lang)
     )
 
 
@@ -3932,7 +3936,8 @@ def _rising_stars_card_html(row, lang):
         # headwind on a rated card (inside dims_html above) OR right
         # after the stats line on a waiting card (dims_html == "") -
         # "the box never disappears" rule, independent of score_row.
-        + temp_setback_render.card_box_html(ticker, lang) +
+        + temp_setback_render.card_box_html(ticker, lang)
+        + estimate_revision_render.forecast_line_html(ticker, lang) +
         "</div>"
     )
 
@@ -3968,6 +3973,7 @@ def _rising_stars_waiting_row_html(detail, lang):
         # sibling block - same "never disappears" rule as every other
         # Top 200 row/card.
         + temp_setback_render.card_box_html(detail["ticker"], lang)
+        + estimate_revision_render.forecast_line_html(detail["ticker"], lang)
     )
 
 
@@ -4590,6 +4596,27 @@ _FILTER_SESSION_KEYS = (
     "top100_filter_hurdle", "top100_filter_structure",
 )
 
+# TASK 121A2 (Director-directed, urgent, 27 Dec 2026) - PART A3's own
+# Up/Flat/Down filter. Deliberately its OWN session key, never folded
+# into _FILTER_SESSION_KEYS/_passes_filters()'s own dict mechanism -
+# that mechanism only ever reads score_row (top100_engine's own AI
+# dimension verdicts); estimate-revision direction comes from a
+# COMPLETELY different source (signal_record_store, TASK 121A) that
+# score_row has no field for, so widening _passes_filters() itself to
+# also take a ticker + a direction lookup would be a real, LIVE-PAGE-
+# WIDE behavior change to a function test_top100_filters.py already
+# covers as a pure function over score_row alone - this stays
+# independent and additive instead: see _estimate_revision_filter_
+# selected()/_ranked_rows_after_filters()'s own extra step below.
+_ESTIMATE_REVISION_FILTER_SESSION_KEY = "top100_filter_estimate_revision"
+# Separate from the widget's own key above - see _render_filter_bar()'s
+# own comment right before it writes this key for why: Streamlit's
+# segmented_control stores its RAW (translated-label) value under its
+# own key, never the converted FILTER_ALL/"up"/"down"/"flat" value
+# _segmented_filter() computes from it, so _estimate_revision_filter_
+# selected() below reads THIS key instead.
+_ESTIMATE_REVISION_FILTER_RESOLVED_KEY = "top100_filter_estimate_revision_resolved"
+
 
 def _passes_filters(score_row, filters):
     """True iff `score_row` satisfies every active filter in `filters`
@@ -4611,6 +4638,24 @@ def _passes_filters(score_row, filters):
     return True
 
 
+def _estimate_revision_filter_selected():
+    """TASK 121A2 (Director-directed, urgent, 27 Dec 2026): the Up/
+    Flat/Down filter's own current selection, read directly from
+    session_state rather than threaded through as a parameter - same
+    "no behavior change for an existing caller that doesn't know
+    about this filter" additive shape as every optional kwarg
+    elsewhere in this module. FILTER_ALL (no constraint) whenever the
+    widget hasn't been rendered yet THIS session, or when called
+    outside a real Streamlit script run at all (e.g. test_top100_
+    filters.py's own direct calls to _ranked_rows_after_filters() -
+    confirmed harmless: st.session_state.get() on a missing key
+    outside a real session just returns the default, never raises)."""
+    try:
+        return st.session_state.get(_ESTIMATE_REVISION_FILTER_RESOLVED_KEY, FILTER_ALL)
+    except Exception:
+        return FILTER_ALL
+
+
 def _ranked_rows_after_filters(rows, filters):
     """[(rank, row), ...] for `rows` (already in this tab's final
     sorted/sliced order) with each row's RANK assigned from its
@@ -4618,11 +4663,23 @@ def _ranked_rows_after_filters(rows, filters):
     filtered - so a row the filter hides never shifts a later row's
     rank up to fill the gap ("never renumber", the task's own rule).
     Every filter FILTER_ALL is a no-op: same rows/ranks as always
-    rendered before this feature existed."""
+    rendered before this feature existed.
+
+    TASK 121A2's own Up/Flat/Down estimate-revision filter is applied
+    as one MORE, independent AND-step after the existing four (see
+    _estimate_revision_filter_selected()'s own docstring for why it's
+    deliberately not folded into `filters`/_passes_filters() itself) -
+    a no-op (FILTER_ALL) leaves this function's own return value byte-
+    identical to before this task."""
     ranked = list(enumerate(rows, start=1))
-    if not filters:
-        return ranked
-    return [(i, row) for i, row in ranked if _passes_filters(row.get("score_row"), filters)]
+    if filters:
+        ranked = [(i, row) for i, row in ranked if _passes_filters(row.get("score_row"), filters)]
+    selected = _estimate_revision_filter_selected()
+    if selected != FILTER_ALL:
+        tickers = [row.get("ticker") for _, row in ranked if row.get("ticker")]
+        lookup = estimate_revision_render.direction_lookup_for_filter(tickers)
+        ranked = [(i, row) for i, row in ranked if lookup.get(row.get("ticker")) == selected]
+    return ranked
 
 
 def _segmented_filter(label_key, field_values, option_label_keys, session_key, lang):
@@ -4687,6 +4744,38 @@ def _render_filter_bar(lang, enriched):
             tuple(f"structure_{s}" for s in top100_engine._ALLOWED_MARKET_STRUCTURES),
             "top100_filter_structure", lang,
         )
+    # TASK 121A2 (Director-directed, urgent, 27 Dec 2026): the Up/
+    # Flat/Down filter gets its OWN, separate st.columns() call -
+    # never folded into the st.columns(4) call above - so that EXISTING
+    # call's own arity never varies by viewer. A conditional st.columns(
+    # 5)/st.columns(4) swap based on owner status was tried first and
+    # reproducibly broke AppTest's own rendering of the Full 200 tab's
+    # card loop for the owner case specifically (confirmed via a
+    # minimal repro and via test_director_task50_top200_excel_export.py
+    # regressing) - this keeps the original call untouched and adds a
+    # second, independent one instead, which does not have that problem.
+    _show_revision_filter = estimate_revision_render.visible_to_current_viewer()
+    estimate_revision_selected = FILTER_ALL
+    if _show_revision_filter:
+        _rev_col, _, _, _ = st.columns(4)
+        with _rev_col:
+            estimate_revision_selected = _segmented_filter(
+                "estimate_revision_filter_label", ("up", "flat", "down"),
+                ("estimate_revision.direction.up", "estimate_revision.direction.flat",
+                 "estimate_revision.direction.down"),
+                _ESTIMATE_REVISION_FILTER_SESSION_KEY, lang,
+            )
+    # _segmented_filter()'s own widget key (_ESTIMATE_REVISION_FILTER_
+    # SESSION_KEY) holds Streamlit's own RAW widget value once the
+    # widget has actually been created - the TRANSLATED LABEL ("All"/
+    # "Up"/...), never the converted FILTER_ALL/"up"/"down"/"flat"
+    # _segmented_filter() itself returns. _estimate_revision_filter_
+    # selected() (called later, once per tab, from _ranked_rows_after_
+    # filters()) needs THIS converted value, not the raw widget one -
+    # stored here, in its own separate key, every render (a no-op
+    # when the widget was never shown: it's simply left at FILTER_ALL,
+    # correctly treated as "no constraint" below)."""
+    st.session_state[_ESTIMATE_REVISION_FILTER_RESOLVED_KEY] = estimate_revision_selected
     filters = {
         "munger_quality": munger, "big_wave": wave,
         "one_foot_hurdle": hurdle, "market_structure": structure,
@@ -4694,7 +4783,15 @@ def _render_filter_bar(lang, enriched):
 
     total = len(enriched)
     matched = sum(1 for r in enriched if _passes_filters(r.get("score_row"), filters))
-    any_active = any(v != FILTER_ALL for v in filters.values())
+    if _show_revision_filter and estimate_revision_selected != FILTER_ALL:
+        _lookup = estimate_revision_render.direction_lookup_for_filter(
+            [r.get("ticker") for r in enriched if r.get("ticker")])
+        matched = sum(
+            1 for r in enriched
+            if _passes_filters(r.get("score_row"), filters)
+            and _lookup.get(r.get("ticker")) == estimate_revision_selected
+        )
+    any_active = any(v != FILTER_ALL for v in filters.values()) or estimate_revision_selected != FILTER_ALL
     if any_active:
         _cap_col, _btn_col = st.columns([5, 1])
         with _cap_col:
@@ -4708,6 +4805,7 @@ def _render_filter_bar(lang, enriched):
             if st.button(_t("filter_clear_button", lang), key="top100_filter_clear"):
                 for k in _FILTER_SESSION_KEYS:
                     st.session_state.pop(k, None)
+                st.session_state.pop(_ESTIMATE_REVISION_FILTER_SESSION_KEY, None)
                 st.rerun()
     else:
         st.caption(_t("filter_result_all", lang, n=matched, total=total))

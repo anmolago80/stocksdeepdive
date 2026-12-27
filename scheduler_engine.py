@@ -648,6 +648,14 @@ def _cfg():
         # same-night point at which every AI batch has actually
         # resolved (they're async; this job never waits for them).
         "signal_record_hour": int(os.environ.get("SIGNAL_RECORD_UTC_HOUR", "3")),
+
+        # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4)
+        # - the monthly cohort results job. 1 hour after signal_
+        # record_hour (04:00 UTC default) so tonight's own full rows
+        # (what a 1-month-old cohort might need, the shortest window)
+        # are already saved before this job ever looks for a cohort
+        # whose window finishes today.
+        "signal_cohort_hour": int(os.environ.get("SIGNAL_COHORT_UTC_HOUR", "4")),
     }
 
 
@@ -3455,6 +3463,49 @@ def _run_signal_record_job_if_due(state, now, cfg, log, log_error=None):
         _release_job_lock("signal_record")
 
 
+def _run_signal_cohort_job_if_due(state, now, cfg, log, log_error=None):
+    """TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
+    the monthly cohort results job - own hour (signal_cohort_hour),
+    own lock ("signal_cohort"), own wall-clock-daily attempts cap,
+    EXACT same restart-safe shape as _run_signal_record_job_if_due()
+    right above (last_signal_cohort_date set ONLY after the job
+    returns without raising, so a crash mid-run retries the same day
+    rather than silently losing it, same reasoning as that job's own
+    Director-fix)."""
+    log_error = log_error or log
+    today = now.strftime("%Y-%m-%d")
+    if (now.hour < cfg["signal_cohort_hour"]) or (state.get("last_signal_cohort_date") == today):
+        return
+    _sc_attempts = state.get("signal_cohort_attempts", {})
+    _n_sc_today = _sc_attempts.get(today, 0)
+    if _n_sc_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Signal cohort job for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
+    if not _acquire_job_lock("signal_cohort", log):
+        log("[scheduler] Signal cohort job skipped - another process already holds the lock")
+        return
+    try:
+        state = _load_state()
+        state["signal_cohort_attempts"] = {today: _n_sc_today + 1}
+        _save_state(state)
+        _mark_job_started("signal_cohort", today, datetime.now(timezone.utc))
+        log(f"[scheduler] Signal cohort job due for {today} "
+            f"[attempt {_n_sc_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
+        import signal_record_job
+        _record_job("signal_cohort", log,
+                    lambda lg: signal_record_job.run_monthly_cohort_job(today, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_signal_cohort_date"] = today
+        _save_state(state)
+        _clear_job_started("signal_cohort")
+    except Exception as e:
+        log_error(f"[scheduler] Signal cohort job failed: {e}")
+    finally:
+        _release_job_lock("signal_cohort")
+
+
 # 17 Sep 2026 (restart-resilience fix): how long after the scan hour a
 # catch-up scan is still allowed to fire for that night - see
 # _catchup_reference_night() below for the exact window check. Kept
@@ -3672,6 +3723,9 @@ _INTERRUPTIBLE_JOB_NAMES = (
     # safety fix): same wall-clock-daily attempts-cap shape as
     # "commodities"/"cyclical_gems" above.
     "signal_record",
+    # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
+    # same shape, own job.
+    "signal_cohort",
 )
 
 _INTERRUPTED_JOB_WHAT_IS_LEFT = {
@@ -3752,6 +3806,9 @@ _INTERRUPTED_JOB_ATTEMPTS_KEY = {
     # TASK 121A (Director-directed, urgent, 27 Dec 2026, restart-
     # safety fix): wall-clock-daily, same shape as "commodities" above.
     "signal_record": "signal_record_attempts",
+    # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
+    # same shape, own job.
+    "signal_cohort": "signal_cohort_attempts",
 }
 
 
@@ -3790,6 +3847,9 @@ def _interrupted_job_next_run_hour_minute(job_name, cfg):
         # its own trigger is a plain hour gate (cfg["signal_record_
         # hour"]), same as _run_signal_record_job_if_due()'s own check.
         "signal_record": (cfg["signal_record_hour"], 0),
+        # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
+        # same shape as "signal_record" above.
+        "signal_cohort": (cfg["signal_cohort_hour"], 0),
     }[job_name]
 
 
@@ -6304,6 +6364,12 @@ def _loop(log):
                 # docstring for the attempts-cap/safe-marking-order
                 # shape (identical to _run_commodities_job_if_due()).
                 _run_signal_record_job_if_due(state, now, cfg, log, log_error=_log_error)
+
+                # TASK 121A2 (Director-directed, urgent, 27 Dec 2026,
+                # PART A4): monthly cohort results - own hour (1h
+                # after signal_record_hour so tonight's own rows are
+                # already saved), own lock, same restart-safe shape.
+                _run_signal_cohort_job_if_due(state, now, cfg, log, log_error=_log_error)
 
                 # Top 100 tab, Commit 1: nightly selection + AI-scoring
                 # batch poll/submit - one-calendar-scan-day-per-run
