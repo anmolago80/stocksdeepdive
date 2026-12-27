@@ -33780,6 +33780,73 @@ _ADMIN_SUBSTEP_LABELS = {
     "near_cutoff": "Near the cut-off",
 }
 
+# TASK 120 (Director-directed, 27 Dec 2026) PART A6: every AI feature's
+# own (cost_this_month_usd(), MONTHLY_CAP_USD) pair - all 5 share the
+# IDENTICAL cost_this_month_usd()/under_monthly_cap() convention
+# already, so this just names where each one's own pair lives, never
+# re-deriving the spend figure itself.
+_ADMIN_AI_CAP_SOURCES = [
+    ("Commodities", "commodities_engine", "COMMODITIES_MONTHLY_CAP_USD"),
+    ("Industries - AI write-ups", "industries_ai_engine", "INDUSTRIES_MONTHLY_CAP_USD"),
+    ("Temporary setback - AI", "temp_setback_ai_engine", "TEMP_SETBACK_MONTHLY_CAP_USD"),
+    ("Temporary setback V2 - AI", "temp_setback_v2_ai_engine", "TEMP_SETBACK_V2_MONTHLY_CAP_USD"),
+]
+
+_ADMIN_AI_CAP_WARNING_THRESHOLD_PCT = 80
+
+
+def _admin_ai_cap_warnings():
+    """[{"label", "spend_usd", "cap_usd", "pct"}, ...] for every AI
+    feature at or above _ADMIN_AI_CAP_WARNING_THRESHOLD_PCT (80%) of
+    its own monthly cap this calendar month - PART A6's own warnings
+    row. Reads each engine's own pre-existing cost_this_month_usd()
+    (never a new cost tracker); never raises - a feature whose own
+    read fails is simply left out, not shown as a false 0%."""
+    warnings = []
+    for label, module_name, cap_attr in _ADMIN_AI_CAP_SOURCES:
+        try:
+            engine = __import__(module_name)
+            cap = getattr(engine, cap_attr)
+            spend = engine.cost_this_month_usd()
+        except Exception:
+            continue
+        if not cap:
+            continue
+        pct = (spend / cap) * 100
+        if pct >= _ADMIN_AI_CAP_WARNING_THRESHOLD_PCT:
+            warnings.append({"label": label, "spend_usd": spend, "cap_usd": cap, "pct": pct})
+    # Cyclical gems AI keeps its own, differently-shaped cap constant
+    # (cyclical_gems_config.CYCLICAL_GEMS_MONTHLY_CAP_USD, not its own
+    # module-level attribute) - same cost_this_month_usd() convention,
+    # handled as its own case rather than forcing it into the uniform
+    # loop above.
+    try:
+        import cyclical_gems_ai_engine
+        import cyclical_gems_config as _cgc
+        _cg_cap = _cgc.CYCLICAL_GEMS_MONTHLY_CAP_USD
+        _cg_spend = cyclical_gems_ai_engine.cost_this_month_usd()
+        if _cg_cap:
+            _cg_pct = (_cg_spend / _cg_cap) * 100
+            if _cg_pct >= _ADMIN_AI_CAP_WARNING_THRESHOLD_PCT:
+                warnings.append({"label": "Cyclical gems - AI", "spend_usd": _cg_spend,
+                                  "cap_usd": _cg_cap, "pct": _cg_pct})
+    except Exception:
+        pass
+    return warnings
+
+
+def _admin_stale_commodity_warnings():
+    """[{"key","name","last_price_date"}, ...] for every commodity
+    whose own on-file price is stale - PART A6's own warnings row.
+    Reuses _run_commodities_admin_price_check() (the existing "Check
+    prices" admin panel's own function, TASK 105C's own stale rule)
+    directly rather than a second, parallel staleness check."""
+    try:
+        result = _run_commodities_admin_price_check()
+    except Exception:
+        return []
+    return [r for r in (result.get("rows") or []) if r.get("stale")]
+
 
 def _render_admin_nightly_jobs_table():
     """TASK 120 (Director-directed, 27 Dec 2026) PART A4 - "Nightly
@@ -33861,6 +33928,31 @@ def _render_admin_nightly_jobs_table():
         else:
             st.caption("No job runs recorded yet since this feature shipped - "
                       "each job's row appears here after its next scheduled run.")
+
+        # TASK 120 (Director-directed, 27 Dec 2026) PART A6: warnings
+        # row (amber) - stale commodity prices (TASK 105C's own rule)
+        # and any AI feature at >=80% of its own monthly cap, with
+        # month-to-date spend vs cap for each. Never fatal to the rest
+        # of this panel if either read fails.
+        try:
+            _stale_commodities = _admin_stale_commodity_warnings()
+        except Exception:
+            _stale_commodities = []
+        try:
+            _ai_cap_warnings = _admin_ai_cap_warnings()
+        except Exception:
+            _ai_cap_warnings = []
+        if _stale_commodities or _ai_cap_warnings:
+            _warning_lines = []
+            for _sc in _stale_commodities:
+                _warning_lines.append(
+                    f"- **{_sc['name']}** price is stale (last {_sc.get('last_price_date') or 'unknown'})")
+            for _cw in _ai_cap_warnings:
+                _warning_lines.append(
+                    f"- **{_cw['label']}**: ${_cw['spend_usd']:.2f} of ${_cw['cap_usd']:.2f} "
+                    f"monthly cap used ({_cw['pct']:.0f}%)")
+            st.markdown(":orange[**Warnings**]\n" + "\n".join(_warning_lines))
+
         try:
             import scheduler_engine
             _hb_age = scheduler_engine.heartbeat_age_seconds()

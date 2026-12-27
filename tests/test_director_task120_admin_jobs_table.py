@@ -532,6 +532,73 @@ check("A5i: a flagged job with no job_status row at all still gets its own rende
 
 print()
 print("=" * 70)
+print("PART A6: warnings row - stale commodity prices + AI monthly cap >= 80%")
+print("=" * 70)
+import commodities_engine
+import industries_ai_engine
+import temp_setback_ai_engine
+import temp_setback_v2_ai_engine
+import cyclical_gems_ai_engine
+import cyclical_gems_config as _cgc
+
+# -- A6a: stale-commodity reuse - SAME function/rule TASK 105C's own
+#    "Check prices" admin panel already uses, never a second check. --
+check("A6a: _admin_stale_commodity_warnings() reuses "
+      "_run_commodities_admin_price_check() (TASK 105C's own function)",
+      "_run_commodities_admin_price_check" in inspect.getsource(_app._admin_stale_commodity_warnings))
+with mock.patch.object(_app, "_run_commodities_admin_price_check", return_value={"rows": [
+        {"key": "gold", "name": "Gold", "stale": False, "last_price_date": "2026-12-26"},
+        {"key": "cocoa", "name": "Cocoa", "stale": True, "last_price_date": "2026-12-01"},
+]}):
+    _stale = _app._admin_stale_commodity_warnings()
+check("A6a: only the commodity actually flagged stale=True is returned",
+      len(_stale) == 1 and _stale[0]["key"] == "cocoa")
+
+# -- A6b: AI monthly-cap warnings - each feature's OWN pre-existing
+#    cost_this_month_usd()/*_MONTHLY_CAP_USD, never re-derived. ------
+with mock.patch.object(commodities_engine, "cost_this_month_usd", return_value=1.70), \
+     mock.patch.object(industries_ai_engine, "cost_this_month_usd", return_value=0.10), \
+     mock.patch.object(temp_setback_ai_engine, "cost_this_month_usd", return_value=0.0), \
+     mock.patch.object(temp_setback_v2_ai_engine, "cost_this_month_usd", return_value=0.0), \
+     mock.patch.object(cyclical_gems_ai_engine, "cost_this_month_usd", return_value=0.0):
+    _cap_warnings = _app._admin_ai_cap_warnings()
+# commodities: $1.70 of $2.00 cap = 85% -> at/above the 80% threshold.
+check("A6b: commodities at 85% of its $2.00 cap IS flagged",
+      any(w["label"] == "Commodities" and abs(w["pct"] - 85.0) < 0.1 for w in _cap_warnings))
+check("A6b: industries_ai at a low %% of its $6.00 cap is NOT flagged",
+      not any(w["label"].startswith("Industries") for w in _cap_warnings))
+check("A6b: the flagged warning carries the real spend and cap figures, not just a percentage",
+      any(w["spend_usd"] == 1.70 and w["cap_usd"] == commodities_engine.COMMODITIES_MONTHLY_CAP_USD
+          for w in _cap_warnings))
+
+# -- A6c: exactly at the 80% threshold counts (">= 80%", not "> 80%"). -
+with mock.patch.object(commodities_engine, "cost_this_month_usd", return_value=1.60), \
+     mock.patch.object(industries_ai_engine, "cost_this_month_usd", return_value=0.0), \
+     mock.patch.object(temp_setback_ai_engine, "cost_this_month_usd", return_value=0.0), \
+     mock.patch.object(temp_setback_v2_ai_engine, "cost_this_month_usd", return_value=0.0), \
+     mock.patch.object(cyclical_gems_ai_engine, "cost_this_month_usd", return_value=0.0):
+    check("A6c: exactly 80%% of the cap ($1.60 of $2.00) IS flagged (>= not >)",
+          any(w["label"] == "Commodities" for w in _app._admin_ai_cap_warnings()))
+
+# -- A6d: Cyclical gems AI uses its own differently-shaped cap source
+#    (cyclical_gems_config, not a module-level attribute) - confirmed
+#    it's still covered, not silently skipped. ----------------------
+with mock.patch.object(cyclical_gems_ai_engine, "cost_this_month_usd",
+                        return_value=_cgc.CYCLICAL_GEMS_MONTHLY_CAP_USD * 0.9), \
+     mock.patch.object(commodities_engine, "cost_this_month_usd", return_value=0.0), \
+     mock.patch.object(industries_ai_engine, "cost_this_month_usd", return_value=0.0), \
+     mock.patch.object(temp_setback_ai_engine, "cost_this_month_usd", return_value=0.0), \
+     mock.patch.object(temp_setback_v2_ai_engine, "cost_this_month_usd", return_value=0.0):
+    check("A6d: Cyclical gems - AI at 90%% of its own cap IS flagged too",
+          any(w["label"] == "Cyclical gems - AI" for w in _app._admin_ai_cap_warnings()))
+
+_a6_table_src = inspect.getsource(_app._render_admin_nightly_jobs_table)
+check("A6e: the table's own render reads both A6 warning sources",
+      "_admin_stale_commodity_warnings" in _a6_table_src and "_admin_ai_cap_warnings" in _a6_table_src)
+
+
+print()
+print("=" * 70)
 print(f"TASK 120 RESULTS: {passed} passed, {failed} failed")
 print("=" * 70)
 sys.exit(0 if failed == 0 else 1)
