@@ -33753,6 +33753,33 @@ _ADMIN_JOB_LABELS = {
     "volume_check": "Volume usage check + retention prune",
     "earnings_refresh": "Earnings calendar refresh (weekly)",
     "digest": "Weekly AI brief (digest)",
+    # TASK 120 (Director-directed, 27 Dec 2026) PART A2: every other
+    # job_name passed to scheduler_engine._record_job() - see
+    # tests/test_director_task120_admin_jobs_table.py's own [A2]
+    # completeness check (grepped against scheduler_engine.py's actual
+    # call sites) for why this set must stay exhaustive.
+    "quality_v2_refresh": "Quality v2 refresh (background)",
+    "top100": "Top 200 (AI scoring)",
+    "top100_poll": "Top 200 - hourly batch poll",
+    "rising_stars": "Top 20 Rising Stars",
+    "temp_setback": "Temporary setback - checks",
+    "temp_setback_ai": "Temporary setback - AI",
+    "temp_setback_v2_ai": "Temporary setback V2 - AI",
+    "commodities": "Commodities - AI write-ups",
+    "industries": "Industries - labels",
+    "industries_ai": "Industries - AI write-ups",
+    "cyclical_gems": "Cyclical gems - checks",
+    "cyclical_gems_ai": "Cyclical gems - AI",
+    "quote_recorder_asx": "Live price recorder - ASX",
+    "quote_recorder_us": "Live price recorder - US",
+    "quote_recorder_uk": "Live price recorder - UK",
+    "quote_recorder_tsx": "Live price recorder - Canada (TSX)",
+    "quote_recorder_jp": "Live price recorder - Japan",
+    "quote_recorder_euronext": "Live price recorder - Euronext",
+    "quote_recorder_xetra": "Live price recorder - Germany (Xetra)",
+    "quote_recorder_six": "Live price recorder - Switzerland (SIX)",
+    "quote_recorder_stockholm": "Live price recorder - Stockholm",
+    "quote_recorder_oslo": "Live price recorder - Oslo",
 }
 
 _ADMIN_CADENCE_WEEKDAY = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}

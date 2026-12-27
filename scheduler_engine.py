@@ -147,6 +147,7 @@ CONFIG (Railway environment variables, all optional):
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -4181,6 +4182,13 @@ def _abandoned_worker_status(job_name):
     return "alive", info
 
 
+# TASK 120 (Director-directed, 27 Dec 2026) PART A1: see _record_job()'s
+# _tracking_log() below for the false-positive this excludes - matches
+# an explicit "0 failed" (any amount of whitespace, word-boundaried so
+# it doesn't also match e.g. "10 failed").
+_ZERO_FAILED_RE = re.compile(r"\b0\s+failed\b")
+
+
 def _record_job(job_name, log, run_fn, lock_name=None, cancel_event=None, log_error=None):
     """Director's 2-task queue, TASK 1 (13 Oct 2026): `log_error`
     (optional, defaults to `log` for every pre-existing caller/test
@@ -4284,7 +4292,18 @@ def _record_job(job_name, log, run_fn, lock_name=None, cancel_event=None, log_er
     fail_count = [0]
 
     def _tracking_log(msg):
-        if "failed" in str(msg):
+        msg_str = str(msg)
+        # TASK 120 (Director-directed, 27 Dec 2026) PART A1: the old
+        # plain substring check counted ANY line containing "failed" -
+        # including a job's own routine success summary line (e.g.
+        # "ingested: 5 ok, 0 failed", "0 scored, 100 failed" would be
+        # correctly counted, but "12 ok, 0 failed" was WRONGLY counted
+        # too), so a fully successful run could still show as "warn" on
+        # the Admin Dashboard's nightly jobs table. Fix: only "0 failed"
+        # (an explicit zero-count summary) is excluded - every other
+        # mention of "failed" (a nonzero count, or a plain failure
+        # message with no count at all) still counts exactly as before.
+        if "failed" in msg_str and not _ZERO_FAILED_RE.search(msg_str):
             fail_count[0] += 1
         _refresh_job_lock_heartbeat(lock_name)
         log(msg)
