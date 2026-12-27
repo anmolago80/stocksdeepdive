@@ -153,6 +153,80 @@ check("A2i: a returning member's own tracking window restarted from its return d
 
 
 print()
+print("PART A3: estimate revisions")
+
+import pandas as _pd  # noqa: E402
+
+_eps_trend_up = _pd.DataFrame(
+    {"current": [2.10, 5.50], "7daysAgo": [2.08, 5.40], "30daysAgo": [2.00, 5.20],
+     "60daysAgo": [1.95, 5.00], "90daysAgo": [1.90, 4.80]},
+    index=["0y", "+1y"])
+_earnings_est_up = _pd.DataFrame({"avg": [2.05, 5.60]}, index=["0y", "+1y"])
+_revenue_est_up = _pd.DataFrame({"avg": [1000.0, 1200.0]}, index=["0y", "+1y"])
+
+with mock.patch.object(sre.yf, "Ticker") as MockTicker:
+    _inst = MockTicker.return_value
+    _inst.get_eps_trend.return_value = _eps_trend_up
+    _inst.get_earnings_estimate.return_value = _earnings_est_up
+    _inst.get_revenue_estimate.return_value = _revenue_est_up
+    _rev = sre._fetch_one_estimate_revision("BHP.AX", log=lambda *a, **k: None)
+check("A3a: next-year EPS consensus read from the '+1y' row", _rev["next_year_eps"] == 5.60)
+check("A3b: next-year revenue consensus read from the '+1y' row",
+      _rev["next_year_revenue"] == 1200.0)
+check("A3c: 90-day change computed from current vs 90daysAgo on the SAME '+1y' row",
+      abs(_rev["eps_90d_change_pct"] - ((5.50 - 4.80) / 4.80 * 100.0)) < 1e-6)
+check("A3d: a >1% rise is classified 'up'", _rev["direction"] == "up")
+
+_eps_trend_flat = _pd.DataFrame(
+    {"current": [2.00], "7daysAgo": [2.00], "30daysAgo": [2.00], "60daysAgo": [2.00],
+     "90daysAgo": [2.005]},
+    index=["+1y"])
+with mock.patch.object(sre.yf, "Ticker") as MockTicker:
+    _inst = MockTicker.return_value
+    _inst.get_eps_trend.return_value = _eps_trend_flat
+    _inst.get_earnings_estimate.return_value = _pd.DataFrame()
+    _inst.get_revenue_estimate.return_value = _pd.DataFrame()
+    _rev_flat = sre._fetch_one_estimate_revision("FLAT.AX", log=lambda *a, **k: None)
+check("A3e: a change within the spec's own ±1% band is classified 'flat', not up/down",
+      _rev_flat["direction"] == "flat")
+check("A3f: missing earnings/revenue estimate data leaves next_year_eps/revenue None, "
+      "never guessed", _rev_flat["next_year_eps"] is None and _rev_flat["next_year_revenue"] is None)
+
+with mock.patch.object(sre.yf, "Ticker") as MockTicker:
+    MockTicker.return_value.get_eps_trend.side_effect = RuntimeError("Yahoo error")
+    _rev_fail = sre._fetch_one_estimate_revision("FAIL.AX", log=lambda *a, **k: None)
+check("A3g: a failed fetch returns None (fail-open), never raises to the caller",
+      _rev_fail is None)
+
+with mock.patch.object(sre.yf, "Ticker") as MockTicker:
+    _inst = MockTicker.return_value
+    _inst.get_eps_trend.return_value = _eps_trend_up
+    _inst.get_earnings_estimate.return_value = _earnings_est_up
+    _inst.get_revenue_estimate.return_value = _revenue_est_up
+    _batch = sre.fetch_estimate_revisions_parallel(["BHP.AX", "DUP.AX", "BHP.AX"], log=lambda *a, **k: None)
+check("A3h: the batch fetch de-dupes tickers and returns one entry per unique ticker",
+      sorted(_batch.keys()) == ["BHP.AX", "DUP.AX"])
+
+# A3i: end-to-end through the real nightly job - the saved row carries
+# the revision fields, and a "no coverage" ticker's row shows the
+# missing_reason instead of silently defaulting.
+top100_store.save_pool([
+    {"ticker": "REV.AX", "company_name": "Rev Co", "universe": "australia", "value_score": 6.0,
+     "price": 20.0, "intrinsic_value": 22.0, "currency": "AUD", "sector": "Materials"},
+], "2027-01-05")
+with mock.patch.object(srj.yf, "Ticker") as MockTicker, \
+     mock.patch.object(sre.yf, "Ticker") as MockSreTicker:
+    MockTicker.return_value.fast_info = {"last_price": 8200.0}
+    MockSreTicker.return_value.get_eps_trend.return_value = _eps_trend_up
+    MockSreTicker.return_value.get_earnings_estimate.return_value = _earnings_est_up
+    MockSreTicker.return_value.get_revenue_estimate.return_value = _revenue_est_up
+    srj.run_nightly_signal_record("2027-01-05", log=lambda *a, **k: None)
+_rev_row = srs.get_signal_record("2027-01-05", "REV.AX")
+check("A3i: a real nightly run saves the estimate revision fields onto the signal_record row",
+      _rev_row["next_year_eps"] == 5.60 and _rev_row["estimate_revision_direction"] == "up")
+
+
+print()
 print("PART A5: retention + guardrails")
 
 check("A5a: NIGHTLY_COMPANY_CAP is the spec's own 1,000", srj.NIGHTLY_COMPANY_CAP == 1000)
@@ -162,15 +236,15 @@ check("A5b: SIZE_ALERT_BYTES is the spec's own 500 MB", srj.SIZE_ALERT_BYTES == 
 _big_pool = [{"ticker": f"T{i}.AX", "company_name": f"Co {i}", "universe": "australia",
               "value_score": float(i), "price": 10.0, "intrinsic_value": 12.0,
               "currency": "AUD", "sector": "Materials"} for i in range(1001)]
-top100_store.save_pool(_big_pool, "2026-12-31")
+top100_store.save_pool(_big_pool, "2027-01-06")
 with mock.patch.object(srj.yf, "Ticker") as MockTicker:
     MockTicker.return_value.fast_info = {"last_price": 8200.0}
-    _summary_cap = srj.run_nightly_signal_record("2026-12-31", log=lambda *a, **k: None)
+    _summary_cap = srj.run_nightly_signal_record("2027-01-06", log=lambda *a, **k: None)
 check("A5c: exceeding the 1,000 cap saves ZERO rows", _summary_cap["full_rows"] == 0)
 check("A5d: exceeding the cap raises an alert naming the cap",
       _summary_cap["alert"] is not None and "1000" in _summary_cap["alert"])
 check("A5e: nothing was actually written to the store for that date",
-      srs.row_count_for_date("2026-12-31") == 0)
+      srs.row_count_for_date("2027-01-06") == 0)
 
 # A5f: the retention prunes actually delete rows older than their window.
 import datetime as _dt  # noqa: E402

@@ -100,6 +100,7 @@ _RECORD_FIELDS = (
     "value_score", "quality_score", "moat_label",
     "dimension_scores_json",
     "support_near", "support_distance_pct",
+    "next_year_eps", "next_year_revenue",
     "estimate_revision_90d_pct", "estimate_revision_direction",
     "industry_label", "industry_tailwind_headwind",
     "missing_reason_json",
@@ -130,7 +131,8 @@ def _conn():
                        else f"{f} REAL" if f in
                        ("price", "near_cutoff_gap", "risk_reward_business_risk",
                         "risk_reward_upside_pct", "value_score", "quality_score",
-                        "support_distance_pct", "estimate_revision_90d_pct")
+                        "support_distance_pct", "next_year_eps", "next_year_revenue",
+                        "estimate_revision_90d_pct")
                        else f"{f} INTEGER" for f in _RECORD_FIELDS)},
             created_at TEXT NOT NULL,
             PRIMARY KEY (date, ticker)

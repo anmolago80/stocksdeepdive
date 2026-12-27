@@ -31,8 +31,12 @@ membership/rank are NOT recorded yet. Signal record rows are
 otherwise complete and correct; this is a scope note, not a bug.
 """
 
+import concurrent.futures
+import time
+
+import yfinance as yf
+
 import peer_context
-import quality_engine
 import top100_engine
 import top100_store
 import industries_job
@@ -42,6 +46,25 @@ import temp_setback_store
 import cyclical_gems_store
 import support_levels_store
 import cyclical_gems_config as cgc
+
+# TASK 121A PART A3 (Director-directed, urgent, 27 Dec 2026): estimate
+# revisions. Confirmed by reading the installed yfinance source
+# directly (yfinance/scrapers/analysis.py, Analysis._fetch_earnings_
+# trend()): Ticker.get_eps_trend()/get_earnings_estimate()/get_
+# revenue_estimate() all share ONE cached HTTP request per Ticker
+# object (quoteSummary?modules=earningsTrend) - calling all three on
+# the SAME yf.Ticker() instance costs exactly the "at most one extra
+# light call per company" the spec's own A3(a)/A3(b) gate requires,
+# never three. get_eps_trend()'s own DataFrame is indexed by period
+# ("0q"/"+1q"/"0y"/"+1y") with columns "current"/"7daysAgo"/
+# "30daysAgo"/"60daysAgo"/"90daysAgo" - the exact 90-day-ago figure
+# the spec names. Same bounded-worker/shared-deadline architecture as
+# commodities_engine.py's own headline fetch (TASK 124 PART C) /
+# industries_ai_engine.py's own (TASK 122) - never a fresh per-ticker
+# budget, one shared deadline for the whole batch.
+MAX_ESTIMATE_REVISION_FETCH_WORKERS = 12
+ESTIMATE_REVISION_BATCH_DEADLINE_SECONDS = 300
+ESTIMATE_REVISION_FLAT_BAND_PCT = 1.0
 
 # TASK 121A A1: EU country names peer_context.market_for() returns
 # that top100_render.py's own tab-building collapses into one
@@ -202,16 +225,23 @@ def tonight_shown_tickers(lookups):
     return shown
 
 
-def build_signal_row(ticker, lookups):
+def build_signal_row(ticker, lookups, estimate_revisions=None):
     """Pure function: one ticker's `fields` dict for signal_record_
     store.save_signal_record() (row_type="full"). Every field this
     module can't determine (a tab's own job hasn't run yet tonight, or
     the ticker genuinely doesn't qualify for a check at all) is left
     out entirely (None) with its own entry in "missing_reason" - never
     guessed, never defaulted to a false/0 value, per A1's own
-    instruction."""
+    instruction. `estimate_revisions` (PART A3): {ticker: revision_
+    dict_or_None} from fetch_estimate_revisions_parallel() - optional,
+    since that fetch is a real network call the caller makes ONCE for
+    the whole batch, never inside this pure function."""
     row = lookups["pool_rows"].get(ticker) or {}
     missing_reason = {}
+
+    revision = (estimate_revisions or {}).get(ticker)
+    if revision is None:
+        missing_reason["estimate_revision"] = "no analyst estimate data available for this ticker"
 
     top200_rank = lookups["top200_rank"].get(ticker)
     top200_member = ticker in lookups["top200_rank"] if lookups["top200_rank"] else None
@@ -300,6 +330,10 @@ def build_signal_row(ticker, lookups):
         "dimension_scores": dims,
         "support_near": support_near,
         "support_distance_pct": support_distance_pct,
+        "next_year_eps": (revision or {}).get("next_year_eps"),
+        "next_year_revenue": (revision or {}).get("next_year_revenue"),
+        "estimate_revision_90d_pct": (revision or {}).get("eps_90d_change_pct"),
+        "estimate_revision_direction": (revision or {}).get("direction"),
         "industry_label": industry_key,
         "industry_tailwind_headwind": (industry_explanation or {}).get("card_tailwind")
         or (industry_explanation or {}).get("card_headwind"),
@@ -314,3 +348,83 @@ def market_for_ticker(ticker):
     market_for() value, so a signal_record row's "market" always
     matches one of its own "top20_tabs" entries exactly."""
     return _tab_market(ticker)
+
+
+def _fetch_one_estimate_revision(ticker, log=print):
+    """TASK 121A PART A3: one ticker's own next-year EPS/revenue
+    consensus + 90-day EPS-estimate change, from ONE yf.Ticker()
+    instance (see this module's own top-of-file comment for why this
+    is a single real HTTP request, not three). Returns {"next_year_
+    eps", "next_year_revenue", "eps_90d_change_pct", "direction"} or
+    None on any failure (missing data, no analyst coverage, a Yahoo
+    error) - fail-open, same contract as every other per-ticker fetch
+    in this codebase. "direction" is "up"/"flat"/"down" per the
+    spec's own exact ±1% flat band."""
+    try:
+        t = yf.Ticker(ticker)
+        eps_trend = t.get_eps_trend()
+        earnings_estimate = t.get_earnings_estimate()
+        revenue_estimate = t.get_revenue_estimate()
+    except Exception as e:
+        log(f"[signal_record] estimate revision fetch failed for {ticker}: {e}")
+        return None
+    if eps_trend is None or eps_trend.empty or "+1y" not in eps_trend.index:
+        return None
+    row = eps_trend.loc["+1y"]
+    current = row.get("current")
+    ago_90 = row.get("90daysAgo")
+    if current is None or ago_90 is None or ago_90 == 0:
+        return None
+    change_pct = (current - ago_90) / abs(ago_90) * 100.0
+    if change_pct > ESTIMATE_REVISION_FLAT_BAND_PCT:
+        direction = "up"
+    elif change_pct < -ESTIMATE_REVISION_FLAT_BAND_PCT:
+        direction = "down"
+    else:
+        direction = "flat"
+    next_year_eps = None
+    if earnings_estimate is not None and not earnings_estimate.empty and "+1y" in earnings_estimate.index:
+        next_year_eps = earnings_estimate.loc["+1y"].get("avg")
+    next_year_revenue = None
+    if revenue_estimate is not None and not revenue_estimate.empty and "+1y" in revenue_estimate.index:
+        next_year_revenue = revenue_estimate.loc["+1y"].get("avg")
+    return {
+        "next_year_eps": next_year_eps, "next_year_revenue": next_year_revenue,
+        "eps_90d_change_pct": change_pct, "direction": direction,
+    }
+
+
+def fetch_estimate_revisions_parallel(tickers, log=print):
+    """TASK 121A PART A3's own batch-wide parallel fetch - same
+    bounded-worker/shared-deadline architecture as commodities_
+    engine._fetch_commodities_headlines_parallel()/industries_ai_
+    engine._fetch_industry_headlines_parallel() (TASK 122/TASK 124
+    PART C): every ticker gets a result (None on failure, never
+    dropped), one shared deadline for the whole batch, never a fresh
+    per-ticker budget. Returns {ticker: revision_dict_or_None}."""
+    tickers = list(dict.fromkeys(t for t in (tickers or []) if t))
+    if not tickers:
+        return {}
+    deadline = time.monotonic() + ESTIMATE_REVISION_BATCH_DEADLINE_SECONDS
+    results = {}
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_ESTIMATE_REVISION_FETCH_WORKERS)
+    try:
+        futures = {}
+        for ticker in tickers:
+            if time.monotonic() > deadline:
+                log(f"[signal_record] estimate revision batch deadline reached - "
+                    f"{len(tickers) - len(futures)} ticker(s) left with no result")
+                break
+            futures[pool.submit(_fetch_one_estimate_revision, ticker, log)] = ticker
+        for future in concurrent.futures.as_completed(futures):
+            ticker = futures[future]
+            try:
+                results[ticker] = future.result()
+            except Exception as e:
+                log(f"[signal_record] estimate revision worker failed for {ticker}: {e}")
+                results[ticker] = None
+    finally:
+        pool.shutdown(wait=False)
+    for ticker in tickers:
+        results.setdefault(ticker, None)
+    return results

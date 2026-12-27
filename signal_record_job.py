@@ -108,9 +108,12 @@ def run_nightly_signal_record(date, log=print):
         return {"full_rows": 0, "price_only_rows": 0, "index_closes": {},
                 "missing_tabs": [], "alert": alert}
 
+    log(f"[signal_record] fetching estimate revisions for {len(shown)} ticker(s) (PART A3)")
+    estimate_revisions = sre.fetch_estimate_revisions_parallel(shown, log=log)
+
     missing_tabs = set()
     for ticker in shown:
-        fields = sre.build_signal_row(ticker, lookups)
+        fields = sre.build_signal_row(ticker, lookups, estimate_revisions=estimate_revisions)
         market = sre.market_for_ticker(ticker)
         srs.save_signal_record(date, ticker, market, "full", fields)
         srs.mark_full_row_tonight(ticker, date)
