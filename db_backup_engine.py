@@ -317,6 +317,15 @@ BACKUP_TABLES = {
 # is exactly what the next nightly scan does automatically after a
 # restore (see this module's own RESTORE section above).
 REBUILDABLE_TABLES = [
+    # TASK 121B PART B2/B3 (27 Dec 2026) - dependency_check_store.py's
+    # own single-row "latest weekly check result" - the NEXT week's
+    # GitHub Actions run overwrites it regardless, same "a fresh run
+    # replaces it" shape as commodities_prices below.
+    "dependency_check",
+    # PART B5's own daily push-alert counter - losing it just resets
+    # today's count to 0, allowing a few extra pushes at worst, never
+    # a correctness issue.
+    "dependency_check_alert_log",
     "aer_plan_cache",
     "bill_check_usage",
     "buyback_summary",

@@ -550,6 +550,14 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # count, or job-selection logic changed (NIGHTLY_UNIVERSES and
     # every *_HOUR/*_MINUTE constant this task READS are untouched).
     "TASK 120",
+    # TASK 121B (Director-directed, urgent, 27 Dec 2026) PART B6 - log
+    # noise: scheduler_engine.start() now raises the "streamlit.
+    # runtime.caching.cache_data_api" logger to ERROR right before
+    # spawning its own background thread (silences a known-harmless
+    # ~47-per-start warning), plus the new `import logging` that
+    # needs. No scheduling cadence, retry count, or job-selection
+    # logic changed.
+    "TASK 121B",
 ]
 
 # TASK 120 (Director-directed, 27 Dec 2026, PART A3) legitimately (and

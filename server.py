@@ -81,9 +81,11 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
+import ai_gate
 import blog_comments_store
 import blog_render
 import blog_store
+import dependency_check_store
 import email_auth
 import follow_store
 import newsletter_store
@@ -1543,6 +1545,103 @@ def _admin_preview_ok(request: Request) -> bool:
         return True
     _admin_preview_fail_times.append(time.time())
     return False
+
+
+# TASK 121B PART B2 (Director-directed, urgent, 27 Dec 2026): the
+# weekly dependency-update-check GitHub Actions workflow reports its
+# result here. Same ADMIN_REFRESH_KEY + hmac.compare_digest + process-
+# wide lockout-counter shape as _admin_preview_ok()/_admin_preview_
+# locked_out() right above - its own SEPARATE counter, per that
+# function's own comment ("needs its own counter rather than sharing
+# state"), since this is a different caller (a GitHub Actions runner,
+# not a browser) hitting a different route.
+_DEPS_CHECK_LOCKOUT_MAX_ATTEMPTS = 8
+_DEPS_CHECK_LOCKOUT_WINDOW_SECONDS = 600
+_deps_check_fail_times: list = []
+
+
+def _deps_check_locked_out() -> bool:
+    now = time.time()
+    while (_deps_check_fail_times
+           and now - _deps_check_fail_times[0] > _DEPS_CHECK_LOCKOUT_WINDOW_SECONDS):
+        _deps_check_fail_times.pop(0)
+    return len(_deps_check_fail_times) >= _DEPS_CHECK_LOCKOUT_MAX_ATTEMPTS
+
+
+def _deps_check_auth_ok(request: Request) -> bool:
+    key = os.environ.get("ADMIN_REFRESH_KEY", "").strip()
+    if not key:
+        return False
+    supplied = (request.headers.get("x-admin-key") or "").strip()
+    if not supplied:
+        return False
+    if _deps_check_locked_out():
+        return False
+    if hmac.compare_digest(supplied, key):
+        return True
+    _deps_check_fail_times.append(time.time())
+    return False
+
+
+def _maybe_send_deps_check_alert(ok, outdated, error_message):
+    """TASK 121B PART B5: a "red" dependency-check result (the check
+    itself failed, or it found outdated packages) pushes the owner's
+    phone - same push_send.send_to_email(ai_gate.owner_email(), ...)
+    call as alert_engine.send_source_health_alert()'s own comparable
+    "red" condition, capped at dependency_check_store.MAX_ALERTS_PER_
+    DAY (checked here, BEFORE sending, not after) so a manual re-run
+    or a retried webhook delivery can never push more than a handful
+    of times in one day. Never raises - a failed alert about a
+    failure must never itself break this endpoint's own 204 response
+    to the calling workflow."""
+    if ok and not outdated:
+        return
+    try:
+        if not push_send.is_configured():
+            return
+        if dependency_check_store.alerts_sent_today() >= dependency_check_store.MAX_ALERTS_PER_DAY:
+            return
+        owner = ai_gate.owner_email()
+        if not ok:
+            title = "Weekly dependency check failed"
+            body = (error_message or "")[:180]
+        else:
+            title = f"{len(outdated)} dependency update(s) available"
+            body = ", ".join(row["package"] for row in outdated[:5])[:180]
+        push_send.send_to_email(owner, title, body, url="/admin-dashboard")
+        dependency_check_store.record_alert_sent()
+    except Exception as e:
+        print(f"[server] dependency-check push alert failed: {e}")
+
+
+@app.post("/admin/deps-check-report", include_in_schema=False)
+async def admin_deps_check_report(request: Request):
+    """TASK 121B PART B2/B5: the weekly dependency-update-check
+    workflow's own report endpoint - body: {"ok": bool, "outdated":
+    [{"package", "current", "latest"}, ...], "error_message":
+    str|None}. Stores the LATEST result only (dependency_check_store.
+    save_latest()) for PART B3's own Admin "Updates" tab to read, then
+    (PART B5) pushes the owner's phone if the result is "red" and
+    today's alert cap hasn't been hit yet."""
+    if not _deps_check_auth_ok(request):
+        return Response(status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return Response(status_code=400)
+    if not isinstance(body, dict):
+        return Response(status_code=400)
+    ok = bool(body.get("ok"))
+    outdated = body.get("outdated")
+    if not isinstance(outdated, list):
+        outdated = []
+    error_message = body.get("error_message")
+    if error_message is not None:
+        error_message = str(error_message)[:500]
+    await run_in_threadpool(
+        dependency_check_store.save_latest, ok, outdated, error_message)
+    await run_in_threadpool(_maybe_send_deps_check_alert, ok, outdated, error_message)
+    return Response(status_code=204)
 
 
 # -----------------------------------

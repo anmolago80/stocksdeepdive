@@ -2043,11 +2043,25 @@ def _render_view_badge():
         # own width (8.4 -> 7.1, a bit more than the others took since
         # "AI settings" is a longer label than "Stats") rather than
         # _bs/_bw/_b2, which all stay exactly as tuned before.
-        _b1, _bs, _ba, _bw, _b2 = st.columns([7.1, 1.6, 1.4, 1, 1])
+        # TASK 121B PART B4 (Director-directed, urgent, 27 Dec 2026):
+        # one more column the SAME way _ba ("AI settings") was added -
+        # shaved from _b1's own width again (7.1 -> 6.3; the bell is a
+        # single icon, narrower than "AI settings", so a smaller shave)
+        # rather than disturbing _bs/_bw/_b2, which stay exactly as
+        # tuned before.
+        _b1, _bs, _ba, _bell, _bw, _b2 = st.columns([6.3, 1.6, 1.4, 0.8, 1, 1])
         with _bw:
             if st.button("Write blog", key="admin_write_blog",
                          width='stretch'):
                 st.switch_page(PG_BLOG_ADMIN)
+        with _bell:
+            # Owner-only (same ai_gate.is_owner() check as _bs's own
+            # "Admin dashboard" button right above/below this - the
+            # outer `full_view_unlocked` check alone isn't enough, per
+            # page_admin_dashboard()'s own comment: another non-owner
+            # co-admin can ALSO be in a full-view session).
+            if ai_gate.is_owner(paywall_engine.current_user_email()):
+                _render_admin_bell()
         with _b1:
             st.markdown(
                 "<div style='display:inline-block;background:#4a2733;color:#fb7185;"
@@ -2086,6 +2100,52 @@ def _render_view_badge():
                 # on the very next new tab/page load.
                 st.session_state["_pending_fullview_exited_cookie"] = True
                 st.rerun()
+
+
+def _has_red_dependency_alert():
+    """True iff the weekly dependency check's own latest reported
+    result (dependency_check_store.get_latest()) needs owner
+    attention - the check itself failed, or it ran fine but found at
+    least one outdated package. Kept as its own small function (not
+    inlined into _render_admin_bell()) so PART B5's own push-alert
+    code reuses the EXACT same "what counts as red" definition, never
+    a second, silently-drifting copy of the same check."""
+    import dependency_check_store
+    latest = dependency_check_store.get_latest()
+    if latest is None:
+        return False
+    return (not latest["ok"]) or bool(latest["outdated"])
+
+
+def _render_admin_bell():
+    """TASK 121B PART B4 (Director-directed, urgent, 27 Dec 2026):
+    owner-only notification bell, called from _render_view_badge()'s
+    own _bell column. A small red-circle CSS badge (same capsule/
+    circle-via-markdown convention as _b1's own "FULL VIEW" badge
+    right below this function's own caller) renders right above the
+    popover trigger whenever _has_red_dependency_alert() is True -
+    never a real second widget overlaid on the bell icon itself,
+    since Streamlit stacks sequential elements top-to-bottom within
+    one column rather than letting two occupy the same pixel space."""
+    _red = _has_red_dependency_alert()
+    if _red:
+        # Right-aligned within the column (flex, not a fixed pixel
+        # offset) so the dot sits consistently near the bell's own
+        # popover arrow at any column width - a fixed left-offset
+        # tuned for the wide desktop layout sat wrong once Streamlit's
+        # own columns stack narrower (e.g. on a phone-width viewport).
+        st.markdown(
+            "<div style='display:flex;justify-content:flex-end;margin-bottom:-6px;'>"
+            "<div style='width:9px;height:9px;border-radius:50%;background:#fb7185;'></div>"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+    with st.popover("🔔", key="admin_bell"):
+        if _red:
+            st.markdown("**Needs attention**")
+            _render_dependency_updates_admin_panel()
+        else:
+            st.caption("Nothing to flag right now.")
 
 
 def _render_ai_admin_panel():
@@ -36025,6 +36085,44 @@ def _run_task122_headline_fetch_test(feature):
             "summary": summary, "run_at_utc": run_at.strftime("%Y-%m-%d %H:%M:%S")}
 
 
+def _render_dependency_updates_admin_panel():
+    """Owner-only "Updates" admin tab (TASK 121B PART B3, Director-
+    directed, urgent, 27 Dec 2026): shows the WEEKLY dependency-
+    update check's own latest reported result (dependency_check_
+    store.get_latest()) - last checked when, ok/failed, and every
+    outdated package found. The check itself runs in a GitHub
+    Actions workflow on its own weekly schedule
+    (.github/workflows/weekly-dependency-check.yml), never on this
+    server - this panel is pure display of what that workflow last
+    reported to server.py's own /admin/deps-check-report endpoint,
+    same "display only, the real work happens elsewhere" shape as
+    the Nightly jobs table above reads scheduler_engine's own saved
+    job_status rows rather than running anything itself."""
+    import dependency_check_store
+    st.markdown("### Dependency updates")
+    st.caption(
+        "Checked weekly by a GitHub Actions workflow (not this server) against every "
+        "package pinned in requirements.txt. Trigger it early any time from the "
+        "repo's own Actions tab (\"Weekly dependency check\" -> Run workflow)."
+    )
+    _latest = dependency_check_store.get_latest()
+    if _latest is None:
+        st.info("No weekly check has reported in yet.")
+        return
+    st.caption(f"Last checked: {_latest['checked_at']}")
+    if not _latest["ok"]:
+        st.error(f"The check itself failed: {_latest['error_message']}")
+        return
+    if not _latest["outdated"]:
+        st.success("Every pinned package matches its latest published version.")
+        return
+    st.warning(f"{len(_latest['outdated'])} package(s) have a newer version available:")
+    st.dataframe(
+        pd.DataFrame(_latest["outdated"])[["package", "current", "latest"]],
+        hide_index=True, width='stretch',
+    )
+
+
 def _render_task122_live_check_admin_panel():
     """Owner-only "Live AI batch checks" admin section (TASK 122,
     Director-directed, urgent, 27 Dec 2026, Part C): PART C1's headline-
@@ -39700,6 +39798,8 @@ def page_admin_dashboard():
     _admin_tab = st.radio(
         "Admin dashboard section", [
             "📊 Site & jobs", "🛠 Admin tools", "🔍 Code verification", "🧪 Scoring previews",
+            # TASK 121B PART B3 (Director-directed, urgent, 27 Dec 2026).
+            "🔄 Updates",
         ], horizontal=True, key="admin_dashboard_tab", label_visibility="collapsed",
     )
 
@@ -41903,6 +42003,13 @@ def page_admin_dashboard():
                         _a6_big_movers.sort_values("mos_delta", key=abs, ascending=False),
                         hide_index=True, width='stretch',
                     )
+
+    elif _admin_tab == "🔄 Updates":
+        # TASK 121B PART B3 (Director-directed, urgent, 27 Dec 2026) -
+        # no gate of its own, final section of this page (same pattern
+        # as every panel above, per page_admin_dashboard()'s own
+        # top-of-function owner check).
+        _render_dependency_updates_admin_panel()
 
 
 

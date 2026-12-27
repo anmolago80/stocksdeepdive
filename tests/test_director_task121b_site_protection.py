@@ -138,6 +138,306 @@ scheduler_engine._scheduler_thread = None
 
 
 print()
+print("PART B2: weekly dependency-update check")
+
+import tempfile  # noqa: E402
+
+os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = tempfile.mkdtemp(prefix="task121b_test_")
+
+import dependency_check_store as dcs  # noqa: E402
+
+check("B2a: dependency_check_store.get_latest() is None before any check "
+      "has ever reported in", dcs.get_latest() is None)
+
+dcs.save_latest(True, [{"package": "streamlit", "current": "1.69.0", "latest": "1.70.0"}])
+_latest = dcs.get_latest()
+check("B2b: save_latest()/get_latest() round-trips ok=True + the outdated list",
+      _latest["ok"] is True and _latest["outdated"][0]["package"] == "streamlit")
+
+dcs.save_latest(False, [], error_message="pip index timeout")
+_latest2 = dcs.get_latest()
+check("B2c: a later save_latest() call REPLACES the row (single-row table, "
+      "only the latest result is kept)",
+      _latest2["ok"] is False and _latest2["outdated"] == []
+      and _latest2["error_message"] == "pip index timeout")
+
+import server  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+_client = TestClient(server.app)
+
+with mock.patch.dict(os.environ, {"ADMIN_REFRESH_KEY": "test-deps-check-key"}):
+    _r_no_key = _client.post("/admin/deps-check-report", json={"ok": True, "outdated": []})
+    check("B2d: POST /admin/deps-check-report with no X-Admin-Key header -> 403",
+          _r_no_key.status_code == 403)
+
+    _r_wrong_key = _client.post("/admin/deps-check-report", json={"ok": True, "outdated": []},
+                                 headers={"X-Admin-Key": "wrong"})
+    check("B2e: ...with the WRONG key -> 403", _r_wrong_key.status_code == 403)
+
+    _r_ok = _client.post(
+        "/admin/deps-check-report",
+        json={"ok": True, "outdated": [{"package": "fastapi", "current": "0.168.5",
+                                         "latest": "0.169.0"}]},
+        headers={"X-Admin-Key": "test-deps-check-key"},
+    )
+    check("B2f: ...with the CORRECT key -> 204, and the result is saved",
+          _r_ok.status_code == 204 and dcs.get_latest()["outdated"][0]["package"] == "fastapi")
+
+    _r_bad_body = _client.post(
+        "/admin/deps-check-report", content=b"not json",
+        headers={"X-Admin-Key": "test-deps-check-key", "Content-Type": "application/json"},
+    )
+    check("B2g: a malformed (non-JSON) body -> 400", _r_bad_body.status_code == 400)
+
+    for _ in range(8):
+        _client.post("/admin/deps-check-report", json={"ok": True, "outdated": []},
+                      headers={"X-Admin-Key": "wrong"})
+    _r_locked = _client.post("/admin/deps-check-report", json={"ok": True, "outdated": []},
+                              headers={"X-Admin-Key": "test-deps-check-key"})
+    check("B2h: 8 failed attempts lock out even the CORRECT key (brute-force "
+          "protection, same shape as server.py's own _admin_preview_ok())",
+          _r_locked.status_code == 403)
+
+# Reset the module-level lockout counter so this test file never leaks
+# into another test's own expectations within the same sweep run.
+server._deps_check_fail_times.clear()
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 ".github", "scripts"))
+import weekly_dependency_check as wdc  # noqa: E402
+
+_req_text = (
+    "# comment\nstreamlit==1.69.0\nfastapi==0.168.5\nuvicorn[standard]==0.34.0\n\nrequests==2.32.3\n"
+)
+_pinned = wdc.pinned_packages(_req_text)
+check("B2i: pinned_packages() parses requirements.txt's own ==-pinned lines, "
+      "skipping comments/blanks and stripping extras (uvicorn[standard] -> uvicorn)",
+      _pinned == {"streamlit": "1.69.0", "fastapi": "0.168.5",
+                  "uvicorn": "0.34.0", "requests": "2.32.3"})
+
+check("B2j: latest_version_from_pip_index_output() picks the FIRST version "
+      "from pip's own 'Available versions:' line",
+      wdc.latest_version_from_pip_index_output(
+          "Available versions: 1.70.0, 1.69.0, 1.68.0") == "1.70.0")
+check("B2k: ...None when that line isn't present at all (never guessed from "
+      "a different line)", wdc.latest_version_from_pip_index_output("garbage") is None)
+
+
+class _FakeProc:
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+check("B2l: check_one_package() returns the latest version on a successful "
+      "pip index lookup",
+      wdc.check_one_package(
+          "streamlit",
+          runner=lambda cmd, **kw: _FakeProc(0, "Available versions: 1.70.0, 1.69.0", ""))
+      == ("1.70.0", None))
+check("B2m: ...an error message (never a raised exception) on a non-zero exit",
+      wdc.check_one_package(
+          "ghost-pkg",
+          runner=lambda cmd, **kw: _FakeProc(1, "", "ERROR: No matching distribution"))
+      == (None, "ERROR: No matching distribution"))
+check("B2n: ...an error message (never a raised exception) when the runner "
+      "itself raises (e.g. a subprocess timeout)",
+      wdc.check_one_package(
+          "slow-pkg", runner=lambda cmd, **kw: (_ for _ in ()).throw(TimeoutError("timed out")))
+      == (None, "timed out"))
+
+check("B2o: build_check_result() with every lookup succeeding and nothing "
+      "newer -> ok=True, nothing outdated",
+      wdc.build_check_result(_pinned, lambda name: (_pinned[name], None))
+      == {"ok": True, "outdated": [], "error_message": None})
+
+_one_newer = wdc.build_check_result(
+    _pinned, lambda name: ("9.9.9", None) if name == "streamlit" else (_pinned[name], None))
+check("B2p: ...one package newer than pinned -> ok=True (the CHECK itself "
+      "ran fine), that one package listed in outdated",
+      _one_newer["ok"] is True
+      and _one_newer["outdated"] == [{"package": "streamlit", "current": "1.69.0", "latest": "9.9.9"}])
+
+_all_fail = wdc.build_check_result(_pinned, lambda name: (None, "network error"))
+check("B2q: EVERY package's own lookup failing -> ok=False (a systemic "
+      "problem, not folded into 'nothing outdated')",
+      _all_fail["ok"] is False and _all_fail["outdated"] == []
+      and "network error" in _all_fail["error_message"])
+
+_some_fail = wdc.build_check_result(
+    _pinned, lambda name: (None, "flaky") if name == "requests" else (_pinned[name], None))
+check("B2r: ONE package's own lookup failing (not every one) -> ok=True "
+      "still - a single bad lookup never takes down the whole weekly check",
+      _some_fail["ok"] is True)
+
+check("B2s: needs_github_issue() is False only when ok=True and nothing outdated",
+      wdc.needs_github_issue({"ok": True, "outdated": []}) is False
+      and wdc.needs_github_issue({"ok": True, "outdated": [{"package": "x"}]}) is True
+      and wdc.needs_github_issue({"ok": False, "outdated": []}) is True)
+
+class _FakeHTTPResponse:
+    def __init__(self, status):
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+with mock.patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(204)):
+    check("B2t: report_to_server() returns True on a 2xx response",
+          wdc.report_to_server("https://example.com", "k", {"ok": True, "outdated": []}) is True)
+
+with mock.patch("urllib.request.urlopen", side_effect=OSError("connection refused")):
+    check("B2u: ...False (never raises) when the POST itself fails entirely",
+          wdc.report_to_server("https://example.com", "k", {"ok": True, "outdated": []}) is False)
+
+
+print()
+print("PART B3: Admin 'Updates' tab")
+
+import inspect  # noqa: E402
+
+import app  # noqa: E402
+
+check("B3a: '🔄 Updates' is one of the admin dashboard's own tab labels",
+      "🔄 Updates" in inspect.getsource(app.page_admin_dashboard))
+
+with mock.patch.object(app.st, "markdown"), mock.patch.object(app.st, "caption"), \
+     mock.patch.object(app.st, "info") as _b3_info, \
+     mock.patch.object(dcs, "get_latest", return_value=None):
+    app._render_dependency_updates_admin_panel()
+check("B3b: no weekly check has reported in yet -> st.info(), no crash",
+      _b3_info.called)
+
+with mock.patch.object(app.st, "markdown"), mock.patch.object(app.st, "caption"), \
+     mock.patch.object(app.st, "success") as _b3_success, \
+     mock.patch.object(app.st, "error") as _b3_error, mock.patch.object(app.st, "dataframe") as _b3_df:
+    dcs.save_latest(True, [])
+    app._render_dependency_updates_admin_panel()
+check("B3c: ok=True, nothing outdated -> st.success(), no dataframe/error",
+      _b3_success.called and not _b3_error.called and not _b3_df.called)
+
+with mock.patch.object(app.st, "markdown"), mock.patch.object(app.st, "caption"), \
+     mock.patch.object(app.st, "warning") as _b3_warning, \
+     mock.patch.object(app.st, "error") as _b3_error2, mock.patch.object(app.st, "dataframe") as _b3_df2:
+    dcs.save_latest(True, [{"package": "streamlit", "current": "1.69.0", "latest": "1.70.0"}])
+    app._render_dependency_updates_admin_panel()
+check("B3d: ok=True with outdated packages -> st.warning() + the outdated table "
+      "rendered via st.dataframe(), no error()",
+      _b3_warning.called and _b3_df2.called and not _b3_error2.called)
+
+with mock.patch.object(app.st, "markdown"), mock.patch.object(app.st, "caption"), \
+     mock.patch.object(app.st, "error") as _b3_error3, mock.patch.object(app.st, "dataframe") as _b3_df3:
+    dcs.save_latest(False, [], error_message="pip index timeout")
+    app._render_dependency_updates_admin_panel()
+check("B3e: ok=False (the check itself failed) -> st.error(), never a table",
+      _b3_error3.called and not _b3_df3.called)
+
+check("B3f: the panel has no owner-gate of its own - same 'final section of "
+      "this page, the outer owner check already covers it' pattern as every "
+      "other admin panel in this file (never a second, redundant check)",
+      "ai_gate.is_owner" not in inspect.getsource(app._render_dependency_updates_admin_panel))
+
+
+print()
+print("PART B4: notification bell")
+
+with mock.patch.object(dcs, "get_latest", return_value=None):
+    check("B4a: _has_red_dependency_alert() is False when no check has "
+          "reported in yet", app._has_red_dependency_alert() is False)
+
+dcs.save_latest(True, [])
+check("B4b: ...False when ok=True and nothing is outdated",
+      app._has_red_dependency_alert() is False)
+
+dcs.save_latest(True, [{"package": "streamlit", "current": "1.69.0", "latest": "1.70.0"}])
+check("B4c: ...True when ok=True but something IS outdated",
+      app._has_red_dependency_alert() is True)
+
+dcs.save_latest(False, [], error_message="timeout")
+check("B4d: ...True when the check itself failed (ok=False)",
+      app._has_red_dependency_alert() is True)
+
+_b4_markdown_calls = []
+with mock.patch.object(app.st, "markdown",
+                        side_effect=lambda *a, **k: _b4_markdown_calls.append(a[0] if a else "")), \
+     mock.patch.object(app.st, "popover") as _b4_popover, \
+     mock.patch.object(app.st, "caption"), \
+     mock.patch.object(app, "_render_dependency_updates_admin_panel") as _b4_panel:
+    _b4_popover.return_value.__enter__ = mock.Mock(return_value=None)
+    _b4_popover.return_value.__exit__ = mock.Mock(return_value=False)
+    app._render_admin_bell()
+check("B4e: a RED condition -> the red-circle CSS dot renders, the popover "
+      "shows the dependency-updates panel inside it",
+      any("border-radius:50%" in m for m in _b4_markdown_calls)
+      and _b4_popover.call_args == mock.call("🔔", key="admin_bell") and _b4_panel.called)
+
+dcs.save_latest(True, [])
+_b4_markdown_calls.clear()
+with mock.patch.object(app.st, "markdown",
+                        side_effect=lambda *a, **k: _b4_markdown_calls.append(a[0] if a else "")), \
+     mock.patch.object(app.st, "popover") as _b4_popover2, \
+     mock.patch.object(app.st, "caption") as _b4_caption2:
+    _b4_popover2.return_value.__enter__ = mock.Mock(return_value=None)
+    _b4_popover2.return_value.__exit__ = mock.Mock(return_value=False)
+    app._render_admin_bell()
+check("B4f: a CLEAN state (nothing red) -> no dot rendered, the popover "
+      "shows the 'nothing to flag' caption instead",
+      not any("border-radius:50%" in m for m in _b4_markdown_calls) and _b4_caption2.called)
+
+check("B4g: the bell column is gated by ai_gate.is_owner() in "
+      "_render_view_badge() (never shown to a non-owner full-view session)",
+      "_bell" in inspect.getsource(app._render_view_badge)
+      and inspect.getsource(app._render_view_badge).count("ai_gate.is_owner") >= 2)
+
+
+print()
+print("PART B5: capped phone push for red alerts")
+
+with mock.patch.object(server.push_send, "is_configured", return_value=True), \
+     mock.patch.object(server.push_send, "send_to_email") as _b5_send1:
+    server._maybe_send_deps_check_alert(True, [], None)
+check("B5a: a CLEAN result (ok=True, nothing outdated) never sends a push",
+      not _b5_send1.called)
+
+with mock.patch.object(server.push_send, "is_configured", return_value=True), \
+     mock.patch.object(server.push_send, "send_to_email") as _b5_send2, \
+     mock.patch.object(server.ai_gate, "owner_email", return_value="owner@example.com"):
+    server._maybe_send_deps_check_alert(
+        True, [{"package": "streamlit", "current": "1.69.0", "latest": "1.70.0"}], None)
+check("B5b: a RED result (ok=True but something outdated) pushes the OWNER's "
+      "email specifically, and records the send",
+      _b5_send2.called and _b5_send2.call_args[0][0] == "owner@example.com"
+      and dcs.alerts_sent_today() == 1)
+
+with mock.patch.object(server.push_send, "is_configured", return_value=True), \
+     mock.patch.object(server.push_send, "send_to_email") as _b5_send3, \
+     mock.patch.object(server.ai_gate, "owner_email", return_value="owner@example.com"):
+    server._maybe_send_deps_check_alert(False, [], "pip index timeout")
+check("B5c: a RED result (the check itself FAILED) also pushes",
+      _b5_send3.called and dcs.alerts_sent_today() == 2)
+
+for _ in range(dcs.MAX_ALERTS_PER_DAY):
+    dcs.record_alert_sent()
+with mock.patch.object(server.push_send, "is_configured", return_value=True), \
+     mock.patch.object(server.push_send, "send_to_email") as _b5_send4, \
+     mock.patch.object(server.ai_gate, "owner_email", return_value="owner@example.com"):
+    server._maybe_send_deps_check_alert(False, [], "still broken")
+check("B5d: once MAX_ALERTS_PER_DAY is reached, no further push is sent today "
+      "(a manual re-run/retried webhook can never spam the owner's phone)",
+      not _b5_send4.called)
+
+with mock.patch.object(server.push_send, "is_configured", return_value=False), \
+     mock.patch.object(server.push_send, "send_to_email") as _b5_send5:
+    server._maybe_send_deps_check_alert(False, [], "broken")
+check("B5e: push_send not configured at all -> no attempt, no crash",
+      not _b5_send5.called)
+
+
+print()
 print("=" * 70)
 print(f"TASK 121B RESULTS: {passed} passed, {failed} failed")
 print("=" * 70)
