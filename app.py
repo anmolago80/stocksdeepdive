@@ -33802,11 +33802,27 @@ def _render_admin_nightly_jobs_table():
             _substeps = admin_metrics_store.all_sub_step_results()
         except Exception:
             _substeps = []
-        if _jobs or _substeps:
+        # TASK 120 (Director-directed, 27 Dec 2026) PART A5: "Did not
+        # run" (red) - overrides a job's displayed Result (never its
+        # stored job_status.result, which is left exactly as the last
+        # real run left it) when scheduler_engine.admin_did_not_run_
+        # jobs() says it's more than 2h overdue for today's (or this
+        # week's, for "industries") scheduled run.
+        try:
+            import scheduler_engine
+            _did_not_run = set(scheduler_engine.admin_did_not_run_jobs())
+        except Exception:
+            _did_not_run = set()
+        if _jobs or _substeps or _did_not_run:
             _job_rows = []
+            _seen_job_names = set()
             for _j in _jobs:
-                _icon = {"ok": "✓ ok", "warn": "⚠ warn", "error": "✗ error", "timeout": "⏱ timeout"}.get(
-                    _j["result"], _j["result"])
+                _seen_job_names.add(_j["job"])
+                if _j["job"] in _did_not_run:
+                    _icon = "\U0001f534 did not run"
+                else:
+                    _icon = {"ok": "✓ ok", "warn": "⚠ warn", "error": "✗ error", "timeout": "⏱ timeout"}.get(
+                        _j["result"], _j["result"])
                 _cost = _admin_job_ai_cost_today(_j["job"])
                 _job_rows.append({
                     "Job": _ADMIN_JOB_LABELS.get(_j["job"], _j["job"]),
@@ -33816,6 +33832,18 @@ def _render_admin_nightly_jobs_table():
                                  if _j.get("duration_seconds") is not None else "-"),
                     "AI cost today": (f"${_cost:.4f}" if _cost is not None else "-"),
                     "Detail": _j.get("detail") or "",
+                })
+            # A job flagged "did not run" that has NO job_status row at
+            # all yet (never ran even once) still needs its own row -
+            # never silently absent from the table.
+            for _missing_job in sorted(_did_not_run - _seen_job_names):
+                _job_rows.append({
+                    "Job": _ADMIN_JOB_LABELS.get(_missing_job, _missing_job),
+                    "When (Brisbane)": "-",
+                    "Result": "\U0001f534 did not run",
+                    "Duration": "-",
+                    "AI cost today": "-",
+                    "Detail": "no completed run recorded yet",
                 })
             for _s in _substeps:
                 _s_label = _ADMIN_SUBSTEP_LABELS.get(_s["step"], _s["step"])

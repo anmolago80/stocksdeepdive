@@ -3730,6 +3730,122 @@ def _interrupted_job_what_is_left(job_name, state, now, cfg):
     return _INTERRUPTED_JOB_WHAT_IS_LEFT.get(job_name, _INTERRUPTED_JOB_WHAT_IS_LEFT_DEFAULT)
 
 
+# TASK 120 (Director-directed, 27 Dec 2026) PART A5: "Did not run"
+# (red) state for the Admin Dashboard - each fixed-hour daily job's
+# own scheduled (hour, minute) UTC, read from the SAME module-level
+# constants its own _X_trigger_due() check above uses (never a second,
+# hardcoded copy). Per the Director's own clarification (27 Dec):
+# commodities/industries_ai/temp_setback_ai DO run at a fixed daily
+# hour (the scheduler checks them every day at that hour; only WHICH
+# items each one actually refreshes is trigger-based) - included here
+# like every other daily job, not treated as schedule-less.
+_ADMIN_DID_NOT_RUN_DAILY_SCHEDULE = {
+    "nightly": lambda: (int(os.environ.get("NIGHTLY_SCAN_UTC_HOUR", "20")), 0),
+    "top100": lambda: (int(os.environ.get("TOP100_UTC_HOUR", "23")), 0),
+    "rising_stars": lambda: (int(os.environ.get("RISING_STARS_UTC_HOUR", "0")),
+                              int(os.environ.get("RISING_STARS_UTC_MINUTE", "30"))),
+    "temp_setback": lambda: (_TEMP_SETBACK_HOUR, _TEMP_SETBACK_MINUTE),
+    "temp_setback_ai": lambda: (_TEMP_SETBACK_AI_HOUR, _TEMP_SETBACK_AI_MINUTE),
+    "commodities": lambda: (_COMMODITIES_HOUR, _COMMODITIES_MINUTE),
+    "industries_ai": lambda: (_INDUSTRIES_AI_HOUR, _INDUSTRIES_AI_MINUTE),
+    "cyclical_gems": lambda: (_CYCLICAL_GEMS_HOUR, _CYCLICAL_GEMS_MINUTE),
+}
+
+# Checked ONLY while each job's own switch is on (Director's own A5
+# text, 27 Dec) - (schedule_fn, is_live_fn) per job. Reuses each
+# engine's own ai_live() - never a second, duplicated env-var check.
+_ADMIN_DID_NOT_RUN_SWITCH_GATED = {
+    "cyclical_gems_ai": (
+        lambda: (_CYCLICAL_GEMS_AI_HOUR, _CYCLICAL_GEMS_AI_MINUTE),
+        lambda: __import__("cyclical_gems_ai_engine").ai_live(),
+    ),
+    "temp_setback_v2_ai": (
+        lambda: (_TEMP_SETBACK_AI_HOUR, _TEMP_SETBACK_AI_MINUTE),
+        lambda: __import__("temp_setback_v2_ai_engine").ai_live(),
+    ),
+}
+
+_ADMIN_DID_NOT_RUN_GRACE_HOURS = 2
+
+
+def _admin_job_ran_at_or_after(job_statuses_by_name, job_name, scheduled_at):
+    """True iff job_statuses_by_name[job_name]'s own last_run_at is a
+    real, parseable timestamp at or after `scheduled_at` (tz-aware
+    UTC) - i.e. this job has already completed its attempt for the
+    run `scheduled_at` represents. False for a missing row, or one
+    whose last_run_at can't be parsed (never raises)."""
+    row = job_statuses_by_name.get(job_name)
+    if not row or not row.get("last_run_at"):
+        return False
+    try:
+        last_run = datetime.fromisoformat(row["last_run_at"])
+    except (TypeError, ValueError):
+        return False
+    if last_run.tzinfo is None:
+        last_run = last_run.replace(tzinfo=timezone.utc)
+    return last_run.astimezone(timezone.utc) >= scheduled_at
+
+
+def admin_did_not_run_jobs(now=None, job_statuses=None):
+    """[job_name, ...] - every job that has not completed an attempt
+    for today's (or, for "industries", this week's) scheduled run,
+    more than _ADMIN_DID_NOT_RUN_GRACE_HOURS (2) past when it should
+    have started. A job not yet due today (or whose own switch is off,
+    for the two switch-gated entries) is never flagged - this is
+    "missing", never "early".
+
+    `now`/`job_statuses` (test seams): default to the real current UTC
+    time / a live admin_metrics_store.all_job_statuses() read for
+    every real caller (the Admin Dashboard page itself). Never raises -
+    returns [] if admin_metrics_store itself is unavailable."""
+    now = now or datetime.now(timezone.utc)
+    if job_statuses is None:
+        if admin_metrics_store is None:
+            return []
+        try:
+            job_statuses = admin_metrics_store.all_job_statuses()
+        except Exception:
+            return []
+    by_name = {r["job"]: r for r in job_statuses}
+    today = now.date()
+    flagged = []
+
+    for job_name, schedule_fn in _ADMIN_DID_NOT_RUN_DAILY_SCHEDULE.items():
+        hour, minute = schedule_fn()
+        scheduled_at = datetime(today.year, today.month, today.day, hour, minute, tzinfo=timezone.utc)
+        if now < scheduled_at + timedelta(hours=_ADMIN_DID_NOT_RUN_GRACE_HOURS):
+            continue
+        if not _admin_job_ran_at_or_after(by_name, job_name, scheduled_at):
+            flagged.append(job_name)
+
+    for job_name, (schedule_fn, is_live_fn) in _ADMIN_DID_NOT_RUN_SWITCH_GATED.items():
+        try:
+            if not is_live_fn():
+                continue
+        except Exception:
+            continue
+        hour, minute = schedule_fn()
+        scheduled_at = datetime(today.year, today.month, today.day, hour, minute, tzinfo=timezone.utc)
+        if now < scheduled_at + timedelta(hours=_ADMIN_DID_NOT_RUN_GRACE_HOURS):
+            continue
+        if not _admin_job_ran_at_or_after(by_name, job_name, scheduled_at):
+            flagged.append(job_name)
+
+    # "industries" - genuinely weekly (Saturday 23:00 UTC checkpoint,
+    # same as _industries_trigger_due() above) - flagged only once
+    # this week's own checkpoint is more than 2h in the past.
+    try:
+        import commodities_engine
+        checkpoint = commodities_engine._most_recent_saturday_2300_utc(now)
+        if now >= checkpoint + timedelta(hours=_ADMIN_DID_NOT_RUN_GRACE_HOURS):
+            if not _admin_job_ran_at_or_after(by_name, "industries", checkpoint):
+                flagged.append("industries")
+    except Exception:
+        pass
+
+    return flagged
+
+
 def interrupted_jobs_banner_items(state=None, now=None):
     """TASK 110 (Director-directed, urgent, 24 Dec 2026): Admin Dashboard
     banner data - one item per job that _mark_job_started() marked

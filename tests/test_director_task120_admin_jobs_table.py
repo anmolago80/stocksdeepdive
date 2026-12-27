@@ -72,6 +72,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -420,6 +421,113 @@ check("A4g: the table function includes PART A3's own sub-step rows in the SAME 
       "all_sub_step_results" in _table_fn_src)
 check("A4g: the table function shows an 'AI cost today' column",
       "AI cost today" in _table_fn_src)
+
+
+print()
+print("=" * 70)
+print('PART A5: "Did not run" (red) - 2h past each job\'s own scheduled time')
+print("=" * 70)
+import cyclical_gems_ai_engine
+import temp_setback_v2_ai_engine
+
+# Director's own clarification (27 Dec): commodities 02:00 UTC,
+# industries_ai 02:30 UTC, temp_setback_ai 01:45 UTC - verified these
+# match the real scheduler constants, not re-derived/hardcoded here.
+check("A5a: commodities' own scheduled hour (02:00 UTC) matches the Director's own clarification",
+      se._ADMIN_DID_NOT_RUN_DAILY_SCHEDULE["commodities"]() == (2, 0))
+check("A5a: industries_ai's own scheduled hour (02:30 UTC) matches the Director's own clarification",
+      se._ADMIN_DID_NOT_RUN_DAILY_SCHEDULE["industries_ai"]() == (2, 30))
+check("A5a: temp_setback_ai's own scheduled hour (01:45 UTC) matches the Director's own clarification",
+      se._ADMIN_DID_NOT_RUN_DAILY_SCHEDULE["temp_setback_ai"]() == (1, 45))
+
+_NOW_A5 = datetime(2026, 12, 27, 5, 0, 0, tzinfo=timezone.utc)  # well past every daily job's own 2h grace
+
+# -- A5b: a job due hours ago with NO job_status row at all -> flagged,
+#    AND still gets its own row in the rendered table (never silently
+#    missing). -----------------------------------------------------
+_flagged_b = se.admin_did_not_run_jobs(now=_NOW_A5, job_statuses=[])
+check("A5b: commodities (no row at all, 3h past its own 02:00 UTC) is flagged",
+      "commodities" in _flagged_b)
+
+# -- A5c: the SAME job, but with a job_status row recording TODAY's
+#    real completed attempt at/after its own scheduled hour -> not
+#    flagged, even though the run happened to be a "nothing due"
+#    clean ok (count/content never matters here, only the timestamp).
+_flagged_c = se.admin_did_not_run_jobs(now=_NOW_A5, job_statuses=[
+    {"job": "commodities", "last_run_at": "2026-12-27T02:00:05+00:00", "result": "ok", "detail": ""},
+])
+check("A5c: a real completed attempt recorded today at/after 02:00 UTC -> NOT flagged "
+      '("nothing due" tonight still counts as ran)',
+      "commodities" not in _flagged_c)
+
+# -- A5d: a STALE row from yesterday (job ran fine then, but hasn't
+#    run again today) -> still flagged - last night's success doesn't
+#    excuse tonight's silence. --------------------------------------
+_flagged_d = se.admin_did_not_run_jobs(now=_NOW_A5, job_statuses=[
+    {"job": "commodities", "last_run_at": "2026-12-26T02:00:05+00:00", "result": "ok", "detail": ""},
+])
+check("A5d: yesterday's run does not excuse today's silence - still flagged",
+      "commodities" in _flagged_d)
+
+# -- A5e: not yet due today (now is BEFORE its own scheduled hour +
+#    2h grace) -> never flagged, even with zero rows ever. ----------
+_not_yet_due = datetime(2026, 12, 27, 1, 0, 0, tzinfo=timezone.utc)  # before commodities' own 02:00+2h
+check("A5e: a job not yet 2h past its own scheduled time today -> never flagged",
+      "commodities" not in se.admin_did_not_run_jobs(now=_not_yet_due, job_statuses=[]))
+
+# -- A5f/g: the two switch-gated jobs are ONLY checked while their own
+#    LIVE switch is on (Director's own A5 text) - reusing each
+#    engine's own ai_live(), never a second env-var check. ----------
+with mock.patch.object(cyclical_gems_ai_engine, "ai_live", return_value=False):
+    check("A5f: cyclical_gems_ai with its switch OFF is never flagged, however overdue",
+          "cyclical_gems_ai" not in se.admin_did_not_run_jobs(now=_NOW_A5, job_statuses=[]))
+with mock.patch.object(cyclical_gems_ai_engine, "ai_live", return_value=True):
+    check("A5f: cyclical_gems_ai with its switch ON and no run today -> flagged",
+          "cyclical_gems_ai" in se.admin_did_not_run_jobs(now=_NOW_A5, job_statuses=[]))
+with mock.patch.object(temp_setback_v2_ai_engine, "ai_live", return_value=True):
+    check("A5g: temp_setback_v2_ai with its switch ON and no run today -> flagged",
+          "temp_setback_v2_ai" in se.admin_did_not_run_jobs(now=_NOW_A5, job_statuses=[]))
+
+# -- A5h: "industries" is genuinely WEEKLY (Saturday 23:00 UTC
+#    checkpoint, same as _industries_trigger_due() above) - the
+#    "scheduled time" to check against is always the most recent
+#    Saturday 23:00 UTC relative to `now`, so a completed run from
+#    that checkpoint keeps the job green for the WHOLE following
+#    week, not just briefly on Sunday morning.
+_mid_week = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)  # a Wednesday
+# The most recent Saturday-23:00-UTC checkpoint as of this Wednesday
+# is the PREVIOUS Saturday (Dec 19) - by definition already >2h in
+# the past relative to "now", so a job that has NEVER run at all is
+# correctly flagged even mid-week (it's been overdue since Sunday
+# morning). The real "not flagged" case is a job that DID complete
+# last Saturday's checkpoint - it stays green all week until the
+# NEXT Saturday's own checkpoint arrives.
+check("A5h: industries that never ran at all IS flagged, even mid-week "
+      "(overdue since last Sunday morning, not 'not due yet')",
+      "industries" in se.admin_did_not_run_jobs(now=_mid_week, job_statuses=[]))
+_industries_ran_last_saturday = [{"job": "industries", "last_run_at": "2026-12-19T23:00:10+00:00",
+                                   "result": "ok", "detail": ""}]
+check("A5h: industries that DID complete last Saturday's own checkpoint stays "
+      "NOT flagged all week, until the NEXT Saturday's checkpoint arrives",
+      "industries" not in se.admin_did_not_run_jobs(now=_mid_week, job_statuses=_industries_ran_last_saturday))
+_after_checkpoint = datetime(2026, 12, 27, 2, 0, 0, tzinfo=timezone.utc)  # Sunday, >2h past Sat 23:00 UTC
+check("A5h: industries IS flagged once this week's own Sat-23:00-UTC checkpoint is >2h past, with no run",
+      "industries" in se.admin_did_not_run_jobs(now=_after_checkpoint, job_statuses=[]))
+_industries_ran = [{"job": "industries", "last_run_at": "2026-12-26T23:00:10+00:00",
+                     "result": "ok", "detail": ""}]
+check("A5h: industries is NOT flagged once this week's checkpoint run is recorded",
+      "industries" not in se.admin_did_not_run_jobs(now=_after_checkpoint, job_statuses=_industries_ran))
+
+print()
+print("=" * 70)
+print("PART A5b: wired into the rendered table (owner sees red, nothing silently missing)")
+print("=" * 70)
+_a5_table_src = inspect.getsource(_app._render_admin_nightly_jobs_table)
+check("A5i: the table reads scheduler_engine.admin_did_not_run_jobs()",
+      "admin_did_not_run_jobs" in _a5_table_src)
+check("A5i: a flagged job with no job_status row at all still gets its own rendered row "
+      "(never silently absent)",
+      "_did_not_run - _seen_job_names" in _a5_table_src)
 
 
 print()
