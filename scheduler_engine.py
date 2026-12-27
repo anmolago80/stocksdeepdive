@@ -145,6 +145,7 @@ CONFIG (Railway environment variables, all optional):
 """
 
 import json
+import logging
 import os
 import queue
 import re
@@ -6500,6 +6501,27 @@ def start(log=print):
     with _scheduler_start_lock:
         if _scheduler_thread is not None and _scheduler_thread.is_alive():
             return _scheduler_thread
+        # TASK 121B PART B6 (Director-directed, urgent, 27 Dec 2026):
+        # streamlit.runtime.caching.cache_data_api logs "No runtime
+        # found, using MemoryCacheStorageManager" at WARNING every time
+        # an @st.cache_data-decorated function is called with no
+        # ScriptRunContext - which is every single call this background
+        # thread (_loop, started below) ever makes, by construction (a
+        # background thread never has one, in either process this
+        # function is called from - see this function's own docstring).
+        # Measured at ~47 of these per start (~1,178/week) with nothing
+        # actually wrong - raising just this one logger's level (same
+        # "logging.getLogger(name).setLevel(...)" convention server.py's
+        # own httpx-silencing fix already uses) drops them before they
+        # ever reach a handler, same scope as that fix: ONE named
+        # logger, nothing else - every other log line (incl. the app's
+        # own, and Streamlit's own OTHER framework messages) is
+        # unaffected. logging.Logger.setLevel() is process-wide, not
+        # per-thread, but that's exactly right here: a REAL Streamlit
+        # script run (which DOES have a ScriptRunContext) never hits
+        # this warning in the first place, so raising the level can
+        # never hide a genuine one.
+        logging.getLogger("streamlit.runtime.caching.cache_data_api").setLevel(logging.ERROR)
         _scheduler_thread = threading.Thread(
             target=_loop, args=(log,), daemon=True, name="sdd-scheduler")
         _scheduler_thread.start()
