@@ -68,6 +68,7 @@ Run: python3 tests/test_director_task120_admin_jobs_table.py
 import inspect
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -595,6 +596,49 @@ with mock.patch.object(cyclical_gems_ai_engine, "cost_this_month_usd",
 _a6_table_src = inspect.getsource(_app._render_admin_nightly_jobs_table)
 check("A6e: the table's own render reads both A6 warning sources",
       "_admin_stale_commodity_warnings" in _a6_table_src and "_admin_ai_cap_warnings" in _a6_table_src)
+
+
+print()
+print("=" * 70)
+print("PART A7: owner-only gating + 'nothing else in the admin panel changed'")
+print("=" * 70)
+
+# -- A7a: the table render has its OWN independent owner check (same
+#    defense-in-depth convention as every other extracted admin render
+#    helper in app.py) - a non-owner renders NOTHING, not an error. --
+with mock.patch.object(_app, "_is_owner_for_industries_admin", return_value=False), \
+     mock.patch.object(_app.st, "markdown") as _md_non_owner:
+    _app._render_admin_nightly_jobs_table()
+check("A7a: a non-owner calling the table render triggers NO st.markdown() at all",
+      _md_non_owner.call_count == 0)
+with mock.patch.object(_app, "_is_owner_for_industries_admin", return_value=True), \
+     mock.patch.object(_app, "admin_metrics_store"), \
+     mock.patch.object(_app, "_admin_stale_commodity_warnings", return_value=[]), \
+     mock.patch.object(_app, "_admin_ai_cap_warnings", return_value=[]), \
+     mock.patch.object(_app.st, "markdown") as _md_owner, \
+     mock.patch.object(_app.st, "container"), mock.patch.object(_app.st, "caption"), \
+     mock.patch.object(_app.st, "dataframe"):
+    _app.admin_metrics_store.all_job_statuses.return_value = []
+    _app.admin_metrics_store.all_sub_step_results.return_value = []
+    _app._render_admin_nightly_jobs_table()
+check("A7a: an owner calling the SAME function DOES render the table header",
+      any("Nightly jobs - last run" in str(c) for c in _md_owner.call_args_list))
+
+# -- A7b: "nothing else in the admin panel changes" - TASK 111's own
+#    dedicated test (every pre-existing section's header/render-call
+#    appears exactly once, 4 tabs in order, every widget key= survives
+#    byte-identical, no scoring-engine file touched) is the actual,
+#    direct check for this - run live here (not just "I reran it this
+#    session") so a FUTURE regression on this branch is caught too. --
+_task111_test_path = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "test_director_task111_admin_dashboard_tabs.py")
+_task111_result = subprocess.run(
+    [sys.executable, _task111_test_path], capture_output=True, text=True, timeout=120,
+    env={**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+         + "/tests/_network_stub"})
+check("A7b: TASK 111's own admin-dashboard-structure test still passes "
+      "(proves nothing else in the admin panel changed)",
+      _task111_result.returncode == 0)
 
 
 print()

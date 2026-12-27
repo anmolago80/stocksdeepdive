@@ -33858,7 +33858,16 @@ def _render_admin_nightly_jobs_table():
     200 sub-step rows (Support levels/Quality on sale/Near cutoff/ASX
     extension - previously no row of their own at all) folded into
     the SAME table, indented under "Top 200" so it's clear they ran
-    as part of that job, not as separate scheduled jobs."""
+    as part of that job, not as separate scheduled jobs.
+
+    TASK 120 PART A7: its OWN independent owner check, same defense-
+    in-depth convention every other extracted admin render helper in
+    this file already uses (e.g. _render_rescan_now_control()'s own
+    docstring: "a non-owner sees NOTHING here at all... no trace") -
+    never relies solely on page_admin_dashboard()'s own top-level
+    gate having already run."""
+    if not _is_owner_for_industries_admin():
+        return
     st.markdown("### Nightly jobs - last run")
     with st.container(border=True):
         try:
