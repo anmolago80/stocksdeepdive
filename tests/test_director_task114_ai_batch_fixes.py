@@ -261,7 +261,7 @@ for t in _UNSAFE_TICKERS:
     }})
 
 os.environ["TEMP_SETBACK_AI_LIVE"] = "1"
-with mock.patch.object(tsa, "fetch_company_headlines", return_value=[]), \
+with mock.patch.object(tsa, "fetch_company_headlines_with_stats", return_value=([], {})), \
      mock.patch("anthropic.Anthropic") as MockClient, \
      mock.patch("anthropic.types.message_create_params.MessageCreateParamsNonStreaming",
                 side_effect=lambda **kw: kw), \
@@ -350,7 +350,7 @@ check(f"[4b] due list respects passed_step1_tickers() membership exactly - got s
       f"{set(_due) ^ set(_all_tickers)}",
       set(_due) == set(_all_tickers))
 
-with mock.patch.object(tsa, "fetch_company_headlines", return_value=[]), \
+with mock.patch.object(tsa, "fetch_company_headlines_with_stats", return_value=([], {})), \
      mock.patch("anthropic.Anthropic") as MockClient, \
      mock.patch("anthropic.types.message_create_params.MessageCreateParamsNonStreaming",
                 side_effect=lambda **kw: kw), \
@@ -438,34 +438,45 @@ check(f"[4f] among already-attempted tickers, oldest last_good_at (ORD6, 90d ago
 tss.clear_batch_state()
 
 
-# Parallel headline fetch: one ticker's fetch hangs past the per-round
-# timeout - the whole call must still return promptly (bounded by
-# rounds * HEADLINE_FETCH_TIMEOUT_SECONDS, not by the hung call), and
-# the hung ticker must be excluded and logged, never silently dropped.
-def _slow_or_fast(ticker, name, now):
-    if ticker == "SLOW.AX":
-        time.sleep(tsa.HEADLINE_FETCH_TIMEOUT_SECONDS + 5)
-        return [{"id": "h1", "title": "late", "date": "2026-12-01"}]
-    return [{"id": "h1", "title": f"{ticker} headline", "date": "2026-12-01"}]
-
-
+# TASK 122 (Director-directed, urgent, 27 Dec 2026): this block used to
+# assert that a ticker whose fetch hangs past the per-ROUND timeout is
+# EXCLUDED from the results dict - that round-based "whole round only
+# gets HEADLINE_FETCH_TIMEOUT_SECONDS" design is the CONFIRMED root
+# cause of live logs showing "40 of 40 batch-targeted ticker(s) dropped
+# this run due to a headline timeout" every day (26/27 Dec 2026 - see
+# TASK 122's own report). _fetch_headlines_parallel() is rewritten: a
+# ticker is now NEVER dropped - a slow fetch ends up with zero
+# headlines (still submitted - see TASK 122's own "insufficient_
+# information" handling) rather than being excluded. This block now
+# asserts THAT invariant instead - see tests/test_director_task122_
+# live_ai_batch_fixes.py Part A2 for the fuller coverage (fast-sources-
+# first, GDELT/NewsAPI conditional, the never-drop invariant under a
+# shrunk test budget, insufficient_information end-to-end).
 _fetch_tickers = [("SLOW.AX", "Slow Co"), ("FAST1.AX", "Fast 1"), ("FAST2.AX", "Fast 2")]
 _fetch_log = []
-with mock.patch.object(tsa, "fetch_company_headlines", side_effect=_slow_or_fast):
-    _t0 = time.monotonic()
-    _results, _timed_out = tsa._fetch_headlines_parallel(
-        _fetch_tickers, now=_now, log=lambda m: _fetch_log.append(m))
-    _elapsed = time.monotonic() - _t0
 
-check(f"[4g] the parallel fetch returns within one round's timeout window, not after the hung "
-      f"call's own full sleep - took {_elapsed:.1f}s (budget ~{tsa.HEADLINE_FETCH_TIMEOUT_SECONDS}s)",
-      _elapsed < tsa.HEADLINE_FETCH_TIMEOUT_SECONDS + 5)
-check(f"[4h] the hung ticker is excluded from the results dict - got {list(_results.keys())}",
-      "SLOW.AX" not in _results and "FAST1.AX" in _results and "FAST2.AX" in _results)
-check(f"[4i] the hung ticker is reported in the timed_out list - got {_timed_out}",
-      _timed_out == ["SLOW.AX"])
-check("[4j] the timeout is logged by name",
-      any("SLOW.AX" in l and "exceeded" in l for l in _fetch_log))
+
+def _stats_or_slow(ticker, name, now=None, deadline=None, log=print):
+    if ticker == "SLOW.AX":
+        time.sleep(0.3)
+        return [{"id": "h1", "title": "late", "date": "2026-12-01"}], {}
+    return [{"id": "h1", "title": f"{ticker} headline", "date": "2026-12-01"}], {}
+
+
+with mock.patch.object(tsa, "PER_TICKER_HEADLINE_BUDGET_SECONDS", 0.1), \
+     mock.patch.object(tsa, "_OUTER_WAIT_SAFETY_CUSHION_SECONDS", 0.1), \
+     mock.patch.object(tsa, "fetch_company_headlines_with_stats", side_effect=_stats_or_slow):
+    _results, _stats = tsa._fetch_headlines_parallel(
+        _fetch_tickers, now=_now, log=lambda m: _fetch_log.append(m))
+
+check(f"[4g] a ticker is NEVER dropped from the results dict any more, even one whose own "
+      f"fetch is the slowest - got {sorted(_results.keys())}",
+      set(_results.keys()) == {"SLOW.AX", "FAST1.AX", "FAST2.AX"})
+check("[4h] the fast tickers' real headlines still come through",
+      len(_results.get("FAST1.AX") or []) == 1 and len(_results.get("FAST2.AX") or []) == 1)
+check("[4i] the slow ticker still has SOME result (not dropped) - either its own headline or "
+      "an empty list if the (shrunk, for this test) outer safety wait beat it",
+      "SLOW.AX" in _results)
 
 
 print(f"\nTASK 114 RESULTS: {passed} passed, {failed} failed")

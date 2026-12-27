@@ -271,6 +271,107 @@ def validate_source_ids(ai_output, allowed_source_ids):
     return True, None
 
 
+# ----------------------------------------------------------------------
+# TASK 122 (Director-directed, urgent, 27 Dec 2026) Part B - word-limit
+# fixes shared by commodities_engine.py and industries_ai_engine.py.
+#
+# Root cause confirmed by reading the code: neither module's prompt (nor
+# this module's own validate_commentary_shape() above/industries' own
+# _validate_explanation_shape()) ever TOLD the model the 80/40/12(/25 for
+# industries' universe_notes) word limits it is silently held to - the
+# model had no idea they existed, wrote naturally-long prose, and every
+# live batch result was thrown away wholesale ("0 ok, 22 failed" on
+# Commodities, 27 Dec 02:00 UTC - every single failure "what_changed
+# exceeds 40 words"). Fix, two parts:
+#   B1 (each caller's own prompt/schema): state a LOWER target than the
+#      hard limit in the prompt text itself (done in commodities_
+#      engine.py's/industries_ai_engine.py's own _SYSTEM_PROMPT/_user_
+#      prompt() - this module has no prompt of its own to edit).
+#   B2 (trim_text_to_word_limit() below): an ingest-time safety net for
+#      whatever still comes back over the HARD limit despite B1 - trims
+#      down to the last complete sentence that still fits, rather than
+#      rejecting outright, UNLESS the overage is too large (>25%) or no
+#      sentence boundary exists within the limit at all, in which case
+#      it's left unchanged for the caller's own existing shape validator
+#      to reject exactly as before.
+# ----------------------------------------------------------------------
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+TRIM_OVER_LIMIT_ALLOWED_PCT = 0.25
+
+
+def trim_text_to_word_limit(text, hard_limit):
+    """Returns (new_text, trimmed: bool, reject_reason: str or None).
+
+      - (text, False, None)        - already within `hard_limit` words;
+                                      nothing to do.
+      - (trimmed_text, True, None) - over by at most TRIM_OVER_LIMIT_
+                                      ALLOWED_PCT and a complete-sentence
+                                      boundary exists within the limit -
+                                      `trimmed_text` is that boundary's
+                                      text (itself <= hard_limit words).
+      - (text, False, "<reason>")  - over by more than that, or with no
+                                      complete-sentence boundary within
+                                      the limit at all - left UNCHANGED;
+                                      the caller's own shape validator
+                                      rejects it exactly as before, now
+                                      with this reason available to log.
+
+    Never mutates its argument, never raises. `hard_limit` is the
+    field's own HARD validator limit (e.g. 40 for what_changed) - never
+    the lower prompt-stated target (B1), which is only ever a hint to
+    the model, not itself enforced here."""
+    text = text or ""
+    words = text.split()
+    n = len(words)
+    if n <= hard_limit:
+        return text, False, None
+
+    over_pct = (n - hard_limit) / float(hard_limit)
+    if over_pct > TRIM_OVER_LIMIT_ALLOWED_PCT:
+        return text, False, (f"{n} words is {over_pct * 100:.0f}% over the {hard_limit}-word "
+                              f"limit (> {int(TRIM_OVER_LIMIT_ALLOWED_PCT * 100)}% - rejected, not trimmed)")
+
+    sentences = _SENTENCE_SPLIT_RE.split(text.strip())
+    kept, count = [], 0
+    for s in sentences:
+        s_words = len(s.split())
+        if count + s_words > hard_limit:
+            break
+        kept.append(s)
+        count += s_words
+    if not kept:
+        return text, False, (f"{n} words over the {hard_limit}-word limit with no complete "
+                              "sentence fitting within it - rejected, not trimmed")
+    return " ".join(kept), True, None
+
+
+_WORD_LIMIT_REJECTION_RE = re.compile(r"exceeds\s+\d+\s+words")
+
+
+def is_word_limit_rejection_error(error_text):
+    """True if `error_text` (one stored commodities_store/industries_
+    store refresh_runs row's own error string) is the "field exceeds
+    its hard word limit" rejection validate_commentary_shape()/
+    industries_ai_engine._validate_explanation_shape() raise (e.g.
+    "what_changed exceeds 40 words", "universe_notes[usa] exceeds 25
+    words"). Used by both features' own _retries_exhausted() to
+    exclude this failure class from the 7-day retry cap (TASK 122 Part
+    B3): a word-limit rejection is a prompt/validator-shape problem
+    this task's own B1/B2 fix now prevents going forward, never
+    evidence that the model's underlying facts/content were wrong -
+    so, unlike a genuinely different rejection reason, it should never
+    burn one of a commodity/industry's own limited weekly retry
+    attempts. Deliberately a wide substring/regex match with NO
+    deploy-cutoff date, unlike TASK 119's own schema-bug carve-out
+    (_attempt_predates_task114_fix(), commodities_engine.py/
+    industries_ai_engine.py) - a word-limit rejection is equally
+    "not a real content problem" whether it happened before or after
+    this fix deployed, so excluding every one of them, past or future,
+    is the correct policy, not a transitional one."""
+    return bool(_WORD_LIMIT_REJECTION_RE.search(error_text or ""))
+
+
 def validate_commentary(ai_output, allowed_numbers, allowed_source_ids):
     """The single entry point a caller should run on a freshly parsed
     AI JSON response before touching ANY of its fields. Runs all three

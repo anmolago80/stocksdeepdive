@@ -276,8 +276,12 @@ for i in range(5):
     _reset_ticker(t)
     _give_explanation(t, days_ago=31)  # group (d)
 
+# TASK 122 (27 Dec 2026): _fetch_headlines_parallel() now calls
+# fetch_company_headlines_with_stats() (to also collect per-source
+# stats), not fetch_company_headlines() directly - mock the new
+# internal call site so this test still exercises no real network.
 with mock.patch.object(ts, "latest_known_period_end", return_value=None), \
-     mock.patch.object(tsa, "fetch_company_headlines", return_value=[]), \
+     mock.patch.object(tsa, "fetch_company_headlines_with_stats", return_value=([], {})), \
      mock.patch("anthropic.Anthropic") as MockClient, \
      mock.patch("anthropic.types.message_create_params.MessageCreateParamsNonStreaming",
                 side_effect=lambda **kw: kw), \
@@ -316,8 +320,10 @@ for t in _cap_tickers:
 # uses for tickers no longer assessed, reused here to make the cap
 # count exact rather than fighting accumulated state from PARTs 2-3.
 tss.prune_checks_not_in(_cap_tickers)
+# TASK 122 (27 Dec 2026): same fetch_company_headlines_with_stats() mock
+# as PART 3 above.
 with mock.patch.object(ts, "latest_known_period_end", return_value=None), \
-     mock.patch.object(tsa, "fetch_company_headlines", return_value=[]), \
+     mock.patch.object(tsa, "fetch_company_headlines_with_stats", return_value=([], {})), \
      mock.patch("anthropic.Anthropic") as MockClient, \
      mock.patch("anthropic.types.message_create_params.MessageCreateParamsNonStreaming",
                 side_effect=lambda **kw: kw), \

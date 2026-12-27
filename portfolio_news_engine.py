@@ -41,10 +41,13 @@ run - same philosophy as the source app):
                  dependency.
 """
 
+import concurrent.futures
 import datetime as _dt
 import os
 import re
 import sqlite3
+import threading
+import time
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 
@@ -521,6 +524,212 @@ def _fetch_all_feeds(ticker, name, start_dt, end_dt=None):
         items += _fetch_google_news(q, region=region)
         items += _fetch_newsapi(q, from_dt=start_dt)
     return items
+
+
+# --------------------------------------------------------------------------- #
+# TASK 122 (Director-directed, urgent, 27 Dec 2026) Part A - a NEW, additive
+# headline-fetch orchestration used by temp_setback_ai_engine.py and
+# industries_ai_engine.py ONLY (see each module's own fast_headlines() call
+# site). _fetch_all_feeds() above, and every one of its own existing
+# callers, is left completely unchanged - this is a second, parallel
+# strategy built on the SAME individual fetchers (_fetch_yf_news/
+# _fetch_asx_announcements/_fetch_google_news/_fetch_gdelt/_fetch_newsapi),
+# never a new fetcher of its own, per CLAUDE.md's "reuse rather than
+# re-derive" precedent.
+#
+# Root cause this fixes (live logs, confirmed by reading the code): the
+# old design called up to 8 fetchers ONE AFTER ANOTHER per ticker/industry,
+# each with its own 10s HTTP timeout, inside a single outer round/loop
+# timeout far shorter than that worst case - so almost everything got
+# dropped, every run, in production (where it's sandbox has no network
+# access to test against). The fix: run the FAST sources in parallel with
+# a short per-source timeout, and only reach for the two slow/rate-limited
+# sources (GDELT, NewsAPI) when the fast sources didn't already return
+# enough - and cap the work those two can do globally across an entire
+# run, not per item, since GDELT's own published rate limit and NewsAPI's
+# free-tier daily cap are both PROCESS-wide limits, not per-ticker ones.
+# --------------------------------------------------------------------------- #
+
+FAST_SOURCE_TIMEOUT_SECONDS = 6
+MIN_HEADLINES_BEFORE_SLOW_SOURCES = 5
+
+# GDELT's own published rate limit: no more than one request every 5s.
+# Enforced with a single process-wide lock + last-call timestamp so EVERY
+# caller across EVERY ticker/industry in a run - however many threads are
+# fetching in parallel - is serialized onto this one global throttle,
+# never a per-caller copy of it (a per-caller lock would let N parallel
+# callers each make their own call every 5s, i.e. N requests/5s, not one).
+GDELT_MIN_INTERVAL_SECONDS = 5.0
+_gdelt_rate_lock = threading.Lock()
+_gdelt_last_call_monotonic = [0.0]
+
+# NewsAPI free tier: 100 requests/day. Kept well under that (80) so a
+# busy day never risks tipping the account into a 24h lockout; counted
+# per UTC calendar day, process-wide, and reset automatically on day
+# rollover. NOTE: this is an in-memory counter - it resets on every
+# process restart/redeploy, so it is a best-effort guard against bursts
+# within one run/day, not a hard guarantee across restarts; flagged in
+# TASK 122's own report.
+NEWSAPI_DAILY_CALL_CAP = 80
+_newsapi_call_lock = threading.Lock()
+_newsapi_call_state = {"date": None, "count": 0}
+
+
+def _gdelt_serialized(query, start_dt, end_dt=None, max_records=120):
+    """Calls _fetch_gdelt() but first waits, if needed, so this call
+    lands at least GDELT_MIN_INTERVAL_SECONDS after the last GDELT call
+    ANY thread in this process made - never call _fetch_gdelt() directly
+    from code that might run concurrently across many tickers/industries;
+    call this instead. Holds the lock for the full wait + the request
+    itself, which is the point: it fully serializes every GDELT call in
+    the process onto one queue, >=5s apart, exactly as GDELT asks."""
+    with _gdelt_rate_lock:
+        wait = GDELT_MIN_INTERVAL_SECONDS - (time.monotonic() - _gdelt_last_call_monotonic[0])
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            return _fetch_gdelt(query, start_dt, end_dt=end_dt, max_records=max_records)
+        finally:
+            _gdelt_last_call_monotonic[0] = time.monotonic()
+
+
+def _newsapi_budget_available():
+    """True and increments the counter iff today's NewsAPI call count is
+    still under NEWSAPI_DAILY_CALL_CAP - a caller that gets False back
+    must skip the NewsAPI call entirely for this item, not just log and
+    call it anyway."""
+    today = _now().date().isoformat()
+    with _newsapi_call_lock:
+        if _newsapi_call_state["date"] != today:
+            _newsapi_call_state["date"] = today
+            _newsapi_call_state["count"] = 0
+        if _newsapi_call_state["count"] >= NEWSAPI_DAILY_CALL_CAP:
+            return False
+        _newsapi_call_state["count"] += 1
+        return True
+
+
+def newsapi_calls_made_today():
+    """Read-only - today's NewsAPI call count so far, for admin/log
+    display (e.g. PART C's headline-fetch test panel)."""
+    today = _now().date().isoformat()
+    with _newsapi_call_lock:
+        return _newsapi_call_state["count"] if _newsapi_call_state["date"] == today else 0
+
+
+def _run_with_timeout(fn, timeout, stats, source_name):
+    """Runs `fn` (a zero-arg callable) in its own thread, bounded to
+    `timeout` seconds, recording {"calls", "timeouts", "seconds": [...]}
+    into stats[source_name]. Returns [] (never raises) on timeout or any
+    exception - same "a dead/slow source returns []" convention every
+    fetcher in this module already follows, just enforced here at the
+    orchestration level too, for sources whose own fetch function has no
+    timeout of its own (e.g. a single query takes several calls)."""
+    bucket = stats.setdefault(source_name, {"calls": 0, "timeouts": 0, "seconds": []})
+    bucket["calls"] += 1
+    start = time.monotonic()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(fn)
+    try:
+        result = future.result(timeout=timeout)
+        bucket["seconds"].append(time.monotonic() - start)
+        return result or []
+    except concurrent.futures.TimeoutError:
+        bucket["timeouts"] += 1
+        bucket["seconds"].append(time.monotonic() - start)
+        return []
+    except Exception:
+        bucket["seconds"].append(time.monotonic() - start)
+        return []
+    finally:
+        pool.shutdown(wait=False)
+
+
+def fast_headlines(ticker, name, start_dt, end_dt=None, deadline=None, is_asx=None, log=print):
+    """TASK 122 Part A1/A3 - headlines for ONE ticker or industry-style
+    item, fast sources first:
+      1. Yahoo news (only when `ticker` looks like a real stock ticker -
+         never called for an industry, which has no single ticker),
+         ASX announcements (only when the ticker is a ".AX" one, or
+         `is_asx` says so) and Google News (on `name`) run IN PARALLEL,
+         each individually bounded to FAST_SOURCE_TIMEOUT_SECONDS - one
+         slow/hung source can never block the other two.
+      2. GDELT is only called if step 1 returned fewer than MIN_
+         HEADLINES_BEFORE_SLOW_SOURCES headlines, as ONE query (`name`
+         only, never also a ticker root), via _gdelt_serialized() above
+         so it's globally rate-limited across the whole run.
+      3. NewsAPI is only called if STILL fewer than MIN_HEADLINES_
+         BEFORE_SLOW_SOURCES after GDELT, and only while
+         _newsapi_budget_available() says today's free-tier budget
+         isn't already used up (skipped, and logged, once it is).
+    `deadline`: an optional time.monotonic() timestamp - GDELT/NewsAPI
+    (step 2/3) are skipped entirely (logged) once this has passed, so a
+    caller's own overall per-item time budget is always respected; step
+    1's own fast sources run regardless (they're individually capped at
+    FAST_SOURCE_TIMEOUT_SECONDS already, so they can never blow a
+    reasonable budget on their own).
+    Returns (items, stats) - `stats` is {source_name: {"calls",
+    "timeouts", "seconds": [...]}} for PART A4's own structured per-run
+    logging; never raises."""
+    end_dt = end_dt or _now()
+    stats = {}
+    is_asx_ticker = is_asx if is_asx is not None else bool(ticker and ticker.upper().endswith(".AX"))
+    region = "AU" if is_asx_ticker else "US"
+
+    fast_jobs = []
+    if ticker:
+        fast_jobs.append(("yfinance", lambda: _fetch_yf_news(ticker)))
+    if ticker and is_asx_ticker:
+        fast_jobs.append(("asx", lambda: _fetch_asx_announcements(ticker)))
+    if name:
+        fast_jobs.append(("googlenews", lambda: _fetch_google_news(name, region=region)))
+
+    items = []
+    if fast_jobs:
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(fast_jobs))
+        try:
+            future_to_source = {
+                pool.submit(_run_with_timeout, fn, FAST_SOURCE_TIMEOUT_SECONDS, stats, source_name): source_name
+                for source_name, fn in fast_jobs
+            }
+            # Each _run_with_timeout() call is already individually bounded
+            # to FAST_SOURCE_TIMEOUT_SECONDS, so waiting for all of them can
+            # never exceed that (plus a small cushion for scheduling) -
+            # never a reason by itself to drop a result.
+            done, _ = concurrent.futures.wait(future_to_source, timeout=FAST_SOURCE_TIMEOUT_SECONDS + 2)
+            for future in done:
+                try:
+                    items.extend(future.result() or [])
+                except Exception:
+                    pass
+        finally:
+            pool.shutdown(wait=False)
+
+    if len(items) < MIN_HEADLINES_BEFORE_SLOW_SOURCES:
+        if deadline is not None and time.monotonic() > deadline:
+            log(f"[portfolio_news_engine] {name or ticker}: budget exhausted - skipping GDELT")
+        else:
+            gdelt_items = _run_with_timeout(
+                lambda: _gdelt_serialized(name or ticker, start_dt, end_dt, max_records=150),
+                FAST_SOURCE_TIMEOUT_SECONDS + GDELT_MIN_INTERVAL_SECONDS + 10,
+                stats, "gdelt",
+            )
+            items.extend(gdelt_items)
+
+    if len(items) < MIN_HEADLINES_BEFORE_SLOW_SOURCES:
+        if deadline is not None and time.monotonic() > deadline:
+            log(f"[portfolio_news_engine] {name or ticker}: budget exhausted - skipping NewsAPI")
+        elif not _newsapi_budget_available():
+            log(f"[portfolio_news_engine] {name or ticker}: NewsAPI daily cap "
+                f"({NEWSAPI_DAILY_CALL_CAP}/day) reached - skipping")
+        else:
+            newsapi_items = _run_with_timeout(
+                lambda: _fetch_newsapi(name or ticker, from_dt=start_dt),
+                FAST_SOURCE_TIMEOUT_SECONDS, stats, "newsapi",
+            )
+            items.extend(newsapi_items)
+
+    return items, stats
 
 
 # --------------------------------------------------------------------------- #

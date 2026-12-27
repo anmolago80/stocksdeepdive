@@ -186,6 +186,14 @@ _known_later_new_keys = {
     'key="admin_tsv2_tickers_input"', 'key="admin_tsv2_as_of_input"',
     'key="admin_tsv2_estimate_btn"', 'key="admin_tsv2_confirm_btn"',  # TASK 115B
     'key="admin_cg_tickers_input"', 'key="admin_cg_as_of_input"', 'key="admin_cg_run_btn"',  # TASK 116
+    # TASK 122 (Director-directed, urgent, 27 Dec 2026, Part C): the new
+    # "Live AI batch checks" admin panel's own widget keys - legitimate
+    # NEW key= values, same reasoning as TASK 115B/116's own additions
+    # above.
+    'key="_t122_hft_feature"', 'key="_t122_hft_button"',
+    'key="_t122_run_ts"', 'key="_t122_run_comm"', 'key="_t122_run_ind"',
+    'key="_t122_collect_ts"', 'key="_t122_collect_comm"', 'key="_t122_collect_ind"',
+    'key="_t122_ind_test_picker"', 'key="_t122_ind_test_button"',
 }
 check("[4b] the only NEW key= are the tab selector's own ('admin_dashboard_tab') "
       "plus any known later addition - "

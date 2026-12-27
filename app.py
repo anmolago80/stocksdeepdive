@@ -35574,6 +35574,286 @@ def _temporary_setback_admin_summary_text(result):
     return "\n".join(lines)
 
 
+# ----------------------------------------------------------------------
+# TASK 122 (Director-directed, urgent, 27 Dec 2026) Part C - owner-only
+# live-check admin tools for Temporary setback Step 2 / Commodities /
+# Industries, all using the SAME underlying submit/poll/fetch code, caps
+# and cost limits as the real nightly jobs - never a separate/parallel
+# code path. Follows the house style every admin panel above already
+# uses (owner-gating, "last run" session-state display, the _*_admin_
+# refusal_reason() convention).
+# ----------------------------------------------------------------------
+
+def _task122_live_check_refusal_reason():
+    """None if a live-check admin tool (headline fetch test / run now /
+    collect now) may run right now; otherwise a short, owner-facing
+    string naming why. Blocks on the SAME nightly-scan-lock check every
+    other admin refusal-reason helper above already uses (see
+    _commodities_admin_refusal_reason()'s own docstring) PLUS the
+    Director's own explicit 19:30-03:00 UTC "nothing may restart the
+    service" window, since these tools make a real network/AI call the
+    owner doesn't want interrupted by a mid-call restart."""
+    try:
+        import scheduler_engine
+        import time as _time
+        payload = scheduler_engine._read_lock_payload(
+            scheduler_engine._lock_path(admin_data_audit.NIGHTLY_LOCK_JOB_NAME)
+        )
+        if payload is not None:
+            age = _time.time() - payload.get("heartbeat", 0)
+            if age < scheduler_engine._JOB_LOCK_HEARTBEAT_STALE_SECONDS:
+                return "A nightly scan lock is currently held (fresh heartbeat) - refusing to run. Try again shortly."
+    except Exception:
+        pass
+    now_utc = datetime.now(timezone.utc)
+    minutes = now_utc.hour * 60 + now_utc.minute
+    if minutes >= 19 * 60 + 30 or minutes < 3 * 60:
+        return (f"It's currently within the 19:30-03:00 UTC no-restart window (now "
+                f"{now_utc.strftime('%H:%M')} UTC) - refusing to run. Try again after 03:00 UTC.")
+    return None
+
+
+def _run_task122_headline_fetch_test(feature):
+    """PART C1 - runs the REAL headline-fetch code (temp_setback_ai_
+    engine.fetch_company_headlines_with_stats() / industries_ai_engine.
+    fetch_industry_headlines_with_stats(), the SAME functions the real
+    nightly batch submit path uses) for today's actual targets, WITHOUT
+    making any AI call. `feature`: "temp_setback" or "industries".
+    Fetches every target IN PARALLEL (same worker-count constants the
+    real nightly job uses), timing each one individually. Returns
+    {"rows": [{"item", "seconds", "headline_count", "sources"}, ...],
+    "source_stats": {...}, "summary": "X of Y have headlines, none
+    dropped, slowest Zs", "run_at_utc": "..."}."""
+    import concurrent.futures
+    import time as _time
+    run_at = datetime.now(timezone.utc)
+    rows = []
+    agg_stats = {}
+
+    if feature == "temp_setback":
+        import temp_setback_ai_engine as tsae
+        import temp_setback_store
+        groups = tsae._refresh_classification(now=run_at)
+        ordered_due = groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+        run_tickers = ordered_due[:tsae.MAX_COMPANIES_PER_RUN]
+        universe = temp_setback_store.get_universe()
+        items = [(t, (universe.get(t) or {}).get("company_name") or t) for t in run_tickers]
+        max_workers = tsae.MAX_HEADLINE_FETCH_WORKERS
+        deadline = _time.monotonic() + tsae.PER_TICKER_HEADLINE_BUDGET_SECONDS
+
+        def _fetch_one(ticker, name):
+            t0 = _time.monotonic()
+            headlines, stats = tsae.fetch_company_headlines_with_stats(
+                ticker, name, now=run_at, deadline=deadline)
+            return ticker, headlines, stats, _time.monotonic() - t0
+    else:
+        import industries_ai_engine as iae
+        items = [(k, k) for k in industries_config.INDUSTRIES_BY_KEY if iae.refresh_trigger(k, now=run_at)]
+        max_workers = iae.MAX_INDUSTRY_HEADLINE_FETCH_WORKERS
+        deadline = _time.monotonic() + iae.INDUSTRY_BATCH_HEADLINE_DEADLINE_SECONDS
+
+        def _fetch_one(key, _name):
+            t0 = _time.monotonic()
+            headlines, stats = iae.fetch_industry_headlines_with_stats(
+                key, now=run_at, deadline=deadline)
+            return key, headlines, stats, _time.monotonic() - t0
+
+    if items:
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
+        try:
+            futures = [pool.submit(_fetch_one, item, name) for item, name in items]
+            for future in concurrent.futures.as_completed(futures, timeout=None):
+                item_key, headlines, stats, elapsed = future.result()
+                if feature == "temp_setback":
+                    tsae._merge_source_stats(agg_stats, stats)
+                else:
+                    iae._merge_source_stats(agg_stats, stats)
+                rows.append({"item": item_key, "seconds": elapsed,
+                             "headline_count": len(headlines), "sources": sorted(stats.keys())})
+        finally:
+            pool.shutdown(wait=False)
+
+    with_headlines = sum(1 for r in rows if r["headline_count"] > 0)
+    slowest = max((r["seconds"] for r in rows), default=0.0)
+    # "none dropped" is structurally true here - this test (like the
+    # real PART A2 fetch itself) never drops an item from its own
+    # results; it's stated explicitly in the summary line per the
+    # Director's own exact wording so the owner sees it confirmed, not
+    # just assumed.
+    summary = f"{with_headlines} of {len(rows)} have headlines, none dropped, slowest {slowest:.1f}s"
+    return {"rows": sorted(rows, key=lambda r: r["seconds"], reverse=True), "source_stats": agg_stats,
+            "summary": summary, "run_at_utc": run_at.strftime("%Y-%m-%d %H:%M:%S")}
+
+
+def _render_task122_live_check_admin_panel():
+    """Owner-only "Live AI batch checks" admin section (TASK 122,
+    Director-directed, urgent, 27 Dec 2026, Part C): PART C1's headline-
+    fetch test (no AI call), PART C2's 3 "Run now" buttons (the SAME
+    submit function the nightly job calls) and PART C3's "Collect AI
+    batch results now" for all three features (the SAME ingest code the
+    nightly job uses), plus PART C4's Industries admin AI test (owner
+    picks 1-3 industries). Refuses while a nightly scan lock is held or
+    during the 19:30-03:00 UTC no-restart window (_task122_live_check_
+    refusal_reason() above) - every button below re-checks this live,
+    not just once at the top of the panel."""
+    if not _is_owner_for_industries_admin():
+        return
+    import commodities_engine
+    import industries_ai_engine
+    import temp_setback_ai_engine
+
+    st.markdown("### Live AI batch checks (Temporary setback / Commodities / Industries)")
+    st.caption(
+        "Owner-only, on demand. Uses the exact same submit/ingest code, caps and cost "
+        "limits as the real nightly jobs. Refuses while a nightly scan lock is held or "
+        "during the 19:30-03:00 UTC no-restart window."
+    )
+    _t122_reason = _task122_live_check_refusal_reason()
+    if _t122_reason:
+        st.warning(_t122_reason)
+
+    st.markdown("#### C1. Headline fetch test (no AI call)")
+    _t122_feature = st.selectbox("Feature", ["Temporary setback", "Industries"], key="_t122_hft_feature")
+    if st.button("Run headline fetch test", key="_t122_hft_button"):
+        if _task122_live_check_refusal_reason():
+            st.warning(_task122_live_check_refusal_reason())
+        else:
+            feature_key = "temp_setback" if _t122_feature == "Temporary setback" else "industries"
+            with st.spinner("Fetching real headlines (no AI call)..."):
+                st.session_state["_t122_hft_result"] = _run_task122_headline_fetch_test(feature_key)
+    _t122_hft_result = st.session_state.get("_t122_hft_result")
+    if _t122_hft_result:
+        st.caption(f"Last run: {_t122_hft_result['run_at_utc']} UTC")
+        st.markdown(f"**{_t122_hft_result['summary']}**")
+        for source_name, bucket in sorted(_t122_hft_result["source_stats"].items()):
+            seconds = bucket.get("seconds") or []
+            avg = sum(seconds) / len(seconds) if seconds else 0.0
+            st.write(f"- {source_name}: {bucket.get('calls', 0)} calls, "
+                     f"{bucket.get('timeouts', 0)} timeouts, avg {avg:.1f}s")
+        st.dataframe(_t122_hft_result["rows"])
+
+    st.markdown("#### C2. Run now")
+    _t122_run_col1, _t122_run_col2, _t122_run_col3 = st.columns(3)
+    with _t122_run_col1:
+        if st.button("Run Temporary setback Step 2 now", key="_t122_run_ts"):
+            _reason = _task122_live_check_refusal_reason()
+            if _reason:
+                st.warning(_reason)
+            else:
+                with st.spinner("Submitting Temporary setback Step 2 batch..."):
+                    _log_lines = []
+                    batch_id = temp_setback_ai_engine.submit_temp_setback_batch(log=_log_lines.append)
+                st.session_state["_t122_run_ts_result"] = {"batch_id": batch_id, "log": _log_lines}
+    with _t122_run_col2:
+        if st.button("Run Commodities refresh now", key="_t122_run_comm"):
+            _reason = _task122_live_check_refusal_reason()
+            if _reason:
+                st.warning(_reason)
+            else:
+                with st.spinner("Submitting Commodities batch..."):
+                    _log_lines = []
+                    batch_id = commodities_engine.submit_commodities_batch(log=_log_lines.append)
+                st.session_state["_t122_run_comm_result"] = {"batch_id": batch_id, "log": _log_lines}
+    with _t122_run_col3:
+        if st.button("Run Industries refresh now", key="_t122_run_ind"):
+            _reason = _task122_live_check_refusal_reason()
+            if _reason:
+                st.warning(_reason)
+            else:
+                with st.spinner("Submitting Industries batch..."):
+                    _log_lines = []
+                    batch_id = industries_ai_engine.submit_industries_batch(log=_log_lines.append)
+                st.session_state["_t122_run_ind_result"] = {"batch_id": batch_id, "log": _log_lines}
+    for _key, _label in (("_t122_run_ts_result", "Temporary setback"),
+                          ("_t122_run_comm_result", "Commodities"),
+                          ("_t122_run_ind_result", "Industries")):
+        _result = st.session_state.get(_key)
+        if _result:
+            st.caption(f"{_label}: batch_id={_result['batch_id']}")
+            for line in _result["log"]:
+                st.text(line)
+
+    st.markdown("#### C3. Collect AI batch results now")
+    _t122_collect_col1, _t122_collect_col2, _t122_collect_col3 = st.columns(3)
+    with _t122_collect_col1:
+        if st.button("Collect Temporary setback results now", key="_t122_collect_ts"):
+            _reason = _task122_live_check_refusal_reason()
+            if _reason:
+                st.warning(_reason)
+            else:
+                with st.spinner("Polling/ingesting Temporary setback batch..."):
+                    _log_lines = []
+                    outcome = temp_setback_ai_engine.poll_and_ingest_temp_setback_batch(log=_log_lines.append)
+                st.session_state["_t122_collect_ts_result"] = {"outcome": outcome, "log": _log_lines}
+    with _t122_collect_col2:
+        if st.button("Collect Commodities results now", key="_t122_collect_comm"):
+            _reason = _task122_live_check_refusal_reason()
+            if _reason:
+                st.warning(_reason)
+            else:
+                with st.spinner("Polling/ingesting Commodities batch..."):
+                    _log_lines = []
+                    outcome = commodities_engine.poll_and_ingest_commodities_batch(log=_log_lines.append)
+                st.session_state["_t122_collect_comm_result"] = {"outcome": outcome, "log": _log_lines}
+    with _t122_collect_col3:
+        if st.button("Collect Industries results now", key="_t122_collect_ind"):
+            _reason = _task122_live_check_refusal_reason()
+            if _reason:
+                st.warning(_reason)
+            else:
+                with st.spinner("Polling/ingesting Industries batch..."):
+                    _log_lines = []
+                    outcome = industries_ai_engine.poll_and_ingest_industries_batch(log=_log_lines.append)
+                st.session_state["_t122_collect_ind_result"] = {"outcome": outcome, "log": _log_lines}
+    for _key, _label in (("_t122_collect_ts_result", "Temporary setback"),
+                          ("_t122_collect_comm_result", "Commodities"),
+                          ("_t122_collect_ind_result", "Industries")):
+        _result = st.session_state.get(_key)
+        if _result:
+            outcome = _result["outcome"] or {}
+            ok_count = len(outcome.get("ingested") or [])
+            failed = outcome.get("failed") or []
+            st.caption(f"{_label}: {ok_count} ok, {len(failed)} failed"
+                       + (f" - first failure: {failed[0]}" if failed else ""))
+            for line in _result["log"]:
+                st.text(line)
+
+    st.markdown("#### C4. Industries admin AI test (pick 1-3 industries)")
+    _t122_industry_options = sorted(industries_config.INDUSTRIES_BY_KEY.keys())
+    _t122_picked = st.multiselect("Industries (1-3)", _t122_industry_options,
+                                   max_selections=3, key="_t122_ind_test_picker")
+    if st.button("Run industries AI test on picked industries", key="_t122_ind_test_button"):
+        if not _t122_picked:
+            st.warning("Pick at least 1 industry.")
+        else:
+            _reason = _task122_live_check_refusal_reason()
+            if _reason:
+                st.warning(_reason)
+            else:
+                with st.spinner("Running real AI call(s) for the picked industries..."):
+                    _results = {}
+                    for _key in _t122_picked:
+                        try:
+                            _results[_key] = industries_ai_engine.run_industry_refresh(_key)
+                        except Exception as e:
+                            _results[_key] = {"ok": False, "error": str(e)}
+                st.session_state["_t122_ind_test_result"] = {
+                    "results": _results, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                }
+    _t122_ind_test_result = st.session_state.get("_t122_ind_test_result")
+    if _t122_ind_test_result:
+        st.caption(f"Last run: {_t122_ind_test_result['run_at_utc']} UTC")
+        for _key, _res in _t122_ind_test_result["results"].items():
+            _passed = bool(_res.get("ok"))
+            _cost = _res.get("cost_usd")
+            st.write(f"**{_key}**: {'PASSED' if _passed else 'FAILED'} the same validator the "
+                     f"nightly ingest uses" + (f" (cost ${_cost:.4f})" if _cost is not None else ""))
+            if _passed:
+                st.write("Driver changes: " + ("; ".join(_res.get("driver_log") or []) or "none"))
+            else:
+                st.write(f"Reason: {_res.get('error')}")
+
+
 def _render_temporary_setback_admin_test_panel():
     """Owner-only "Temporary setback check" admin section (TASK 108A,
     Director-directed): a read-only screen for "is this a temporarily
@@ -40076,6 +40356,13 @@ def page_admin_dashboard():
         # 2026, standing admin-test-before-public rule) - see _render_
         # industries_admin_test_panel()'s own docstring.
         _render_industries_admin_test_panel()
+
+        # --- TASK 122 live AI batch checks (Director-directed, urgent,
+        # 27 Dec 2026, Part C) - see _render_task122_live_check_admin_
+        # panel()'s own docstring. Purely additive next to the panels
+        # above, which it never touches.
+        st.markdown("---")
+        _render_task122_live_check_admin_panel()
 
         st.markdown("---")
         st.markdown("#### Settings")
