@@ -406,6 +406,11 @@ REBUILDABLE_TABLES = [
     "health_policy_dataset_cache",
     "insider_fetch_log", "insider_filings",
     "job_status",
+    # TASK 120 PART A3 (27 Dec 2026) - admin_metrics_store.py's Top 200
+    # sub-step rows (support_levels/quality_on_sale/near_cutoff/top200_
+    # pool/asx_extension), same "latest status snapshot, not history"
+    # shape as job_status right above - every nightly run overwrites it.
+    "top100_substep_status",
     "news_events", "news_fetch_log",
     "newsletter_ip_sends", "newsletter_sends",
     "quote_rejections",

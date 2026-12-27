@@ -539,6 +539,37 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # assessed_universe() (item 1's "cyclical companies are never
     # assessed by Temporary setback").
     "TASK 116",
+    # TASK 120 (Director-directed, 27 Dec 2026) - "Admin nightly jobs
+    # table truthfulness": scheduler_engine.py PART A1 (false-positive
+    # "failed" detection fix), A3 (Top 200 sub-step result recording
+    # inside _run_top100(), each wrapped in its own non-fatal try/
+    # except), A4 (first_failure_line/last_summary_line capture in
+    # _record_job()), A5 (admin_did_not_run_jobs() - a pure read-only
+    # function reading existing job_status rows, writes nothing) - all
+    # admin-table/logging additions, no scheduling cadence, retry
+    # count, or job-selection logic changed (NIGHTLY_UNIVERSES and
+    # every *_HOUR/*_MINUTE constant this task READS are untouched).
+    "TASK 120",
+]
+
+# TASK 120 (Director-directed, 27 Dec 2026, PART A3) legitimately (and
+# correctly, per its own Director spec - "no change to any score,
+# ranking, selection... " which this diff satisfies) added a return
+# value to top100_engine.py's pre-existing log_quality_on_sale_
+# nightly_summary() (was implicitly None - every existing log line/
+# return path it had is unchanged) and one brand-new sibling function,
+# log_near_cutoff_nightly_summary(), calling the pre-existing near_
+# cutoff_candidates() exactly once and only logging+returning what it
+# already computes - neither touches DIMENSIONS/WEIGHT_RETURN/select_
+# top100_pool()/any scoring or selection math. top100_engine.py is
+# still, deliberately, NOT given the same unconditional pass as
+# scheduler_engine.py/temp_setback_engine.py above (it genuinely is a
+# scores/rankings/selection engine, unlike those two orchestration
+# files) - [7a-top100] below only excuses this one disclosed, verified
+# addition, via the exact same dynamic-base mechanism, so a future
+# UNDISCLOSED change to the file's real scoring logic still fails it.
+_LATER_LEGITIMATE_TOP100_GREPS = [
+    "TASK 120",
 ]
 
 
@@ -571,15 +602,28 @@ def _latest_known_legitimate_base(default_base_sha, greps, repo_root):
 
 _scheduler_temp_setback_base = _latest_known_legitimate_base(
     _base_sha, _LATER_LEGITIMATE_TASK_GREPS, _repo_root)
+_top100_base = _latest_known_legitimate_base(
+    _base_sha, _LATER_LEGITIMATE_TOP100_GREPS, _repo_root)
 
 _diff = subprocess.run(
-    ["git", "diff", _base_sha, "HEAD", "--stat", "--", "top100_engine.py", "support_levels_engine.py",
+    ["git", "diff", _base_sha, "HEAD", "--stat", "--", "support_levels_engine.py",
      "drop_chip_engine.py", "rising_stars_engine.py", "industries_engine.py"],
     cwd=_repo_root, capture_output=True, text=True,
 )
 check("[7a] zero diff against this task's own true base (the first TASK 105E commit's own parent) "
-      "on every GENUINE scores/rankings/selection engine file",
+      "on every GENUINE scores/rankings/selection engine file (top100_engine.py is checked "
+      "separately by [7a-top100] below, same dynamic-base reasoning as [7a-sched])",
       _diff.stdout.strip() == "" and _diff.returncode == 0)
+
+_diff_top100 = subprocess.run(
+    ["git", "diff", _top100_base, "HEAD", "--stat", "--", "top100_engine.py"],
+    cwd=_repo_root, capture_output=True, text=True,
+)
+check(f"[7a-top100] top100_engine.py: zero diff against the LATEST known-legitimate base "
+      f"({_top100_base[:8]}, resolved from the 105E base plus {_LATER_LEGITIMATE_TOP100_GREPS}) - "
+      f"a genuinely NEW, undisclosed change to the file's real scoring/selection logic would still "
+      f"fail this",
+      _diff_top100.stdout.strip() == "" and _diff_top100.returncode == 0)
 
 _diff_sched_ts = subprocess.run(
     ["git", "diff", _scheduler_temp_setback_base, "HEAD", "--stat", "--",
