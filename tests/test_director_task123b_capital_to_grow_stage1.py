@@ -1,20 +1,31 @@
 """
 TASK 123B Stage 1 (Director-directed, owner-approved spec, 28 Dec
-2026 - REPLACES an earlier same-day spec) - "Capital to grow" line
-(Buffett's See's Candy test): how much new capital each extra $1 of
-sales needed. CHECK ONLY - added to the existing card_extras_engine.py
-+ the existing owner-only "Card extras check" admin panel. Zero edits
-to any existing card, scoring, scheduler, or Deep Dive code.
+2026 - REPLACES all earlier same-day text) - "Capital to grow" +
+"Payback" lines (Buffett's See's Candy test). CHECK ONLY - added to
+the existing card_extras_engine.py + the existing owner-only "Card
+extras check" admin panel. Zero edits to any existing card, scoring,
+scheduler, or Deep Dive code.
 
-Net tangible operating assets (NTA) = net PP&E + inventory + accounts
-receivable - accounts payable. Main figure = (NTA latest - NTA
-earliest) / (revenue latest - revenue earliest) over the last 5 fiscal
-years on file (earliest/latest must be >=3 years apart). Bands: Very
-low <15c | Low 15-50c | Medium 50c-$1.00 | High >$1.00. Half figures
-(earliest->middle, middle->latest) drive the "getting heavier/lighter"
-trend note. Not measurable: banks/insurers (financials_classifier,
-same as moat_engine), revenue flat/down, fewer than 3 years apart, or
-any of the 4 balance-sheet items missing.
+Part A - Capital to grow: net tangible operating assets (NTA) = net
+PP&E + inventory + accounts receivable - accounts payable. Main
+figure = (NTA latest - NTA earliest) / (revenue latest - revenue
+earliest) over the last 5 fiscal years on file (earliest/latest must
+be >=3 years apart). Bands: Very low <15c | Low 15-50c | Medium 50c-
+$1.00 | High >$1.00. Half figures (earliest->middle, middle->latest)
+drive the "getting heavier/lighter" trend note. Not measurable: banks/
+insurers (financials_classifier, same as moat_engine), revenue flat/
+down, fewer than 3 years apart, or any of the 4 balance-sheet items
+missing.
+
+Part B - Payback (new): payback years = (NTA latest - NTA earliest) /
+(operating profit latest - operating profit earliest), using the SAME
+earliest/latest FY as Part A - never check_operating_leverage()'s own
+low/high-REVENUE year selection, which can differ; that function
+stays unchanged. Bands: Very fast <1yr | Fast 1-3 | Moderate 3-5 |
+Slow 5-10 | Poor >10. Operating profit fell/flat while sales rose:
+"Not paying back". NTA fell while profit rose: "Very fast - growth
+released capital". Not measurable whenever Part A isn't, or operating
+profit is missing.
 
 Run: python3 tests/test_director_task123b_capital_to_grow_stage1.py
 """
@@ -349,6 +360,182 @@ check("N1: check_company() includes a capital_to_grow key",
       "capital_to_grow" in _combined and _combined["capital_to_grow"]["band"] == cee.CAPITAL_VERY_LOW)
 check("N2: check_company() still returns insider/fixed_costs/error unchanged in shape",
       set(_combined.keys()) == {"ticker", "insider", "fixed_costs", "capital_to_grow", "error"})
+check("N3: check_capital_to_grow()'s own 'payback' sub-dict is always present",
+      "payback" in _combined["capital_to_grow"])
+
+
+print()
+print("PART O: bakery fixture - sales 100->150, profit 10->25, NTA 40->60 "
+      "-> capital 40c Low, payback 1.3 Fast")
+
+_bakery_income = [{"Total Revenue": 100.0, "Operating Income": 10.0},
+                   {"Total Revenue": 150.0, "Operating Income": 25.0}]
+_bakery_balance = [
+    {"Net PPE": 40.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 60.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_bakery_bundle = _bundle(_bakery_income, _bakery_balance, cols=["2020-12-31", "2024-12-31"])
+_r = cee.check_capital_to_grow("BAKERY", as_of_date=_AS_OF, bundle=_bakery_bundle)
+check("O1: bakery -> capital band Low, ~40c", _r["band"] == cee.CAPITAL_LOW and abs(_r["main_cents"] - 40.0) < 0.1)
+check("O2: bakery -> payback ~1.3 years, band Fast",
+      _r["payback"]["band"] == cee.PAYBACK_FAST and abs(_r["payback"]["years"] - 1.3) < 0.05)
+check("O3: bakery -> payback reason carries the years figure",
+      "1.3 years" in _r["payback"]["reason"])
+
+
+print()
+print("PART P: payback band boundaries - 0.99/1/3/5/10 years")
+
+
+def _payback_ratio_fixture(years_target):
+    # NTA delta chosen so (NTA_latest - NTA_earliest) / 10 == years_target,
+    # with operating profit delta fixed at 10 (earliest 10 -> latest 20).
+    delta = years_target * 10.0
+    income = [{"Total Revenue": 100.0, "Operating Income": 10.0},
+              {"Total Revenue": 200.0, "Operating Income": 20.0}]
+    balance = [
+        {"Net PPE": 50.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+         "Goodwill And Other Intangible Assets": 0.0},
+        {"Net PPE": 50.0 + delta, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+         "Goodwill And Other Intangible Assets": 0.0},
+    ]
+    return _bundle(income, balance, cols=["2020-12-31", "2024-12-31"])
+
+
+for years, expected_band, label in [
+    (0.99, cee.PAYBACK_VERY_FAST, "P1: 0.99yr -> Very fast"),
+    (1.0, cee.PAYBACK_FAST, "P2: exactly 1yr -> Fast"),
+    (3.0, cee.PAYBACK_MODERATE, "P3: exactly 3yr -> Moderate"),
+    (5.0, cee.PAYBACK_SLOW, "P4: exactly 5yr -> Slow"),
+    (10.0, cee.PAYBACK_POOR, "P5: exactly 10yr -> Poor"),
+]:
+    _r = cee.check_capital_to_grow("PBBND", as_of_date=_AS_OF, bundle=_payback_ratio_fixture(years))
+    check(label, _r["payback"]["band"] == expected_band)
+
+
+print()
+print("PART Q: operating profit fell/flat while sales rose -> 'Not paying back'")
+
+_notpaying_income = [{"Total Revenue": 100.0, "Operating Income": 20.0},
+                      {"Total Revenue": 200.0, "Operating Income": 15.0}]
+_notpaying_balance = [
+    {"Net PPE": 10.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 30.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_r = cee.check_capital_to_grow(
+    "NOTPAY", as_of_date=_AS_OF,
+    bundle=_bundle(_notpaying_income, _notpaying_balance, cols=["2020-12-31", "2024-12-31"]))
+check("Q1: operating profit fell while sales rose -> payback 'Not paying back'",
+      _r["payback"]["band"] == cee.PAYBACK_NOT_PAYING_BACK and _r["payback"]["reason"] == "Not paying back")
+check("Q2: capital's own main figure is UNAFFECTED by payback's own gate "
+      "(still a normal measurable band)", _r["band"] != cee.CAPITAL_NOT_MEASURABLE)
+
+_flat_income = [{"Total Revenue": 100.0, "Operating Income": 20.0},
+                 {"Total Revenue": 200.0, "Operating Income": 20.0}]
+_r = cee.check_capital_to_grow(
+    "FLATPROFIT", as_of_date=_AS_OF,
+    bundle=_bundle(_flat_income, _notpaying_balance, cols=["2020-12-31", "2024-12-31"]))
+check("Q3: operating profit exactly FLAT while sales rose -> also 'Not paying back'",
+      _r["payback"]["band"] == cee.PAYBACK_NOT_PAYING_BACK)
+
+
+print()
+print("PART R: NTA fell while profit rose -> payback 'Very fast - growth released capital'")
+
+_pbreleased_income = [{"Total Revenue": 100.0, "Operating Income": 10.0},
+                       {"Total Revenue": 300.0, "Operating Income": 30.0}]
+_pbreleased_balance = [
+    {"Net PPE": 80.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 72.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},   # NTA fell 80->72, profit rose 10->30
+]
+_r = cee.check_capital_to_grow(
+    "PBRELEASED", as_of_date=_AS_OF,
+    bundle=_bundle(_pbreleased_income, _pbreleased_balance, cols=["2020-12-31", "2024-12-31"]))
+check("R1: NTA fell while profit rose -> payback band Very fast",
+      _r["payback"]["band"] == cee.PAYBACK_VERY_FAST)
+check("R2: payback reason says 'growth released capital' (no figure, per spec's literal wording)",
+      _r["payback"]["reason"] == "Very fast - growth released capital")
+check("R3: capital's OWN case is the SAME NTA-fell-while-sales-rose special "
+      "case too (both A and B read the same NTA delta)", _r["band"] == cee.CAPITAL_VERY_LOW)
+
+
+print()
+print("PART S: missing operating profit -> payback Not measurable, capital unaffected")
+
+_noop_income = [{"Total Revenue": 100.0}, {"Total Revenue": 300.0}]  # no Operating Income row at all
+_r = cee.check_capital_to_grow(
+    "NOOP", as_of_date=_AS_OF,
+    bundle=_bundle(_noop_income, _sees_balance, cols=["2020-12-31", "2024-12-31"]))
+check("S1: no Operating Income row at all -> payback Not measurable",
+      _r["payback"]["band"] == cee.PAYBACK_NOT_MEASURABLE
+      and "operating profit" in _r["payback"]["reason"])
+check("S2: capital's own main figure is still computed normally", _r["band"] != cee.CAPITAL_NOT_MEASURABLE)
+
+_cols3 = ["2020-12-31", "2022-12-31", "2024-12-31"]
+_partialop_income = [{"Total Revenue": 100.0, "Operating Income": 10.0},
+                      {"Total Revenue": 200.0},  # middle year missing Operating Income - irrelevant to A/B
+                      {"Total Revenue": 300.0}]  # LATEST year missing Operating Income - blocks payback
+_partialop_balance = [
+    {"Net PPE": 10.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 20.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 30.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_r = cee.check_capital_to_grow(
+    "PARTIALOP", as_of_date=_AS_OF,
+    bundle=_bundle(_partialop_income, _partialop_balance, cols=_cols3))
+check("S3: operating profit missing specifically at the LATEST fiscal year "
+      "(present at earliest, irrelevant-missing at middle) -> payback Not measurable",
+      _r["payback"]["band"] == cee.PAYBACK_NOT_MEASURABLE)
+check("S4: capital's own main figure still computed (uses earliest/latest NTA only)",
+      _r["band"] != cee.CAPITAL_NOT_MEASURABLE)
+
+
+print()
+print("PART T: payback uses the SAME earliest/latest FY as capital - never "
+      "check_operating_leverage()'s own low/high-REVENUE year selection, "
+      "which can legitimately differ")
+
+import cyclical_gems_engine
+
+# Revenue dips in the middle (not monotonic), so check_operating_leverage()'s
+# own low/high-revenue-year picks (lowest revenue = 2022, highest = 2024)
+# differ from capital's own CHRONOLOGICAL earliest (2020) and latest (2024).
+_nonmono_income = [{"Total Revenue": 150.0, "Operating Income": 15.0},
+                    {"Total Revenue": 100.0, "Operating Income": 10.0},
+                    {"Total Revenue": 300.0, "Operating Income": 40.0}]
+_nonmono_balance = [
+    {"Net PPE": 20.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 10.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 60.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_nonmono_bundle = _bundle(_nonmono_income, _nonmono_balance, cols=_cols3)
+_r = cee.check_capital_to_grow("NONMONO", as_of_date=_AS_OF, bundle=_nonmono_bundle)
+# chronological earliest=2020(NTA=20,op=15), latest=2024(NTA=60,op=40):
+# payback years = (60-20)/(40-15) = 40/25 = 1.6 -> Fast.
+check("T1: payback computed from the CHRONOLOGICAL earliest/latest FY "
+      "(2020->2024), not the low/high-revenue years (2022 low, 2024 high) "
+      "check_operating_leverage() would have picked",
+      abs(_r["payback"]["years"] - 1.6) < 0.05)
+
+_as_of_bundle_t = cyclical_gems_engine._as_of_bundle(_nonmono_bundle, _AS_OF)
+_oi_result = cyclical_gems_engine.check_operating_leverage(_as_of_bundle_t)
+check("T2: sanity check - check_operating_leverage()'s OWN low/high-revenue "
+      "year selection genuinely differs from capital's chronological "
+      "earliest/latest here (proves T1 isn't a coincidence)",
+      _oi_result["measurable"] and
+      (_oi_result["low_revenue_year"] != "2020-12-31" or _oi_result["high_revenue_year"] != "2024-12-31"))
 
 
 print()

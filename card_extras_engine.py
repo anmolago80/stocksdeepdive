@@ -90,6 +90,14 @@ CAPITAL_MEDIUM = "Medium"
 CAPITAL_HIGH = "High"
 CAPITAL_NOT_MEASURABLE = "Not measurable"
 
+PAYBACK_VERY_FAST = "Very fast"
+PAYBACK_FAST = "Fast"
+PAYBACK_MODERATE = "Moderate"
+PAYBACK_SLOW = "Slow"
+PAYBACK_POOR = "Poor"
+PAYBACK_NOT_PAYING_BACK = "Not paying back"
+PAYBACK_NOT_MEASURABLE = "Not measurable"
+
 # TASK 123B: the main figure's own band boundaries, in cents-per-$1 of
 # revenue growth - half-open on the lower bound of each band (exactly
 # 15c is Low, exactly 50c is Medium, exactly 100c/$1.00 is High), the
@@ -278,15 +286,56 @@ def _capital_to_grow_reason(band, cents, released_capital):
     return f"{band} - each extra $1 of sales needed ~{round(cents)}c of new capital"
 
 
+def _payback_band_for_years(years):
+    """Very fast/Fast/Moderate/Slow/Poor - half-open on the lower bound
+    of each band (<1yr / 1-3 / 3-5 / 5-10 / >10), the same half-open
+    convention _capital_band_for_cents() already uses."""
+    if years < 1:
+        return PAYBACK_VERY_FAST
+    if years < 3:
+        return PAYBACK_FAST
+    if years < 5:
+        return PAYBACK_MODERATE
+    if years < 10:
+        return PAYBACK_SLOW
+    return PAYBACK_POOR
+
+
+def _payback_reason(band, years, released_capital, not_paying_back):
+    """TASK 123B Part B's own card-text pattern. `not_paying_back` and
+    `released_capital` each carry their own fixed, literal wording per
+    the Director's own spec - neither takes a numeric figure, unlike
+    the plain-band case below."""
+    if not_paying_back:
+        return "Not paying back"
+    if released_capital:
+        return "Very fast - growth released capital"
+    return f"{band} - growth paid back its capital in ~{years:.1f} years"
+
+
+def _cascaded_not_measurable_payback(capital_reason):
+    """A payback sub-dict for every "capital to grow isn't measurable"
+    early-return path above (Payback needs the SAME earliest/latest FY
+    NTA figures Part A computes, so it can never be measurable when
+    Part A isn't)."""
+    return {"years": None, "band": PAYBACK_NOT_MEASURABLE,
+            "reason": f"Not measurable - capital to grow is not measurable ({capital_reason})"}
+
+
 def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
     """TASK 123B Stage 1 - {"main_cents", "band", "reason",
     "first_half_cents", "second_half_cents", "trend", "acquisitions",
-    "years"} on success, or {"band": CAPITAL_NOT_MEASURABLE, "reason":
-    "..."} when not measurable (never raises). `years` is every
-    common fiscal year's own {date, revenue, net_ppe, inventory,
-    accounts_receivable, accounts_payable, nta} row, earliest first -
-    kept for Stage 2's own Deep Dive table, unused by Stage 1's admin
-    check itself."""
+    "years", "payback"} on success. `payback` ({"years", "band",
+    "reason"}) is ALWAYS present, even when the main capital-to-grow
+    figure itself is Not measurable (Part B's own "payback" sub-dict
+    then cascades to Not measurable too, via _cascaded_not_measurable_
+    payback() - it needs the exact same earliest/latest FY NTA figures
+    Part A computes, so it can never be measurable when Part A isn't).
+    `years` is every common fiscal year's own {date, revenue,
+    operating_profit, net_ppe, inventory, accounts_receivable,
+    accounts_payable, nta} row, earliest first - kept for Stage 2's
+    own Deep Dive table, unused by Stage 1's admin check itself.
+    Never raises."""
     as_of_date = as_of_date or datetime.date.today()
     if isinstance(as_of_date, datetime.datetime):
         as_of_date = as_of_date.date()
@@ -297,12 +346,17 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
         income, balance, info = (
             as_of_bundle.get("income"), as_of_bundle.get("balance"), as_of_bundle.get("info") or {})
         if income is None or balance is None or getattr(income, "empty", True) or getattr(balance, "empty", True):
-            return {"band": CAPITAL_NOT_MEASURABLE, "reason": "Not measurable - insufficient statement data"}
+            _reason = "Not measurable - insufficient statement data"
+            return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
+                    "payback": _cascaded_not_measurable_payback(_reason)}
 
         if financials_classifier.is_financials(info, ticker=ticker):
-            return {"band": CAPITAL_NOT_MEASURABLE, "reason": "Not measurable - bank/insurer"}
+            _reason = "Not measurable - bank/insurer"
+            return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
+                    "payback": _cascaded_not_measurable_payback(_reason)}
 
         revenue_by_date = ace.series_by_date(income, "revenue")
+        operating_income_by_date = ace.series_by_date(income, "operating_income")
         net_ppe_by_date = ace.series_by_date(balance, "net_ppe")
         inventory_by_date = ace.series_by_date(balance, "inventory")
         ar_by_date = _series_by_date_any(balance, _ACCOUNTS_RECEIVABLE_CANDIDATES)
@@ -314,7 +368,9 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
             ("accounts receivable", ar_by_date), ("accounts payable", ap_by_date),
         ):
             if not series:
-                return {"band": CAPITAL_NOT_MEASURABLE, "reason": f"Not measurable - missing {name}"}
+                _reason = f"Not measurable - missing {name}"
+                return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
+                        "payback": _cascaded_not_measurable_payback(_reason)}
 
         common_dates = sorted(
             d for d in revenue_by_date
@@ -324,21 +380,25 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
         )
         common_dates = common_dates[-CAPITAL_TO_GROW_LOOKBACK_YEARS:]
         if len(common_dates) < 2:
-            return {"band": CAPITAL_NOT_MEASURABLE,
-                    "reason": "Not measurable - fewer than 2 fiscal years on file with all 4 balance-sheet items"}
+            _reason = "Not measurable - fewer than 2 fiscal years on file with all 4 balance-sheet items"
+            return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
+                    "payback": _cascaded_not_measurable_payback(_reason)}
 
         def nta(d):
             return net_ppe_by_date[d] + inventory_by_date[d] + ar_by_date[d] - ap_by_date[d]
 
         earliest, latest = common_dates[0], common_dates[-1]
         if (latest.year - earliest.year) < CAPITAL_TO_GROW_MIN_YEARS_APART:
-            return {"band": CAPITAL_NOT_MEASURABLE,
-                    "reason": f"Not measurable - fewer than {CAPITAL_TO_GROW_MIN_YEARS_APART} years apart "
-                              f"({earliest.isoformat()} to {latest.isoformat()})"}
+            _reason = (f"Not measurable - fewer than {CAPITAL_TO_GROW_MIN_YEARS_APART} years apart "
+                       f"({earliest.isoformat()} to {latest.isoformat()})")
+            return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
+                    "payback": _cascaded_not_measurable_payback(_reason)}
 
         rev_earliest, rev_latest = revenue_by_date[earliest], revenue_by_date[latest]
         if rev_latest <= rev_earliest:
-            return {"band": CAPITAL_NOT_MEASURABLE, "reason": "Not measurable - revenue flat or down"}
+            _reason = "Not measurable - revenue flat or down"
+            return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
+                    "payback": _cascaded_not_measurable_payback(_reason)}
 
         main_ratio = (nta(latest) - nta(earliest)) / (rev_latest - rev_earliest)
         main_cents = main_ratio * 100
@@ -375,8 +435,30 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
             if rev_delta > 0 and gwi_delta > CAPITAL_ACQUISITION_GOODWILL_PCT_OF_REVENUE_DELTA * rev_delta:
                 acquisitions = True
 
+        # TASK 123B Part B - Payback, using the SAME earliest/latest FY
+        # as Part A above (never check_operating_leverage()'s own low/
+        # high-REVENUE year selection, which can legitimately differ
+        # from the earliest/latest chronological FY - that function is
+        # left entirely unchanged by this task).
+        op_earliest = operating_income_by_date.get(earliest)
+        op_latest = operating_income_by_date.get(latest)
+        if op_earliest is None or op_latest is None:
+            payback = {"years": None, "band": PAYBACK_NOT_MEASURABLE,
+                       "reason": "Not measurable - missing operating profit"}
+        elif op_latest <= op_earliest:
+            payback = {"years": None, "band": PAYBACK_NOT_PAYING_BACK, "reason": "Not paying back"}
+        else:
+            payback_years = (nta(latest) - nta(earliest)) / (op_latest - op_earliest)
+            payback_released_capital = payback_years < 0
+            payback_band = PAYBACK_VERY_FAST if payback_released_capital else _payback_band_for_years(payback_years)
+            payback = {
+                "years": round(payback_years, 1), "band": payback_band,
+                "reason": _payback_reason(payback_band, payback_years, payback_released_capital, False),
+            }
+
         years = [
-            {"date": d.isoformat(), "revenue": revenue_by_date[d], "net_ppe": net_ppe_by_date[d],
+            {"date": d.isoformat(), "revenue": revenue_by_date[d],
+             "operating_profit": operating_income_by_date.get(d), "net_ppe": net_ppe_by_date[d],
              "inventory": inventory_by_date[d], "accounts_receivable": ar_by_date[d],
              "accounts_payable": ap_by_date[d], "nta": nta(d)}
             for d in common_dates
@@ -386,10 +468,12 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
             "main_cents": round(main_cents, 1), "band": band, "reason": reason,
             "first_half_cents": round(first_half_cents, 1) if first_half_cents is not None else None,
             "second_half_cents": round(second_half_cents, 1) if second_half_cents is not None else None,
-            "trend": trend, "acquisitions": acquisitions, "years": years,
+            "trend": trend, "acquisitions": acquisitions, "years": years, "payback": payback,
         }
     except Exception as e:
-        return {"band": CAPITAL_NOT_MEASURABLE, "reason": f"Not measurable - error: {e}"}
+        _reason = f"Not measurable - error: {e}"
+        return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
+                "payback": _cascaded_not_measurable_payback(_reason)}
 
 
 def check_company(ticker, market=None, as_of_date=None, bundle=None):
@@ -446,11 +530,14 @@ def run_full_check(log=print):
     "fixed_costs_measurable", "fixed_costs_not_measurable",
     "capital_very_low", "capital_low", "capital_medium", "capital_high",
     "capital_not_measurable", "capital_getting_heavier",
-    "capital_getting_lighter", "capital_acquisitions", "errors"} for
-    the panel's own counts row. Never raises for a single ticker's own
-    failure - check_company() already isolates that per-ticker, this
-    function's own per-row save is wrapped too so one bad row (e.g. a
-    DB hiccup) can't abort the whole run."""
+    "capital_getting_lighter", "capital_acquisitions",
+    "payback_very_fast", "payback_fast", "payback_moderate",
+    "payback_slow", "payback_poor", "payback_not_paying_back",
+    "payback_not_measurable", "errors"} for the panel's own counts row.
+    Never raises for a single ticker's own failure - check_company()
+    already isolates that per-ticker, this function's own per-row save
+    is wrapped too so one bad row (e.g. a DB hiccup) can't abort the
+    whole run."""
     import card_extras_store
     roster = current_top200_roster()
     card_extras_store.clear_all()
@@ -459,11 +546,19 @@ def run_full_check(log=print):
         "fixed_costs_measurable": 0, "fixed_costs_not_measurable": 0,
         "capital_very_low": 0, "capital_low": 0, "capital_medium": 0, "capital_high": 0,
         "capital_not_measurable": 0, "capital_getting_heavier": 0, "capital_getting_lighter": 0,
-        "capital_acquisitions": 0, "errors": 0,
+        "capital_acquisitions": 0,
+        "payback_very_fast": 0, "payback_fast": 0, "payback_moderate": 0, "payback_slow": 0,
+        "payback_poor": 0, "payback_not_paying_back": 0, "payback_not_measurable": 0,
+        "errors": 0,
     }
     _capital_band_count_key = {
         CAPITAL_VERY_LOW: "capital_very_low", CAPITAL_LOW: "capital_low",
         CAPITAL_MEDIUM: "capital_medium", CAPITAL_HIGH: "capital_high",
+    }
+    _payback_band_count_key = {
+        PAYBACK_VERY_FAST: "payback_very_fast", PAYBACK_FAST: "payback_fast",
+        PAYBACK_MODERATE: "payback_moderate", PAYBACK_SLOW: "payback_slow",
+        PAYBACK_POOR: "payback_poor", PAYBACK_NOT_PAYING_BACK: "payback_not_paying_back",
     }
     for row in roster:
         ticker = row.get("ticker")
@@ -493,4 +588,9 @@ def run_full_check(log=print):
                 counts["capital_getting_lighter"] += 1
             if ctg.get("acquisitions"):
                 counts["capital_acquisitions"] += 1
+        payback = ctg.get("payback") or {}
+        if payback.get("band") == PAYBACK_NOT_MEASURABLE:
+            counts["payback_not_measurable"] += 1
+        else:
+            counts[_payback_band_count_key[payback["band"]]] += 1
     return counts

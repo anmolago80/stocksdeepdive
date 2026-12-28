@@ -35057,11 +35057,11 @@ def _render_card_extras_check_admin_panel():
         "Owner-only, on demand - never runs automatically. Checks insider "
         "buying/selling (last 90 days, ASX Appendix 3Y / US SEC Form 4 only - "
         "every other market shows nothing, never guessed), a fixed-costs "
-        "label (unchanged cyclical_gems_engine.check_operating_leverage()), and "
-        "a capital-to-grow figure (TASK 123B - Buffett's See's test) for every "
-        "current Top 200 company, all tabs including the ASX extension. "
-        "Stage 1 only: nothing here changes any card, score, ranking, or "
-        "Deep Dive page."
+        "label (unchanged cyclical_gems_engine.check_operating_leverage()), a "
+        "capital-to-grow figure, and a payback figure (TASK 123B - Buffett's "
+        "See's test) for every current Top 200 company, all tabs including the "
+        "ASX extension. Stage 1 only: nothing here changes any card, score, "
+        "ranking, or Deep Dive page."
     )
     if st.button("Run Card extras check", key="admin_card_extras_run_btn"):
         with st.spinner("Checking every current Top 200 company..."):
@@ -35086,6 +35086,13 @@ def _render_card_extras_check_admin_panel():
             f"getting lighter: {_counts['capital_getting_lighter']} · "
             f"includes acquisitions: {_counts['capital_acquisitions']}"
         )
+        st.caption(
+            f"Payback - Very fast: {_counts['payback_very_fast']} · "
+            f"Fast: {_counts['payback_fast']} · Moderate: {_counts['payback_moderate']} · "
+            f"Slow: {_counts['payback_slow']} · Poor: {_counts['payback_poor']} · "
+            f"not paying back: {_counts['payback_not_paying_back']} · "
+            f"not measurable: {_counts['payback_not_measurable']}"
+        )
 
     _results = card_extras_store.all_results()
     if not _results:
@@ -35105,6 +35112,7 @@ def _render_card_extras_check_admin_panel():
             )
             source_cell = insider["source"]
         ctg = r.get("capital_to_grow") or {}
+        payback = ctg.get("payback") or {}
         _rows.append({
             "Ticker": r["ticker"],
             "Insider (90d)": insider_cell,
@@ -35117,6 +35125,9 @@ def _render_card_extras_check_admin_panel():
             "2nd half (c)": ctg.get("second_half_cents") if ctg.get("second_half_cents") is not None else "-",
             "Trend": ctg.get("trend") or "-",
             "Capital reason": ctg.get("reason") or "-",
+            "Payback (yrs)": payback.get("years") if payback.get("years") is not None else "-",
+            "Payback band": payback.get("band") or "-",
+            "Payback reason": payback.get("reason") or "-",
             "Acquisitions": "Yes" if ctg.get("acquisitions") else "",
             "Error": r.get("error") or "",
         })
