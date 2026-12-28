@@ -239,6 +239,15 @@ BACKUP_TABLES = {
         "top100_daily_submissions",
         "portfolio_health_runs",
         "results_events",
+        # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A1/
+        # A2/A4) - the nightly signal record's own 4 tables: the
+        # site's own track record of who was on the Top 200 page each
+        # night and what every scorecard table (TASK 121D) is built
+        # from - same "real to lose, not re-fetchable" reasoning as
+        # score_history/top100_pool above, not REBUILDABLE_TABLES (a
+        # missed night can never be reconstructed after the fact).
+        "signal_record", "signal_record_index_close",
+        "signal_ex_member_tracking", "signal_cohort_result",
     ],
     # The AI engine's own scored output - top100_scores. "prompt" (the
     # large input text sent to the model) is NULLed in the BACKUP COPY

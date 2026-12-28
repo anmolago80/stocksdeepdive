@@ -13147,6 +13147,39 @@ def page_deep_dive():
         # through here is free.
         _render_deep_dive_ask_box(_dd, acv_sections=_acv_sections)
 
+        # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A7) -
+        # owner-only "Signal history" table, last thing on the page
+        # (after every real, successful-render-only section above -
+        # the signin-wall/paywall early returns both fire well before
+        # this point, so this block never runs on a blocked/paywalled
+        # state). Pure display of signal_record_store's own saved
+        # rows - never recomputes anything.
+        _render_signal_history_table(_dd["ticker"])
+
+
+def _render_signal_history_table(ticker):
+    """TASK 121A PART A7: the ticker's own signal_record history
+    (signal_record_store.get_signal_history()), newest first, owner-
+    only. Each row is already a flat dict of plain values (dates/
+    booleans/strings/floats) - st.dataframe renders it directly, no
+    reshaping needed. Shows nothing at all (not even an empty-state
+    message) for a non-owner or a ticker with no history yet, since
+    an empty history is the normal case for most tickers until this
+    job has run a few nights."""
+    if not ai_gate.is_owner(paywall_engine.current_user_email()):
+        return
+    import signal_record_store
+    history = signal_record_store.get_signal_history(ticker)
+    if not history:
+        return
+    st.divider()
+    st.markdown("#### 📋 Signal history (owner only)")
+    st.caption(
+        f"{len(history)} saved night(s) for {ticker} - newest first. From the nightly "
+        "signal record (TASK 121A)."
+    )
+    st.dataframe(history, use_container_width=True, hide_index=True)
+
 
 def _dd_ask_context(dd, acv_sections=None, is_owner=False):
     """Compact plain-text summary of dd (deep_dive_engine.analyze()'s
@@ -34134,6 +34167,8 @@ _ADMIN_JOB_LABELS = {
     "quote_recorder_six": "Live price recorder - Switzerland (SIX)",
     "quote_recorder_stockholm": "Live price recorder - Stockholm",
     "quote_recorder_oslo": "Live price recorder - Oslo",
+    # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A8).
+    "signal_record": "Signal record (nightly history)",
 }
 
 _ADMIN_CADENCE_WEEKDAY = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
