@@ -1096,7 +1096,14 @@ _SYSTEM_PROMPT = (
     # was ever stated - the model had no way to know the limit existed."
     "Keep summary to at most 60 words, what_changed to at most 30 words "
     "(for a first write-up too, not only an update), and card_tailwind/"
-    "card_headwind to at most 10 words each."
+    "card_headwind to at most 10 words each. "
+    # TASK 125 PART B (Director-directed, urgent, 28 Dec 2026): the
+    # schema's own what_would_change field was unbounded and this
+    # prompt never stated a count, so a model returning 4-5 items
+    # wasn't "wrong" by anything it was told - 3 of 25 rejections in
+    # the 28 Dec 02:00 UTC batch (soybean_oil, thermal_coal, oats)
+    # were exactly this.
+    "what_would_change: exactly 2 or 3 short items."
 )
 
 
