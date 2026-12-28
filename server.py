@@ -84,6 +84,7 @@ from starlette.requests import ClientDisconnect
 import blog_comments_store
 import blog_render
 import blog_store
+import dependency_check_store
 import email_auth
 import follow_store
 import newsletter_store
@@ -1543,6 +1544,79 @@ def _admin_preview_ok(request: Request) -> bool:
         return True
     _admin_preview_fail_times.append(time.time())
     return False
+
+
+# TASK 121B PART B2 (Director-directed, urgent, 27 Dec 2026): the
+# weekly dependency-update-check GitHub Actions workflow reports its
+# result here. Same ADMIN_REFRESH_KEY + hmac.compare_digest + process-
+# wide lockout-counter shape as _admin_preview_ok()/_admin_preview_
+# locked_out() right above - its own SEPARATE counter, per that
+# function's own comment ("needs its own counter rather than sharing
+# state"), since this is a different caller (a GitHub Actions runner,
+# not a browser) hitting a different route.
+_DEPS_CHECK_LOCKOUT_MAX_ATTEMPTS = 8
+_DEPS_CHECK_LOCKOUT_WINDOW_SECONDS = 600
+_deps_check_fail_times: list = []
+
+
+def _deps_check_locked_out() -> bool:
+    now = time.time()
+    while (_deps_check_fail_times
+           and now - _deps_check_fail_times[0] > _DEPS_CHECK_LOCKOUT_WINDOW_SECONDS):
+        _deps_check_fail_times.pop(0)
+    return len(_deps_check_fail_times) >= _DEPS_CHECK_LOCKOUT_MAX_ATTEMPTS
+
+
+def _deps_check_auth_ok(request: Request) -> bool:
+    key = os.environ.get("ADMIN_REFRESH_KEY", "").strip()
+    if not key:
+        return False
+    supplied = (request.headers.get("x-admin-key") or "").strip()
+    if not supplied:
+        return False
+    if _deps_check_locked_out():
+        return False
+    if hmac.compare_digest(supplied, key):
+        return True
+    _deps_check_fail_times.append(time.time())
+    return False
+
+
+@app.post("/admin/deps-check-report", include_in_schema=False)
+async def admin_deps_check_report(request: Request):
+    """TASK 121B PART B2/B5: the weekly dependency-update-check
+    workflow's own report endpoint - body: {"ok": bool, "outdated":
+    [{"package", "current", "latest"}, ...], "error_message":
+    str|None}. Stores the LATEST result only (dependency_check_store.
+    save_latest()) for PART B3's own Admin "Updates" tab to read, then
+    calls dependency_check_store.maybe_push_alert() - the SAME is_red()/
+    red_reason() decision the bell and Updates tab use (Director fix
+    round, 28 Dec 2026: this endpoint no longer makes its own separate
+    ok/outdated-based red decision, since that silently missed "no
+    report arrived at all" - see dependency_check_store.is_red()'s own
+    docstring). This call only ever catches "a fresh report just
+    turned red"; scheduler_engine.py's own daily tick is what catches
+    the workflow going silent entirely, since nothing calls this
+    endpoint at all in that case."""
+    if not _deps_check_auth_ok(request):
+        return Response(status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return Response(status_code=400)
+    if not isinstance(body, dict):
+        return Response(status_code=400)
+    ok = bool(body.get("ok"))
+    outdated = body.get("outdated")
+    if not isinstance(outdated, list):
+        outdated = []
+    error_message = body.get("error_message")
+    if error_message is not None:
+        error_message = str(error_message)[:500]
+    await run_in_threadpool(
+        dependency_check_store.save_latest, ok, outdated, error_message)
+    await run_in_threadpool(dependency_check_store.maybe_push_alert)
+    return Response(status_code=204)
 
 
 # -----------------------------------

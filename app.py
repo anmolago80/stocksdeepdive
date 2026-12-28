@@ -2044,11 +2044,25 @@ def _render_view_badge():
         # own width (8.4 -> 7.1, a bit more than the others took since
         # "AI settings" is a longer label than "Stats") rather than
         # _bs/_bw/_b2, which all stay exactly as tuned before.
-        _b1, _bs, _ba, _bw, _b2 = st.columns([7.1, 1.6, 1.4, 1, 1])
+        # TASK 121B PART B4 (Director-directed, urgent, 27 Dec 2026):
+        # one more column the SAME way _ba ("AI settings") was added -
+        # shaved from _b1's own width again (7.1 -> 6.3; the bell is a
+        # single icon, narrower than "AI settings", so a smaller shave)
+        # rather than disturbing _bs/_bw/_b2, which stay exactly as
+        # tuned before.
+        _b1, _bs, _ba, _bell, _bw, _b2 = st.columns([6.3, 1.6, 1.4, 0.8, 1, 1])
         with _bw:
             if st.button("Write blog", key="admin_write_blog",
                          width='stretch'):
                 st.switch_page(PG_BLOG_ADMIN)
+        with _bell:
+            # Owner-only (same ai_gate.is_owner() check as _bs's own
+            # "Admin dashboard" button right above/below this - the
+            # outer `full_view_unlocked` check alone isn't enough, per
+            # page_admin_dashboard()'s own comment: another non-owner
+            # co-admin can ALSO be in a full-view session).
+            if ai_gate.is_owner(paywall_engine.current_user_email()):
+                _render_admin_bell()
         with _b1:
             st.markdown(
                 "<div style='display:inline-block;background:#4a2733;color:#fb7185;"
@@ -2087,6 +2101,82 @@ def _render_view_badge():
                 # on the very next new tab/page load.
                 st.session_state["_pending_fullview_exited_cookie"] = True
                 st.rerun()
+
+
+_ADMIN_BELL_BADGE_CSS_ON = """
+<style>
+[class*="st-key-admin_bell"] {
+    position: relative;
+}
+[class*="st-key-admin_bell"]::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #fb7185;
+    pointer-events: none;
+    z-index: 10;
+}
+</style>
+"""
+# Director fix round (28 Dec 2026): an empty <style></style> block, not
+# simply skipping the st.markdown() call - Streamlit gives every
+# element (even one whose own content is visually empty) its own
+# .element-container wrapper with non-zero default spacing, so
+# toggling whether the CALL ITSELF happens shifts every element below
+# it by that wrapper's own height the moment the badge turns on. The
+# markdown call below now always runs, every render, red or not -
+# only the STRING passed to it varies - so the DOM's own shape never
+# changes shape, confirmed via a Playwright bounding-box check showing
+# every other admin-row element's position identical in both states.
+_ADMIN_BELL_BADGE_CSS_OFF = "<style></style>"
+
+
+def _has_red_dependency_alert():
+    """True iff the bell/Updates tab should show red - thin wrapper
+    around dependency_check_store.is_red(), which also flags a report
+    that's gone stale (no report arrived recently enough), not just a
+    bad one. Kept as its own small function (not inlined into
+    _render_admin_bell()) purely for backward-compatible naming -
+    dependency_check_store.is_red() is the actual, single source of
+    truth, also used directly by the push alert (maybe_push_alert())
+    so the two can never disagree."""
+    import dependency_check_store
+    return dependency_check_store.is_red()
+
+
+def _render_admin_bell():
+    """TASK 121B PART B4 (Director-directed, urgent, 27 Dec 2026),
+    Director fix round (28 Dec 2026): owner-only notification bell,
+    called from _render_view_badge()'s own _bell column. The red
+    corner badge is a single scoped CSS rule
+    ([class*="st-key-admin_bell"]::after - the SAME st-key-<key>
+    selector convention feedback_engine.py/paywall_engine.py already
+    use for widget-scoped styling) injected via a st.markdown(...,
+    unsafe_allow_html=True) call that runs EVERY render, red or not -
+    only the STRING passed to it varies (the badge rule vs an empty
+    <style></style>). The call itself is never conditionally skipped:
+    an earlier version only called st.markdown() when red, which
+    reproducibly pushed the ENTIRE admin row down the moment it
+    turned red - Streamlit gives even a visually-empty markdown
+    element its own .element-container wrapper with non-zero default
+    spacing, so merely toggling whether the CALL happens shifts
+    everything below it. Confirmed via a Playwright bounding-box
+    check: every other admin-row element's position is identical
+    between the clean and red states at both 1440px and 390px."""
+    import dependency_check_store
+    _red = dependency_check_store.is_red()
+    st.markdown(_ADMIN_BELL_BADGE_CSS_ON if _red else _ADMIN_BELL_BADGE_CSS_OFF,
+                unsafe_allow_html=True)
+    with st.popover("🔔", key="admin_bell"):
+        if _red:
+            st.markdown(f"**{dependency_check_store.red_reason()}**")
+            _render_dependency_updates_admin_panel()
+        else:
+            st.caption("Nothing to flag right now.")
 
 
 def _render_ai_admin_panel():
@@ -36074,6 +36164,57 @@ def _run_task122_headline_fetch_test(feature):
             "summary": summary, "run_at_utc": run_at.strftime("%Y-%m-%d %H:%M:%S")}
 
 
+def _render_dependency_updates_admin_panel():
+    """Owner-only "Updates" admin tab (TASK 121B PART B3, Director-
+    directed, urgent, 27 Dec 2026): shows the WEEKLY dependency-
+    update check's own latest reported result (dependency_check_
+    store.get_latest()) - last checked when, ok/failed, and every
+    outdated package found. The check itself runs in a GitHub
+    Actions workflow on its own weekly schedule
+    (.github/workflows/weekly-dependency-check.yml), never on this
+    server - this panel is pure display of what that workflow last
+    reported to server.py's own /admin/deps-check-report endpoint,
+    same "display only, the real work happens elsewhere" shape as
+    the Nightly jobs table above reads scheduler_engine's own saved
+    job_status rows rather than running anything itself."""
+    import dependency_check_store
+    st.markdown("### Dependency updates")
+    st.caption(
+        "Checked weekly by a GitHub Actions workflow (not this server) against every "
+        "package pinned in requirements.txt. Trigger it early any time from the "
+        "repo's own Actions tab (\"Weekly dependency check\" -> Run workflow)."
+    )
+    _latest = dependency_check_store.get_latest()
+    # Director fix round (28 Dec 2026): staleness is checked FIRST,
+    # before the ok/outdated branches below - a report that was clean
+    # when it arrived but hasn't been renewed in over a week (the
+    # GitHub Actions workflow silently stopped reporting) is more
+    # urgent than restating its own now-stale "all good", and this
+    # also catches "never reported AND already past the staleness
+    # window" without a second, separate check.
+    _days = dependency_check_store.days_since_last_report()
+    if _days > dependency_check_store.STALE_DAYS_THRESHOLD:
+        st.error(dependency_check_store.red_reason())
+        if _latest is not None:
+            st.caption(f"Last checked: {_latest['checked_at']}")
+        return
+    if _latest is None:
+        st.info("No weekly check has reported in yet.")
+        return
+    st.caption(f"Last checked: {_latest['checked_at']}")
+    if not _latest["ok"]:
+        st.error(f"The check itself failed: {_latest['error_message']}")
+        return
+    if not _latest["outdated"]:
+        st.success("Every pinned package matches its latest published version.")
+        return
+    st.warning(f"{len(_latest['outdated'])} package(s) have a newer version available:")
+    st.dataframe(
+        pd.DataFrame(_latest["outdated"])[["package", "current", "latest"]],
+        hide_index=True, width='stretch',
+    )
+
+
 def _render_task122_live_check_admin_panel():
     """Owner-only "Live AI batch checks" admin section (TASK 122,
     Director-directed, urgent, 27 Dec 2026, Part C): PART C1's headline-
@@ -39749,6 +39890,8 @@ def page_admin_dashboard():
     _admin_tab = st.radio(
         "Admin dashboard section", [
             "📊 Site & jobs", "🛠 Admin tools", "🔍 Code verification", "🧪 Scoring previews",
+            # TASK 121B PART B3 (Director-directed, urgent, 27 Dec 2026).
+            "🔄 Updates",
         ], horizontal=True, key="admin_dashboard_tab", label_visibility="collapsed",
     )
 
@@ -41952,6 +42095,13 @@ def page_admin_dashboard():
                         _a6_big_movers.sort_values("mos_delta", key=abs, ascending=False),
                         hide_index=True, width='stretch',
                     )
+
+    elif _admin_tab == "🔄 Updates":
+        # TASK 121B PART B3 (Director-directed, urgent, 27 Dec 2026) -
+        # no gate of its own, final section of this page (same pattern
+        # as every panel above, per page_admin_dashboard()'s own
+        # top-of-function owner check).
+        _render_dependency_updates_admin_panel()
 
 
 

@@ -1,24 +1,24 @@
-streamlit>=1.45.0
-yfinance>=1.7.0
-pandas>=2.0
-trendspy>=0.1.4
-newsapi-python>=0.2.7
-requests>=2.31
-lxml>=5.0
-plotly>=5.20
+streamlit==1.69.0
+yfinance==1.9.0
+pandas==3.1.2
+trendspy==0.1.6
+newsapi-python==0.2.7
+requests==2.34.2
+lxml==6.2.1
+plotly==7.3.0
 
 # --- Added for the admin-only Rational Compounder data refresh panel ---
-openpyxl>=3.1
+openpyxl==3.1.5
 
 # --- Added for the optional live grammar/wording check on Company
 # Potential free text (only runs if ANTHROPIC_API_KEY is set) ---
-anthropic>=0.40
+anthropic==2.25.0
 
 # --- Added for the optional subscription paywall (see paywall_engine.py).
 # Both are cheap/no-op to install and stay completely inert unless
 # PAYWALL_ENABLED=true is set on Railway. ---
-Authlib>=1.3.2
-stripe>=10.0
+Authlib==1.10.0
+stripe==17.2.0
 
 # --- Audit fix: server.py (the FastAPI reverse proxy that runs in front
 # of Streamlit - Railway's start command is "python server.py", see
@@ -32,14 +32,14 @@ stripe>=10.0
 # line, before Streamlit ever even starts) with no code change to blame.
 # Declaring them explicitly costs nothing when they're already present
 # and removes that risk entirely when they aren't.
-fastapi>=0.115
-uvicorn[standard]>=0.30
-httpx>=0.27
+fastapi==0.168.5
+uvicorn[standard]==0.58.0
+httpx==0.29.0
 
 # --- Web Push for installed-PWA notifications (Part 3 of the PWA brief).
 # Inert unless VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_CLAIMS_EMAIL
 # are all set on Railway - see push_send.py's module docstring. ---
-pywebpush>=2.0
+pywebpush==2.5.0
 
 # --- AI-readiness roadmap Phase 2 (AI_ROADMAP_stocksdeepdive.md): the
 # MCP server mounted at /mcp - see mcp_server.py's module docstring. No
@@ -52,13 +52,13 @@ pywebpush>=2.0
 # no mcp.server.fastmcp) and took the site down. Re-pin here rather than
 # porting to the v2 API as a live hotfix - a full migration is safer to
 # do deliberately, not under production-outage pressure. ---
-mcp>=1.9,<2
+mcp==1.30.0
 
 # --- Services batch, Part 2 (insider dealings & buybacks): best-effort
 # text extraction from ASX Appendix 3X/3Y/3Z/3C/3E PDF announcements -
 # see insider_engine.py's module docstring. Pure-python, no native/system
 # dependency, cheap to install. ---
-pypdf>=3.17
+pypdf==7.4.2
 
 # --- Blog post body rendering (blog_render.md_to_html): the markdown
 # package was imported inside a try/except with an escaped-plain-text
@@ -66,7 +66,7 @@ pypdf>=3.17
 # silently and every post showed literal **bold**/## heading markup
 # instead of formatted HTML (reported live 3 Sep 2026). Pinned <4 to
 # avoid a surprise major-version API change, same discipline as mcp. ---
-markdown>=3.6,<4
+markdown==3.11.5
 
 # --- Stress Test Part 26: yfinance's history(repair=True) lazily imports
 # sklearn.cluster.DBSCAN and scipy.ndimage internally (verified by reading
@@ -84,8 +84,8 @@ markdown>=3.6,<4
 # split-ratio table), and is the leading suspect for IVV.AX's own
 # still-unexplained 2015-12-28 anomaly (confirmed NOT a split - IVV.AX's
 # only real split on record is the known 2022-12-07 one). ---
-scipy>=1.11
-scikit-learn>=1.3
+scipy==1.18.1
+scikit-learn==1.10.0
 
 # --- Part 39 (13 Sep 2026): social preview ("Open Graph") card PNGs -
 # see og_card_render.py's own module docstring. Pinned >=10.1 because
@@ -97,7 +97,7 @@ scikit-learn>=1.3
 # font would otherwise turn "every share becomes a small advertisement"
 # into "every share 500s", exactly the failure mode Part 39's own spec
 # calls out as never acceptable. ---
-Pillow>=10.1
+Pillow==13.0.0
 
 # --- Trading Cost tab, Commit 1: quote_recorder.py's is_due_now() uses
 # the stdlib zoneinfo module to convert to Australia/Sydney/America/
@@ -109,4 +109,109 @@ Pillow>=10.1
 # Python package ships that database itself and is picked up
 # automatically by zoneinfo whenever the system doesn't have its own, at
 # zero cost when the system already does. ---
-tzdata>=2024.1
+tzdata==2026.6
+
+# --- TASK 121A (Director-directed, urgent, 27 Dec 2026): scanner_engine.
+# py's own _strip_html_tags() (line ~2652) imports bs4.BeautifulSoup
+# directly for tag-aware text extraction, falling back to a plain regex
+# tag-strip if bs4 isn't importable (so, unlike the fastapi/uvicorn/httpx
+# case above, its absence degrades gracefully rather than crashing) - but
+# it was never declared here either, so it has only ever been present as
+# someone else's transitive dependency. Declared explicitly for the same
+# reproducibility reason as every other real import in this file, now
+# that TASK 121B's own exact-pin audit (below) surfaced it.
+beautifulsoup4==4.15.0
+
+# ======================================================================
+# TASK 121B PART B1 (Director-directed, urgent, 27 Dec 2026) - library
+# freeze. Every package below this line is a TRANSITIVE dependency of
+# one of the direct packages above (pulled in by pip's own resolver,
+# never imported by this codebase's own source) - pinned to the EXACT
+# version the live Railway deployment is actually running today
+# (read from that deployment's own build log: deployment 78f62857,
+# "Successfully installed ..." line, 26 Dec 2026 12:45 UTC - the most
+# recent REAL, non-cache-hit pip resolution; every build since has been
+# a cache hit reusing this exact same resolved set, confirmed by
+# requirements.txt's own git history showing no change since 14 Nov
+# 2026, well before that build).
+#
+# DO NOT hand-edit this block to "upgrade" a package - that defeats the
+# entire point of pinning (an unreviewed, unverified version change is
+# exactly the risk this task exists to close). The ONLY sanctioned way
+# to change a pin here is through TASK 121B PART B2's own weekly update-
+# check workflow (full parallel test sweep + live price smoke test on a
+# SEPARATE environment, side-by-side within 1%) and a normal reviewed
+# task afterward - never a direct edit.
+# ======================================================================
+MarkupSafe==3.0.4
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiosignal==1.4.0
+altair==6.4.0
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+attrs==26.1.0
+certifi==2026.11.20
+cffi==2.1.1
+charset_normalizer==3.5.3
+click==8.5.1
+cloudpickle==3.1.3
+cryptography==51.0.1
+curl_cffi==0.17.1
+docstring-parser==0.18.0
+et-xmlfile==2.0.0
+frozenlist==1.8.0
+h11==0.16.0
+http-ece==1.2.3
+httpcore==1.0.9
+httpcore2==2.18.2
+httptools==0.9.0
+httpx-sse==0.4.3
+httpx2==2.18.2
+idna==3.22
+itsdangerous==2.2.0
+jinja2==3.1.6
+jiter==0.21.0
+joblib==1.6.0
+joserfc==1.8.0
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+multidict==7.3.0
+narwhals==2.31.0
+numpy==2.5.5
+opentelemetry-api==1.46.2
+packaging==26.4
+peewee==4.5.4
+platformdirs==4.16.0
+propcache==0.5.4
+protobuf==7.37.1
+py-vapid==1.9.6
+pyarrow==26.0.1
+pycparser==3.12
+pydantic==2.14.4
+pydantic-core==2.50.5
+pydantic-settings==2.16.4
+pydeck==0.9.4
+pyjwt==2.15.1
+python-dateutil==4.0.0
+python-dotenv==1.2.5
+python-multipart==0.0.37
+pytz==2026.6
+pyyaml==6.0.5
+referencing==0.37.0
+rpds-py==2026.12.2
+sniffio==1.3.1
+soupsieve==4.1.6
+sse-starlette==4.0.3
+starlette==1.11.2
+threadpoolctl==3.8.0
+truststore==0.10.5
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+urllib3==2.8.1
+uvloop==0.24.0
+watchdog==7.1.1
+watchfiles==1.3.0
+websockets==17.4
+yarl==1.25.1

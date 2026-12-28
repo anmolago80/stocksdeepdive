@@ -1,0 +1,87 @@
+name: Weekly dependency check
+
+# TASK 121B PART B2 (Director-directed, urgent, 27 Dec 2026) - checks
+# every package pinned in requirements.txt (PART B1's own exact-
+# version freeze) against PyPI's latest release, reports the result
+# to the live server (PART B3's own Admin "Updates" tab reads it from
+# there), and opens/updates a tracking issue when the check itself
+# failed or found anything outdated. Runs on a GitHub-hosted runner,
+# never on the live server (see weekly_dependency_check.py's own
+# module docstring for why).
+#
+# Requires one repository secret, set once by the owner in GitHub's
+# own repo settings (Settings -> Secrets and variables -> Actions):
+#   ADMIN_REFRESH_KEY - the SAME value as the live Railway env var of
+#                        the same name. This workflow cannot set that
+#                        secret itself.
+
+on:
+  schedule:
+    # Monday 03:17 UTC - off-peak, jittered off the hour (most
+    # schedules land on :00, so a few minutes' offset avoids the
+    # busiest minute on GitHub's own scheduler).
+    - cron: "17 3 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run the check and report to the live server
+        id: run_check
+        env:
+          ADMIN_REFRESH_KEY: ${{ secrets.ADMIN_REFRESH_KEY }}
+        run: python3 .github/scripts/weekly_dependency_check.py
+
+      - name: Ensure the tracking label exists
+        if: always() && steps.run_check.outputs.needs_issue == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create "dependency-check" \
+            --description "Weekly dependency-update check" --color "fbca04" || true
+
+      - name: Find an existing open tracking issue
+        if: always() && steps.run_check.outputs.needs_issue == 'true'
+        id: find_issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(gh issue list --search "Weekly dependency check in:title" \
+            --state open --json number --jq '.[0].number // empty')
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the tracking issue
+        if: always() && steps.run_check.outputs.needs_issue == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "${{ steps.find_issue.outputs.number }}" ]; then
+            gh issue comment "${{ steps.find_issue.outputs.number }}" \
+              --body-file deps_check_issue_body.md
+          else
+            gh issue create --title "Weekly dependency check" \
+              --label "dependency-check" --body-file deps_check_issue_body.md
+          fi
+
+      - name: Close the tracking issue once everything is clean
+        if: always() && steps.run_check.outputs.needs_issue == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(gh issue list --search "Weekly dependency check in:title" \
+            --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "This week's check found nothing outdated - closing."
+            gh issue close "$number"
+          fi

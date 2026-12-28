@@ -294,16 +294,22 @@ print("[task58_sectionE_header_search] show_search=False/True both "
 
 
 # ======================================================================
-# SECTION F: requirements.txt pins streamlit to >=1.45.0 - the
-# earliest published version this session confirmed (by downloading
-# and inspecting the real wheels) actually has accept_new_options on
-# st.multiselect (absent in 1.44.1, present in 1.45.0).
+# SECTION F: requirements.txt pins streamlit to >=1.45.0 (originally)
+# or, after TASK 121B PART B1's library freeze (27 Dec 2026, Director-
+# directed - every direct/transitive dep pinned to the EXACT version
+# resolved from production's own last real build log), ==X.Y.Z at or
+# above that same floor - the earliest published version this session
+# confirmed (by downloading and inspecting the real wheels) actually
+# has accept_new_options on st.multiselect (absent in 1.44.1, present
+# in 1.45.0). Either pin style satisfies this check's own real intent
+# (never ship below 1.45.0); TASK 121B's own frozen set is streamlit==
+# 1.69.0 as of this fix, well above the floor.
 # ======================================================================
 _req_path = os.path.join(REPO_ROOT, "requirements.txt")
 with open(_req_path) as _f:
     _req_text = _f.read()
-_m = re.search(r"^streamlit>=(\d+)\.(\d+)(?:\.(\d+))?", _req_text, re.MULTILINE)
-check("F1: requirements.txt has a streamlit>=X.Y(.Z) pin at all",
+_m = re.search(r"^streamlit(?:>=|==)(\d+)\.(\d+)(?:\.(\d+))?", _req_text, re.MULTILINE)
+check("F1: requirements.txt has a streamlit>=X.Y(.Z) OR streamlit==X.Y(.Z) pin at all",
       _m is not None)
 if _m:
     _major, _minor, _patch = int(_m.group(1)), int(_m.group(2)), int(_m.group(3) or 0)
@@ -316,8 +322,8 @@ check("F3: this sandbox's own installed streamlit actually satisfies "
       "that pin (accept_new_options is really usable here)",
       "accept_new_options" in inspect.signature(_st_mod.multiselect).parameters)
 print("[task58_sectionF_requirements_pin] requirements.txt pins "
-      "streamlit>=1.45.0, the real minimum for accept_new_options, "
-      "and the installed version here satisfies it OK")
+      "streamlit to at least 1.45.0 (the real minimum for "
+      "accept_new_options), and the installed version here satisfies it OK")
 
 
 print(f"\n{passed} passed, {failed} failed")

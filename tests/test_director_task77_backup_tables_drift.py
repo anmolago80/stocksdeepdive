@@ -84,7 +84,10 @@ _SCHEMA_MODULES = [
     ("compare_lists_store", "_conn"),
     # TASK 116 (Cyclical gems, Director-directed, 26 Dec 2026).
     ("cyclical_gems_store", "_conn"),
-    ("compare_notes_store", "_conn"), ("email_auth", "_conn"),
+    ("compare_notes_store", "_conn"),
+    # TASK 121B PART B2/B3 (Director-directed, urgent, 27 Dec 2026).
+    ("dependency_check_store", "_conn"),
+    ("email_auth", "_conn"),
     ("etf_insights", "_conn"), ("explain_cache_store", "_conn"),
     ("follow_store", "_conn"), ("fx_decision_store", "_conn"),
     ("industries_store", "_conn"), ("industry_store", "_conn"),

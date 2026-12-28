@@ -145,6 +145,7 @@ CONFIG (Railway environment variables, all optional):
 """
 
 import json
+import logging
 import os
 import queue
 import re
@@ -2867,6 +2868,52 @@ def _run_cyclical_gems_ai_job_if_due(state, now, log, log_error=None):
         log_error(f"[scheduler] Cyclical gems AI job failed: {e}")
     finally:
         _release_job_lock("cyclical_gems_ai")
+
+
+_DEPS_ALERT_CHECK_HOUR = 5
+_DEPS_ALERT_CHECK_MINUTE = 0
+
+
+def _deps_alert_check_trigger_due(state, now, hour=_DEPS_ALERT_CHECK_HOUR,
+                                   minute=_DEPS_ALERT_CHECK_MINUTE):
+    """True on the first tick each UTC calendar day at/after hour:
+    minute, if today's check hasn't already run - same daily
+    wall-clock shape as _industries_ai_trigger_due() above."""
+    today = now.strftime("%Y-%m-%d")
+    if state.get("last_deps_alert_check_date") == today:
+        return False
+    gate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return now >= gate
+
+
+def _run_deps_alert_check_if_due(state, now, log, log_error=None):
+    """Director fix round (28 Dec 2026), TASK 121B PART B4/B5: dependency_
+    check_store.is_red() already treats "no report arrived in over
+    STALE_DAYS_THRESHOLD days" as red, same as a bad/outdated one -
+    but the PART B5 push itself only ever fired from inside server.py's
+    own report-arrival endpoint, which by construction never runs again
+    once the weekly GitHub Actions workflow goes silent (a missing/
+    rotated ADMIN_REFRESH_KEY secret, the workflow disabled, or failing
+    before it can POST). This is the ONLY thing that can still catch
+    that silent case and push the owner's phone about it. A single
+    cheap read (dependency_check_store.is_red()) plus, at most, one
+    already-capped push (dependency_check_store.maybe_push_alert()'s
+    own alerts_sent_today() < MAX_ALERTS_PER_DAY guard) - no lock or
+    attempts-cap needed, unlike the heavier nightly jobs above: this
+    can never do partial/unsafe work if interrupted mid-tick, so a
+    missed day just means tomorrow's tick checks again."""
+    log_error = log_error or log
+    if not _deps_alert_check_trigger_due(state, now):
+        return
+    today = now.strftime("%Y-%m-%d")
+    try:
+        import dependency_check_store
+        dependency_check_store.maybe_push_alert(log=log)
+        state = _load_state()
+        state["last_deps_alert_check_date"] = today
+        _save_state(state)
+    except Exception as e:
+        log_error(f"[scheduler] Dependency-check alert tick failed: {e}")
 
 
 def _industries_trigger_due(state, now):
@@ -6432,6 +6479,14 @@ def _loop(log):
                 _run_cyclical_gems_job_if_due(state, now, log, log_error=_log_error)
                 _run_cyclical_gems_ai_job_if_due(state, now, log, log_error=_log_error)
 
+                # Director fix round (28 Dec 2026), TASK 121B PART B4/B5
+                # - the only thing that can catch the weekly dependency-
+                # check workflow going silent entirely (nothing else
+                # ever calls dependency_check_store.maybe_push_alert()
+                # in that case) - see _run_deps_alert_check_if_due()'s
+                # own docstring.
+                _run_deps_alert_check_if_due(state, now, log, log_error=_log_error)
+
                 # TASK 115B (Director-directed, 25 Dec 2026, Part B) -
                 # "Temporary setback V2"'s own nightly AI job - see
                 # _run_temp_setback_v2_ai_job_if_due()'s own docstring.
@@ -6658,6 +6713,27 @@ def start(log=print):
     with _scheduler_start_lock:
         if _scheduler_thread is not None and _scheduler_thread.is_alive():
             return _scheduler_thread
+        # TASK 121B PART B6 (Director-directed, urgent, 27 Dec 2026):
+        # streamlit.runtime.caching.cache_data_api logs "No runtime
+        # found, using MemoryCacheStorageManager" at WARNING every time
+        # an @st.cache_data-decorated function is called with no
+        # ScriptRunContext - which is every single call this background
+        # thread (_loop, started below) ever makes, by construction (a
+        # background thread never has one, in either process this
+        # function is called from - see this function's own docstring).
+        # Measured at ~47 of these per start (~1,178/week) with nothing
+        # actually wrong - raising just this one logger's level (same
+        # "logging.getLogger(name).setLevel(...)" convention server.py's
+        # own httpx-silencing fix already uses) drops them before they
+        # ever reach a handler, same scope as that fix: ONE named
+        # logger, nothing else - every other log line (incl. the app's
+        # own, and Streamlit's own OTHER framework messages) is
+        # unaffected. logging.Logger.setLevel() is process-wide, not
+        # per-thread, but that's exactly right here: a REAL Streamlit
+        # script run (which DOES have a ScriptRunContext) never hits
+        # this warning in the first place, so raising the level can
+        # never hide a genuine one.
+        logging.getLogger("streamlit.runtime.caching.cache_data_api").setLevel(logging.ERROR)
         _scheduler_thread = threading.Thread(
             target=_loop, args=(log,), daemon=True, name="sdd-scheduler")
         _scheduler_thread.start()

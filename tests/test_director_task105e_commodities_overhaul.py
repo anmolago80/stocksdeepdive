@@ -570,6 +570,14 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # _interrupted_job_next_run_hour_minute() entries. No existing
     # cadence, retry count, or job-selection logic changed.
     "TASK 121A2",
+    # TASK 121B (Director-directed, urgent, 27 Dec 2026) PART B6 - log
+    # noise: scheduler_engine.start() now raises the "streamlit.
+    # runtime.caching.cache_data_api" logger to ERROR right before
+    # spawning its own background thread (silences a known-harmless
+    # ~47-per-start warning), plus the new `import logging` that
+    # needs. No scheduling cadence, retry count, or job-selection
+    # logic changed.
+    "TASK 121B",
 ]
 
 # TASK 120 (Director-directed, 27 Dec 2026, PART A3) legitimately (and
