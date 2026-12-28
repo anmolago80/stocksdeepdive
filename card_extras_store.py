@@ -8,6 +8,14 @@ resolution rule as follow_store.py/watchlist_store.py (see follow_
 store.py's own module docstring for why SQLite over a hand-rolled
 JSON file).
 
+TASK 123B (Director-directed, owner-approved spec, 28 Dec 2026) added
+the capital_to_grow_json column - the SAME upsert-one-row-per-ticker
+table, additive columns only (CREATE TABLE IF NOT EXISTS already
+leaves an existing table/its existing rows untouched; a fresh
+ALTER TABLE is needed for a table created before this column existed,
+handled below the same way db migrations elsewhere in this codebase
+add a column to an existing SQLite table).
+
 Pure storage: this module runs no checks itself - the owner-only
 "Card extras check" admin panel (app.py, Code verification -> Feature
 tests) calls card_extras_engine.check_company() for every current Top
@@ -40,35 +48,44 @@ def _conn():
             error TEXT
         )"""
     )
+    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(card_extras_check)").fetchall()}
+    if "capital_to_grow_json" not in existing_cols:
+        conn.execute("ALTER TABLE card_extras_check ADD COLUMN capital_to_grow_json TEXT")
     return conn
 
 
 def save_result(ticker, result):
     """Upserts one ticker's latest check_company() result. `result`:
     {"insider": {...}|None, "fixed_costs": {"label","reason"},
-    "error": str|None} (the "ticker" key inside `result`, if present,
-    is ignored - the `ticker` argument is authoritative)."""
+    "capital_to_grow": {...}, "error": str|None} (the "ticker" key
+    inside `result`, if present, is ignored - the `ticker` argument is
+    authoritative)."""
     insider = result.get("insider")
     fixed_costs = result.get("fixed_costs") or {}
+    capital_to_grow = result.get("capital_to_grow")
     with _conn() as conn:
         conn.execute(
             "INSERT INTO card_extras_check "
-            "(ticker, checked_at, insider_json, fixed_costs_label, fixed_costs_reason, error) "
-            "VALUES (?, ?, ?, ?, ?, ?) "
+            "(ticker, checked_at, insider_json, fixed_costs_label, fixed_costs_reason, "
+            "error, capital_to_grow_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(ticker) DO UPDATE SET checked_at=excluded.checked_at, "
             "insider_json=excluded.insider_json, fixed_costs_label=excluded.fixed_costs_label, "
-            "fixed_costs_reason=excluded.fixed_costs_reason, error=excluded.error",
+            "fixed_costs_reason=excluded.fixed_costs_reason, error=excluded.error, "
+            "capital_to_grow_json=excluded.capital_to_grow_json",
             (ticker.strip().upper(), datetime.now(timezone.utc).isoformat(),
              json.dumps(insider) if insider is not None else None,
              fixed_costs.get("label"), fixed_costs.get("reason"),
-             result.get("error")),
+             result.get("error"),
+             json.dumps(capital_to_grow) if capital_to_grow is not None else None),
         )
 
 
 def all_results():
     """Every stored row, ticker ascending - [{"ticker", "checked_at",
-    "insider", "fixed_costs_label", "fixed_costs_reason", "error"},
-    ...]. `insider` is the decoded dict or None."""
+    "insider", "fixed_costs_label", "fixed_costs_reason",
+    "capital_to_grow", "error"}, ...]. `insider`/`capital_to_grow` are
+    the decoded dict or None."""
     with _conn() as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
@@ -78,6 +95,9 @@ def all_results():
     for r in rows:
         d = dict(r)
         d["insider"] = json.loads(d.pop("insider_json")) if d.get("insider_json") else None
+        d["capital_to_grow"] = (
+            json.loads(d.pop("capital_to_grow_json")) if d.get("capital_to_grow_json") else None
+        )
         out.append(d)
     return out
 

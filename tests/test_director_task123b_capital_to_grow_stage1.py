@@ -1,0 +1,358 @@
+"""
+TASK 123B Stage 1 (Director-directed, owner-approved spec, 28 Dec
+2026 - REPLACES an earlier same-day spec) - "Capital to grow" line
+(Buffett's See's Candy test): how much new capital each extra $1 of
+sales needed. CHECK ONLY - added to the existing card_extras_engine.py
++ the existing owner-only "Card extras check" admin panel. Zero edits
+to any existing card, scoring, scheduler, or Deep Dive code.
+
+Net tangible operating assets (NTA) = net PP&E + inventory + accounts
+receivable - accounts payable. Main figure = (NTA latest - NTA
+earliest) / (revenue latest - revenue earliest) over the last 5 fiscal
+years on file (earliest/latest must be >=3 years apart). Bands: Very
+low <15c | Low 15-50c | Medium 50c-$1.00 | High >$1.00. Half figures
+(earliest->middle, middle->latest) drive the "getting heavier/lighter"
+trend note. Not measurable: banks/insurers (financials_classifier,
+same as moat_engine), revenue flat/down, fewer than 3 years apart, or
+any of the 4 balance-sheet items missing.
+
+Run: python3 tests/test_director_task123b_capital_to_grow_stage1.py
+"""
+import datetime
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import pandas as pd
+
+import card_extras_engine as cee
+
+passed = 0
+failed = 0
+
+
+def check(label, condition):
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"  OK: {label}")
+    else:
+        failed += 1
+        print(f"  FAIL: {label}")
+
+
+_AS_OF = datetime.date(2026, 1, 1)
+
+
+def _bundle(income_rows, balance_rows, info=None, cols=None):
+    cols = cols or ["2020-12-31", "2021-12-31", "2022-12-31", "2023-12-31", "2024-12-31"]
+    income = pd.DataFrame({c: income_rows[i] for i, c in enumerate(cols) if i < len(income_rows)})
+    balance = pd.DataFrame({c: balance_rows[i] for i, c in enumerate(cols) if i < len(balance_rows)})
+    return {
+        "income": income, "balance": balance, "cashflow": None,
+        "income_q": None, "cashflow_q": None, "info": info or {},
+    }
+
+
+print("PART A: See's fixture - sales 30->383, NTA 8->40 -> ~9c, Very low")
+
+_sees_income = [{"Total Revenue": 30.0}, {"Total Revenue": 383.0}]
+# NTA = net_ppe + inventory + AR - AP. Earliest: 2+1+1-0=4... keep it
+# simple with net_ppe carrying the whole NTA figure and the other 3
+# rows flat/zero, so NTA_earliest=8, NTA_latest=40 exactly as given.
+_sees_balance = [
+    {"Net PPE": 8.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 40.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_sees_bundle = _bundle(_sees_income, _sees_balance, cols=["2020-12-31", "2024-12-31"])
+_r = cee.check_capital_to_grow("SEES", as_of_date=_AS_OF, bundle=_sees_bundle)
+check("A1: See's fixture -> main_cents ~9.1 (32/353*100)",
+      _r["band"] != cee.CAPITAL_NOT_MEASURABLE and abs(_r["main_cents"] - 9.1) < 0.2)
+check("A2: See's fixture -> band Very low", _r["band"] == cee.CAPITAL_VERY_LOW)
+check("A3: See's fixture -> reason carries the See's note and the ~9c figure",
+      "See's ~10c" in _r["reason"] and "9c" in _r["reason"])
+
+
+print()
+print("PART B: railroad-type fixture (heavy capital, little revenue growth) -> High")
+
+_rr_income = [{"Total Revenue": 500.0}, {"Total Revenue": 600.0}]
+_rr_balance = [
+    {"Net PPE": 1000.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 1500.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_rr_bundle = _bundle(_rr_income, _rr_balance, cols=["2020-12-31", "2024-12-31"])
+_r = cee.check_capital_to_grow("RAIL", as_of_date=_AS_OF, bundle=_rr_bundle)
+check("B1: railroad-type fixture -> main_cents 500.0 (500/100*100)",
+      abs(_r["main_cents"] - 500.0) < 0.01)
+check("B2: railroad-type fixture -> band High", _r["band"] == cee.CAPITAL_HIGH)
+
+
+print()
+print("PART C: band boundaries - 14.9c/15c/50c/$1.00")
+
+
+def _ratio_fixture(cents_target):
+    # NTA delta chosen so (NTA_latest - NTA_earliest) / 100 == cents_target
+    # cents, with revenue delta fixed at 100 (earliest 100 -> latest 200).
+    delta = cents_target
+    income = [{"Total Revenue": 100.0}, {"Total Revenue": 200.0}]
+    balance = [
+        {"Net PPE": 50.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+         "Goodwill And Other Intangible Assets": 0.0},
+        {"Net PPE": 50.0 + delta, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+         "Goodwill And Other Intangible Assets": 0.0},
+    ]
+    return _bundle(income, balance, cols=["2020-12-31", "2024-12-31"])
+
+
+for cents, expected_band, label in [
+    (14.9, cee.CAPITAL_VERY_LOW, "C1: 14.9c -> Very low"),
+    (15.0, cee.CAPITAL_LOW, "C2: exactly 15c -> Low"),
+    (50.0, cee.CAPITAL_MEDIUM, "C3: exactly 50c -> Medium"),
+    (100.0, cee.CAPITAL_HIGH, "C4: exactly $1.00 (100c) -> High"),
+]:
+    _r = cee.check_capital_to_grow("BND", as_of_date=_AS_OF, bundle=_ratio_fixture(cents))
+    check(label, _r["band"] == expected_band)
+
+
+print()
+print("PART D: middle-year pick for 4 and 5 years")
+
+_cols5 = ["2020-12-31", "2021-12-31", "2022-12-31", "2023-12-31", "2024-12-31"]
+_income5 = [{"Total Revenue": v} for v in (100.0, 150.0, 200.0, 250.0, 300.0)]
+_balance5 = [
+    {"Net PPE": v, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0}
+    for v in (10.0, 20.0, 30.0, 40.0, 50.0)
+]
+_r5 = cee.check_capital_to_grow("MID5", as_of_date=_AS_OF, bundle=_bundle(_income5, _balance5, cols=_cols5))
+# 5 years: middle index = 5//2 = 2 -> 2022-12-31 (FY3 of 5).
+# first half: (30-10)/(200-100)*100 = 20c; second half: (50-30)/(300-200)*100 = 20c.
+check("D1: 5 years -> first/second half both computed (middle = FY3)",
+      _r5["first_half_cents"] is not None and _r5["second_half_cents"] is not None)
+check("D2: 5 years -> first half ~20c, second half ~20c (same band -> no trend)",
+      abs(_r5["first_half_cents"] - 20.0) < 0.01 and abs(_r5["second_half_cents"] - 20.0) < 0.01
+      and _r5["trend"] is None)
+
+_cols4 = ["2021-12-31", "2022-12-31", "2023-12-31", "2024-12-31"]
+_income4 = [{"Total Revenue": v} for v in (100.0, 150.0, 200.0, 250.0)]
+_balance4 = [
+    {"Net PPE": v, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0}
+    for v in (10.0, 20.0, 40.0, 50.0)
+]
+_r4 = cee.check_capital_to_grow("MID4", as_of_date=_AS_OF, bundle=_bundle(_income4, _balance4, cols=_cols4))
+# 4 years (FY1..FY4): middle index = 4//2 = 2 -> FY3 (2023-12-31), per the
+# Director's own "tie use the later one, e.g. FY1..FY4 -> FY3" example.
+# first half: (40-10)/(200-100)*100 = 30c; second half: (50-40)/(250-200)*100 = 20c.
+check("D3: 4 years -> middle picked at FY3 (ties break later)",
+      abs(_r4["first_half_cents"] - 30.0) < 0.01 and abs(_r4["second_half_cents"] - 20.0) < 0.01)
+
+
+print()
+print("PART E: getting heavier / getting lighter trend")
+
+_heavier_balance = [
+    {"Net PPE": 10.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 15.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},   # +5 / +50 rev = 10c (Very low)
+    {"Net PPE": 95.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},   # +80 / +50 rev = 160c (High)
+]
+_heavier_income = [{"Total Revenue": v} for v in (100.0, 150.0, 200.0)]
+_r = cee.check_capital_to_grow(
+    "HEAVIER", as_of_date=_AS_OF,
+    bundle=_bundle(_heavier_income, _heavier_balance, cols=["2020-12-31", "2022-12-31", "2024-12-31"]))
+check("E1: first half Very low, second half High -> 'getting heavier'", _r["trend"] == "getting heavier")
+
+_lighter_balance = [
+    {"Net PPE": 10.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 90.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},   # +80 / +50 rev = 160c (High)
+    {"Net PPE": 95.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},   # +5 / +50 rev = 10c (Very low)
+]
+_lighter_income = [{"Total Revenue": v} for v in (100.0, 150.0, 200.0)]
+_r = cee.check_capital_to_grow(
+    "LIGHTER", as_of_date=_AS_OF,
+    bundle=_bundle(_lighter_income, _lighter_balance, cols=["2020-12-31", "2022-12-31", "2024-12-31"]))
+check("E2: first half High, second half Very low -> 'getting lighter'", _r["trend"] == "getting lighter")
+
+
+print()
+print("PART F: one half with falling revenue -> n/a for that half")
+
+_fallinghalf_income = [{"Total Revenue": v} for v in (200.0, 150.0, 300.0)]
+_fallinghalf_balance = [
+    {"Net PPE": 10.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 20.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 40.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_r = cee.check_capital_to_grow(
+    "FALLHALF", as_of_date=_AS_OF,
+    bundle=_bundle(_fallinghalf_income, _fallinghalf_balance, cols=["2020-12-31", "2022-12-31", "2024-12-31"]))
+check("F1: first half's revenue fell -> first_half_cents is None (n/a)", _r["first_half_cents"] is None)
+check("F2: second half still computed", _r["second_half_cents"] is not None)
+check("F3: main figure still shown (overall revenue rose 200->300)", _r["band"] is not None)
+check("F4: no trend note when either half is n/a", _r["trend"] is None)
+
+
+print()
+print("PART G: NTA fell while sales rose -> 'Very low - growth released capital'")
+
+_released_income = [{"Total Revenue": v} for v in (100.0, 300.0)]
+_released_balance = [
+    {"Net PPE": 80.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 72.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},   # NTA fell 80->72, revenue rose
+]
+_r = cee.check_capital_to_grow(
+    "RELEASED", as_of_date=_AS_OF,
+    bundle=_bundle(_released_income, _released_balance, cols=["2020-12-31", "2024-12-31"]))
+check("G1: NTA fell while sales rose -> band Very low", _r["band"] == cee.CAPITAL_VERY_LOW)
+check("G2: reason says 'growth released capital' with the actual (negative) figure",
+      "growth released capital" in _r["reason"] and "-4c" in _r["reason"])
+
+
+print()
+print("PART H: revenue fell overall -> Not measurable")
+
+_revfell_income = [{"Total Revenue": v} for v in (300.0, 100.0)]
+_revfell_balance = [
+    {"Net PPE": 10.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 20.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_r = cee.check_capital_to_grow(
+    "REVFELL", as_of_date=_AS_OF,
+    bundle=_bundle(_revfell_income, _revfell_balance, cols=["2020-12-31", "2024-12-31"]))
+check("H1: revenue fell overall -> Not measurable", _r["band"] == cee.CAPITAL_NOT_MEASURABLE)
+check("H2: reason says revenue flat or down", "revenue flat or down" in _r["reason"])
+
+
+print()
+print("PART I: bank/insurer -> Not measurable (financials_classifier, same as moat_engine)")
+
+_bank_bundle = _bundle(_sees_income, _sees_balance, info={"sector": "Financial Services"},
+                        cols=["2020-12-31", "2024-12-31"])
+_r = cee.check_capital_to_grow("BANK", as_of_date=_AS_OF, bundle=_bank_bundle)
+check("I1: Financial Services sector -> Not measurable", _r["band"] == cee.CAPITAL_NOT_MEASURABLE)
+check("I2: reason names the bank/insurer gate", "bank/insurer" in _r["reason"])
+
+
+print()
+print("PART J: missing payables (and other individual missing items) -> says which one")
+
+_missing_ap_balance = [
+    {"Net PPE": 8.0, "Inventory": 1.0, "Accounts Receivable": 1.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 40.0, "Inventory": 1.0, "Accounts Receivable": 1.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_r = cee.check_capital_to_grow(
+    "NOAP", as_of_date=_AS_OF,
+    bundle=_bundle(_sees_income, _missing_ap_balance, cols=["2020-12-31", "2024-12-31"]))
+check("J1: missing accounts payable row entirely -> Not measurable, names it",
+      _r["band"] == cee.CAPITAL_NOT_MEASURABLE and "accounts payable" in _r["reason"])
+
+_missing_ppe_balance = [
+    {"Inventory": 1.0, "Accounts Receivable": 1.0, "Accounts Payable": 1.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Inventory": 1.0, "Accounts Receivable": 1.0, "Accounts Payable": 1.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_r = cee.check_capital_to_grow(
+    "NOPPE", as_of_date=_AS_OF,
+    bundle=_bundle(_sees_income, _missing_ppe_balance, cols=["2020-12-31", "2024-12-31"]))
+check("J2: missing net PP&E row entirely -> Not measurable, names it",
+      _r["band"] == cee.CAPITAL_NOT_MEASURABLE and "net PP&E" in _r["reason"])
+
+
+print()
+print("PART K: acquisitions flag - goodwill+intangibles growth > 20% of revenue increase")
+
+_acq_income = [{"Total Revenue": v} for v in (100.0, 200.0)]
+_acq_balance = [
+    {"Net PPE": 10.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 5.0},
+    {"Net PPE": 20.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 30.0},   # +25 goodwill vs +100 revenue = 25% > 20%
+]
+_r = cee.check_capital_to_grow(
+    "ACQ", as_of_date=_AS_OF,
+    bundle=_bundle(_acq_income, _acq_balance, cols=["2020-12-31", "2024-12-31"]))
+check("K1: goodwill+intangibles grew >20% of the revenue increase -> acquisitions flag set",
+      _r["acquisitions"] is True)
+
+_noacq_balance = [
+    {"Net PPE": 10.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 5.0},
+    {"Net PPE": 20.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 10.0},   # +5 goodwill vs +100 revenue = 5% < 20%
+]
+_r = cee.check_capital_to_grow(
+    "NOACQ", as_of_date=_AS_OF,
+    bundle=_bundle(_acq_income, _noacq_balance, cols=["2020-12-31", "2024-12-31"]))
+check("K2: goodwill+intangibles growth below the 20% threshold -> no acquisitions flag",
+      _r["acquisitions"] is False)
+
+
+print()
+print("PART L: fewer than 3 years apart -> Not measurable")
+
+_tooclose_income = [{"Total Revenue": v} for v in (100.0, 150.0)]
+_tooclose_balance = [
+    {"Net PPE": 10.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 20.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_r = cee.check_capital_to_grow(
+    "TOOCLOSE", as_of_date=_AS_OF,
+    bundle=_bundle(_tooclose_income, _tooclose_balance, cols=["2022-12-31", "2024-12-31"]))
+check("L1: earliest/latest only 2 years apart -> Not measurable", _r["band"] == cee.CAPITAL_NOT_MEASURABLE)
+check("L2: reason says fewer than 3 years apart", "fewer than 3 years apart" in _r["reason"])
+
+
+print()
+print("PART M: missing statements / bad bundle -> Not measurable, never raises")
+
+_r = cee.check_capital_to_grow(
+    "NOBAL", as_of_date=_AS_OF,
+    bundle={"income": None, "balance": None, "cashflow": None, "income_q": None,
+            "cashflow_q": None, "info": {}})
+check("M1: missing balance sheet entirely -> Not measurable, no crash", _r["band"] == cee.CAPITAL_NOT_MEASURABLE)
+
+_r = cee.check_capital_to_grow("NOBUNDLE", as_of_date=_AS_OF, bundle=42)
+check("M2: a bundle that can't be processed at all -> Not measurable, never raises out",
+      _r["band"] == cee.CAPITAL_NOT_MEASURABLE)
+
+
+print()
+print("PART N: check_company()/run_full_check() wiring (no change to insider/fixed costs)")
+
+_combined = cee.check_company("SEES", market=None, as_of_date=_AS_OF, bundle=_sees_bundle)
+check("N1: check_company() includes a capital_to_grow key",
+      "capital_to_grow" in _combined and _combined["capital_to_grow"]["band"] == cee.CAPITAL_VERY_LOW)
+check("N2: check_company() still returns insider/fixed_costs/error unchanged in shape",
+      set(_combined.keys()) == {"ticker", "insider", "fixed_costs", "capital_to_grow", "error"})
+
+
+print()
+print("=" * 70)
+print(f"TASK 123B STAGE 1 RESULTS: {passed} passed, {failed} failed")
+print("=" * 70)
+sys.exit(0 if failed == 0 else 1)

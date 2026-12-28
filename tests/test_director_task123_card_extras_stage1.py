@@ -297,6 +297,11 @@ with mock.patch("top100_store.current_pool", return_value=_fake_roster), \
                                                      "source": "US SEC Form 4"}),
                             "fixed_costs": {"label": "High", "reason": "r"} if t != "AAPL"
                             else {"label": "Not measurable", "reason": "r2"},
+                            # TASK 123B: check_company()'s real shape now also
+                            # carries capital_to_grow - this mock's own fixed
+                            # dict must match it so run_full_check()'s lookup
+                            # of result["capital_to_grow"] doesn't KeyError.
+                            "capital_to_grow": {"band": "Not measurable", "reason": "r3"},
                             "error": "boom" if t == "AAPL" else None,
                         }):
     _counts = cee.run_full_check()

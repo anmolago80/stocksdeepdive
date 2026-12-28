@@ -35056,9 +35056,10 @@ def _render_card_extras_check_admin_panel():
     st.caption(
         "Owner-only, on demand - never runs automatically. Checks insider "
         "buying/selling (last 90 days, ASX Appendix 3Y / US SEC Form 4 only - "
-        "every other market shows nothing, never guessed) and a fixed-costs "
-        "label (unchanged cyclical_gems_engine.check_operating_leverage()) for "
-        "every current Top 200 company, all tabs including the ASX extension. "
+        "every other market shows nothing, never guessed), a fixed-costs "
+        "label (unchanged cyclical_gems_engine.check_operating_leverage()), and "
+        "a capital-to-grow figure (TASK 123B - Buffett's See's test) for every "
+        "current Top 200 company, all tabs including the ASX extension. "
         "Stage 1 only: nothing here changes any card, score, ranking, or "
         "Deep Dive page."
     )
@@ -35075,6 +35076,15 @@ def _render_card_extras_check_admin_panel():
             f"fixed costs measurable: {_counts['fixed_costs_measurable']} · "
             f"fixed costs not measurable: {_counts['fixed_costs_not_measurable']} · "
             f"errors: {_counts['errors']}"
+        )
+        st.caption(
+            f"Capital to grow - Very low: {_counts['capital_very_low']} · "
+            f"Low: {_counts['capital_low']} · Medium: {_counts['capital_medium']} · "
+            f"High: {_counts['capital_high']} · "
+            f"not measurable: {_counts['capital_not_measurable']} · "
+            f"getting heavier: {_counts['capital_getting_heavier']} · "
+            f"getting lighter: {_counts['capital_getting_lighter']} · "
+            f"includes acquisitions: {_counts['capital_acquisitions']}"
         )
 
     _results = card_extras_store.all_results()
@@ -35094,12 +35104,20 @@ def _render_card_extras_check_admin_panel():
                 f"{insider['total_value']:+.0f}, {insider['most_recent_date'] or '-'})"
             )
             source_cell = insider["source"]
+        ctg = r.get("capital_to_grow") or {}
         _rows.append({
             "Ticker": r["ticker"],
             "Insider (90d)": insider_cell,
             "Source": source_cell,
             "Fixed costs": r.get("fixed_costs_label") or "-",
             "Reason": r.get("fixed_costs_reason") or "-",
+            "Capital to grow": ctg.get("main_cents") if ctg.get("main_cents") is not None else "-",
+            "Band": ctg.get("band") or "-",
+            "1st half (c)": ctg.get("first_half_cents") if ctg.get("first_half_cents") is not None else "-",
+            "2nd half (c)": ctg.get("second_half_cents") if ctg.get("second_half_cents") is not None else "-",
+            "Trend": ctg.get("trend") or "-",
+            "Capital reason": ctg.get("reason") or "-",
+            "Acquisitions": "Yes" if ctg.get("acquisitions") else "",
             "Error": r.get("error") or "",
         })
     st.dataframe(pd.DataFrame(_rows), width='stretch', hide_index=True)

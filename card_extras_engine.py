@@ -33,6 +33,32 @@ cyclical_gems_engine's own operating-leverage math.
     _as_of_bundle() - the exact same two-call path cyclical_gems_
     engine.check()'s own entry point uses internally to build this
     function's own required input, unchanged.
+  - Capital to grow (TASK 123B, Director-directed, owner-approved
+    spec, 28 Dec 2026 - REPLACES an earlier same-day spec): Buffett's
+    See's Candy test - how much new capital each extra $1 of sales
+    needed. Net tangible operating assets (NTA) = net PP&E + inventory
+    + accounts receivable - accounts payable (excludes cash, goodwill,
+    intangibles, investments, debt). Reuses auto_compounder_engine.
+    series_by_date() (the SAME {date: value} statement-row lookup
+    Cyclical gems' own check_operating_leverage() already calls via
+    auto_compounder_engine.series_by_date(income, "revenue") one
+    function away) for "revenue"/"net_ppe"/"inventory"/"goodwill_and_
+    intangibles" - all 4 already registered in that module's own
+    _ROW_ALIASES - and the SAME function for accounts receivable/
+    payable, which are NOT registered there (this codebase has never
+    read either row before): _series_by_date_any() below tries each of
+    several literal candidate row names in turn through that one
+    public function, relying entirely on its own existing exact-then-
+    fuzzy-substring row-name matching (auto_compounder_engine._find_
+    row()) for resilience - no private alias table duplicated or
+    added to auto_compounder_engine.py itself. UNVERIFIED (disclosed,
+    not silently assumed): this session's sandbox cannot reach Yahoo
+    live (network-blocked), so these candidate names are yfinance's
+    well-established standardized row names, not confirmed against a
+    live fetch this session - see the Stage 1 report. Bank/insurer
+    detection reuses financials_classifier.is_financials() unchanged -
+    the SAME shared classifier moat_engine.py's own financial mode
+    already uses, per the Director's own explicit instruction.
 
 Stage 1 is read-only/check-only: this module makes ZERO changes to
 any existing card, scoring, scheduler, or Deep Dive code. It is
@@ -43,8 +69,10 @@ store.py's own persistence of that panel's last full-check run.
 import datetime
 from datetime import timedelta, timezone
 
+import auto_compounder_engine as ace
 import cyclical_gems_config as cgc
 import cyclical_gems_engine
+import financials_classifier
 import fundamentals_data
 import insider_store
 import top100_store
@@ -55,6 +83,32 @@ FIXED_COSTS_HIGH = "High"
 FIXED_COSTS_MEDIUM = "Medium"
 FIXED_COSTS_LOW = "Low"
 FIXED_COSTS_NOT_MEASURABLE = "Not measurable"
+
+CAPITAL_VERY_LOW = "Very low"
+CAPITAL_LOW = "Low"
+CAPITAL_MEDIUM = "Medium"
+CAPITAL_HIGH = "High"
+CAPITAL_NOT_MEASURABLE = "Not measurable"
+
+# TASK 123B: the main figure's own band boundaries, in cents-per-$1 of
+# revenue growth - half-open on the lower bound of each band (exactly
+# 15c is Low, exactly 50c is Medium, exactly 100c/$1.00 is High), the
+# same half-open convention TASK 123's own fixed-costs bands already
+# use (see _fixed_costs_label()'s own ">= 15" test above).
+_CAPITAL_BAND_ORDER = {CAPITAL_VERY_LOW: 0, CAPITAL_LOW: 1, CAPITAL_MEDIUM: 2, CAPITAL_HIGH: 3}
+
+CAPITAL_TO_GROW_LOOKBACK_YEARS = 5
+CAPITAL_TO_GROW_MIN_YEARS_APART = 3
+# Acquisitions-distort-the-numbers flag: goodwill+intangibles growth
+# exceeding this fraction of the revenue increase over the same period.
+CAPITAL_ACQUISITION_GOODWILL_PCT_OF_REVENUE_DELTA = 0.20
+
+# yfinance's own standardized balance-sheet row names for accounts
+# receivable/payable - NOT registered in auto_compounder_engine.
+# _ROW_ALIASES (never read anywhere in this codebase before TASK
+# 123B). Tried in order via _series_by_date_any() below.
+_ACCOUNTS_RECEIVABLE_CANDIDATES = ["Accounts Receivable", "Receivables"]
+_ACCOUNTS_PAYABLE_CANDIDATES = ["Accounts Payable", "Payables And Accrued Expenses", "Payables"]
 
 
 def _market_for_ticker(ticker):
@@ -181,14 +235,172 @@ def check_fixed_costs(ticker, as_of_date=None, bundle=None):
     return {"label": label, "reason": reason}
 
 
+def _series_by_date_any(df, candidates):
+    """Like auto_compounder_engine.series_by_date(df, key), but tries
+    each name in `candidates` in turn and returns the first non-empty
+    result - for a row (accounts receivable/payable) that has no
+    registered _ROW_ALIASES entry, so no literal key alone is
+    guaranteed to match. Each candidate still goes through that one
+    shared function's own existing exact-then-fuzzy-substring row
+    matching - nothing new is added to auto_compounder_engine.py."""
+    for name in candidates:
+        result = ace.series_by_date(df, name)
+        if result:
+            return result
+    return {}
+
+
+def _capital_band_for_cents(cents):
+    """Very low/Low/Medium/High for a cents-per-$1 figure - half-open
+    on the lower bound of each band, the Director's own stated
+    boundaries (<15c / 15-50c / 50c-$1.00 / >$1.00)."""
+    if cents < 15:
+        return CAPITAL_VERY_LOW
+    if cents < 50:
+        return CAPITAL_LOW
+    if cents < 100:
+        return CAPITAL_MEDIUM
+    return CAPITAL_HIGH
+
+
+def _capital_to_grow_reason(band, cents, released_capital):
+    """The Director's own card-text pattern - the "(See's ~10c)" note
+    is stated ONLY for the plain Very low case, never for the
+    "growth released capital" special case (which has its own,
+    different wording and shows the actual, possibly negative,
+    figure instead)."""
+    if released_capital:
+        sign = "-" if cents < 0 else ""
+        return f"Very low - growth released capital (~{sign}{abs(round(cents))}c)"
+    if band == CAPITAL_VERY_LOW:
+        return (f"Very low - each extra $1 of sales needed ~{round(cents)}c "
+                f"of new capital (See's ~10c)")
+    return f"{band} - each extra $1 of sales needed ~{round(cents)}c of new capital"
+
+
+def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
+    """TASK 123B Stage 1 - {"main_cents", "band", "reason",
+    "first_half_cents", "second_half_cents", "trend", "acquisitions",
+    "years"} on success, or {"band": CAPITAL_NOT_MEASURABLE, "reason":
+    "..."} when not measurable (never raises). `years` is every
+    common fiscal year's own {date, revenue, net_ppe, inventory,
+    accounts_receivable, accounts_payable, nta} row, earliest first -
+    kept for Stage 2's own Deep Dive table, unused by Stage 1's admin
+    check itself."""
+    as_of_date = as_of_date or datetime.date.today()
+    if isinstance(as_of_date, datetime.datetime):
+        as_of_date = as_of_date.date()
+    try:
+        if bundle is None:
+            bundle = fundamentals_data.get_bundle(ticker)
+        as_of_bundle = cyclical_gems_engine._as_of_bundle(bundle, as_of_date)
+        income, balance, info = (
+            as_of_bundle.get("income"), as_of_bundle.get("balance"), as_of_bundle.get("info") or {})
+        if income is None or balance is None or getattr(income, "empty", True) or getattr(balance, "empty", True):
+            return {"band": CAPITAL_NOT_MEASURABLE, "reason": "Not measurable - insufficient statement data"}
+
+        if financials_classifier.is_financials(info, ticker=ticker):
+            return {"band": CAPITAL_NOT_MEASURABLE, "reason": "Not measurable - bank/insurer"}
+
+        revenue_by_date = ace.series_by_date(income, "revenue")
+        net_ppe_by_date = ace.series_by_date(balance, "net_ppe")
+        inventory_by_date = ace.series_by_date(balance, "inventory")
+        ar_by_date = _series_by_date_any(balance, _ACCOUNTS_RECEIVABLE_CANDIDATES)
+        ap_by_date = _series_by_date_any(balance, _ACCOUNTS_PAYABLE_CANDIDATES)
+        gwi_by_date = ace.series_by_date(balance, "goodwill_and_intangibles")
+
+        for name, series in (
+            ("net PP&E", net_ppe_by_date), ("inventory", inventory_by_date),
+            ("accounts receivable", ar_by_date), ("accounts payable", ap_by_date),
+        ):
+            if not series:
+                return {"band": CAPITAL_NOT_MEASURABLE, "reason": f"Not measurable - missing {name}"}
+
+        common_dates = sorted(
+            d for d in revenue_by_date
+            if d in net_ppe_by_date and d in inventory_by_date and d in ar_by_date and d in ap_by_date
+            and revenue_by_date[d] is not None and net_ppe_by_date[d] is not None
+            and inventory_by_date[d] is not None and ar_by_date[d] is not None and ap_by_date[d] is not None
+        )
+        common_dates = common_dates[-CAPITAL_TO_GROW_LOOKBACK_YEARS:]
+        if len(common_dates) < 2:
+            return {"band": CAPITAL_NOT_MEASURABLE,
+                    "reason": "Not measurable - fewer than 2 fiscal years on file with all 4 balance-sheet items"}
+
+        def nta(d):
+            return net_ppe_by_date[d] + inventory_by_date[d] + ar_by_date[d] - ap_by_date[d]
+
+        earliest, latest = common_dates[0], common_dates[-1]
+        if (latest.year - earliest.year) < CAPITAL_TO_GROW_MIN_YEARS_APART:
+            return {"band": CAPITAL_NOT_MEASURABLE,
+                    "reason": f"Not measurable - fewer than {CAPITAL_TO_GROW_MIN_YEARS_APART} years apart "
+                              f"({earliest.isoformat()} to {latest.isoformat()})"}
+
+        rev_earliest, rev_latest = revenue_by_date[earliest], revenue_by_date[latest]
+        if rev_latest <= rev_earliest:
+            return {"band": CAPITAL_NOT_MEASURABLE, "reason": "Not measurable - revenue flat or down"}
+
+        main_ratio = (nta(latest) - nta(earliest)) / (rev_latest - rev_earliest)
+        main_cents = main_ratio * 100
+        released_capital = main_cents < 0
+        band = CAPITAL_VERY_LOW if released_capital else _capital_band_for_cents(main_cents)
+        reason = _capital_to_grow_reason(band, main_cents, released_capital)
+
+        mid_index = len(common_dates) // 2
+        middle = common_dates[mid_index]
+
+        def half_cents(d_from, d_to):
+            if revenue_by_date[d_to] <= revenue_by_date[d_from]:
+                return None
+            return ((nta(d_to) - nta(d_from)) / (revenue_by_date[d_to] - revenue_by_date[d_from])) * 100
+
+        first_half_cents = half_cents(earliest, middle) if middle != earliest else None
+        second_half_cents = half_cents(middle, latest) if middle != latest else None
+
+        trend = None
+        if first_half_cents is not None and second_half_cents is not None:
+            band1 = _capital_band_for_cents(first_half_cents) if first_half_cents >= 0 else CAPITAL_VERY_LOW
+            band2 = _capital_band_for_cents(second_half_cents) if second_half_cents >= 0 else CAPITAL_VERY_LOW
+            order1, order2 = _CAPITAL_BAND_ORDER[band1], _CAPITAL_BAND_ORDER[band2]
+            if order2 > order1:
+                trend = "getting heavier"
+            elif order2 < order1:
+                trend = "getting lighter"
+
+        acquisitions = False
+        if earliest in gwi_by_date and latest in gwi_by_date \
+                and gwi_by_date[earliest] is not None and gwi_by_date[latest] is not None:
+            gwi_delta = gwi_by_date[latest] - gwi_by_date[earliest]
+            rev_delta = rev_latest - rev_earliest
+            if rev_delta > 0 and gwi_delta > CAPITAL_ACQUISITION_GOODWILL_PCT_OF_REVENUE_DELTA * rev_delta:
+                acquisitions = True
+
+        years = [
+            {"date": d.isoformat(), "revenue": revenue_by_date[d], "net_ppe": net_ppe_by_date[d],
+             "inventory": inventory_by_date[d], "accounts_receivable": ar_by_date[d],
+             "accounts_payable": ap_by_date[d], "nta": nta(d)}
+            for d in common_dates
+        ]
+
+        return {
+            "main_cents": round(main_cents, 1), "band": band, "reason": reason,
+            "first_half_cents": round(first_half_cents, 1) if first_half_cents is not None else None,
+            "second_half_cents": round(second_half_cents, 1) if second_half_cents is not None else None,
+            "trend": trend, "acquisitions": acquisitions, "years": years,
+        }
+    except Exception as e:
+        return {"band": CAPITAL_NOT_MEASURABLE, "reason": f"Not measurable - error: {e}"}
+
+
 def check_company(ticker, market=None, as_of_date=None, bundle=None):
-    """{"ticker", "insider", "fixed_costs", "error"} - the combined
-    Stage 1 check for one company. `insider` is check_insider_
-    activity()'s own dict or None (unsupported market); `fixed_costs`
-    is check_fixed_costs()'s own dict; `error` is a string if the
-    WHOLE check for this ticker failed outright (never raises - a
-    bad ticker must never abort the admin panel's own full-roster
-    loop)."""
+    """{"ticker", "insider", "fixed_costs", "capital_to_grow", "error"} -
+    the combined Stage 1 check for one company. `insider` is check_
+    insider_activity()'s own dict or None (unsupported market);
+    `fixed_costs` is check_fixed_costs()'s own dict; `capital_to_grow`
+    is check_capital_to_grow()'s own dict (TASK 123B); `error` is a
+    string if the WHOLE check for this ticker failed outright (never
+    raises - a bad ticker must never abort the admin panel's own
+    full-roster loop)."""
     try:
         insider = check_insider_activity(ticker, market=market)
     except Exception as e:
@@ -197,8 +409,12 @@ def check_company(ticker, market=None, as_of_date=None, bundle=None):
     else:
         insider_error = None
     fixed_costs = check_fixed_costs(ticker, as_of_date=as_of_date, bundle=bundle)
+    capital_to_grow = check_capital_to_grow(ticker, as_of_date=as_of_date, bundle=bundle)
     error = insider_error
-    return {"ticker": ticker, "insider": insider, "fixed_costs": fixed_costs, "error": error}
+    return {
+        "ticker": ticker, "insider": insider, "fixed_costs": fixed_costs,
+        "capital_to_grow": capital_to_grow, "error": error,
+    }
 
 
 def current_top200_roster():
@@ -227,17 +443,27 @@ def run_full_check(log=print):
     check_company() for every CURRENT Top 200 company (current_top200_
     roster()), saves each result via card_extras_store.save_result(),
     and returns {"total", "insider_found", "insider_not_applicable",
-    "fixed_costs_measurable", "fixed_costs_not_measurable", "errors"}
-    for the panel's own counts row. Never raises for a single ticker's
-    own failure - check_company() already isolates that per-ticker,
-    this function's own per-row save is wrapped too so one bad row
-    (e.g. a DB hiccup) can't abort the whole run."""
+    "fixed_costs_measurable", "fixed_costs_not_measurable",
+    "capital_very_low", "capital_low", "capital_medium", "capital_high",
+    "capital_not_measurable", "capital_getting_heavier",
+    "capital_getting_lighter", "capital_acquisitions", "errors"} for
+    the panel's own counts row. Never raises for a single ticker's own
+    failure - check_company() already isolates that per-ticker, this
+    function's own per-row save is wrapped too so one bad row (e.g. a
+    DB hiccup) can't abort the whole run."""
     import card_extras_store
     roster = current_top200_roster()
     card_extras_store.clear_all()
     counts = {
         "total": len(roster), "insider_found": 0, "insider_not_applicable": 0,
-        "fixed_costs_measurable": 0, "fixed_costs_not_measurable": 0, "errors": 0,
+        "fixed_costs_measurable": 0, "fixed_costs_not_measurable": 0,
+        "capital_very_low": 0, "capital_low": 0, "capital_medium": 0, "capital_high": 0,
+        "capital_not_measurable": 0, "capital_getting_heavier": 0, "capital_getting_lighter": 0,
+        "capital_acquisitions": 0, "errors": 0,
+    }
+    _capital_band_count_key = {
+        CAPITAL_VERY_LOW: "capital_very_low", CAPITAL_LOW: "capital_low",
+        CAPITAL_MEDIUM: "capital_medium", CAPITAL_HIGH: "capital_high",
     }
     for row in roster:
         ticker = row.get("ticker")
@@ -256,4 +482,15 @@ def run_full_check(log=print):
             counts["fixed_costs_not_measurable"] += 1
         else:
             counts["fixed_costs_measurable"] += 1
+        ctg = result["capital_to_grow"]
+        if ctg["band"] == CAPITAL_NOT_MEASURABLE:
+            counts["capital_not_measurable"] += 1
+        else:
+            counts[_capital_band_count_key[ctg["band"]]] += 1
+            if ctg.get("trend") == "getting heavier":
+                counts["capital_getting_heavier"] += 1
+            elif ctg.get("trend") == "getting lighter":
+                counts["capital_getting_lighter"] += 1
+            if ctg.get("acquisitions"):
+                counts["capital_acquisitions"] += 1
     return counts
