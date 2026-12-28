@@ -202,6 +202,10 @@ _known_later_new_keys = {
     'key="_t122_run_ts"', 'key="_t122_run_comm"', 'key="_t122_run_ind"',
     'key="_t122_collect_ts"', 'key="_t122_collect_comm"', 'key="_t122_collect_ind"',
     'key="_t122_ind_test_picker"', 'key="_t122_ind_test_button"',
+    # TASK 121B PART B4 (Director-directed, urgent, 27 Dec 2026): the
+    # new owner-only notification bell's own popover widget key -
+    # legitimate NEW key= value, same reasoning as every addition above.
+    'key="admin_bell"',
     # TASK 123 Stage 1 (Director-directed, urgent, 28 Dec 2026): the
     # new "Card extras check" admin panel's own widget key -
     # legitimate NEW key= value, same reasoning as every addition above.

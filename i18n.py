@@ -5140,6 +5140,14 @@ EN = {
     "temp_setback.empty": "No temporary setbacks found today.",
     "temp_setback.box_prefix": "Temporary setback",
     "temp_setback.box_none": "None identified",
+    # TASK 121A2 (Director-directed, urgent, 27 Dec 2026) - PART A3's
+    # display half: the "Forecasts: EPS next year +4.2%... (up)" card/
+    # Deep Dive line (estimate_revision_render.py).
+    "estimate_revision.forecast_line": "Forecasts: EPS next year",
+    "estimate_revision.direction.up": "up",
+    "estimate_revision.direction.down": "down",
+    "estimate_revision.direction.flat": "flat",
+    "estimate_revision_filter_label": "Estimates",
     "temp_setback.appears_on_label": "Appears on",
     "temp_setback.price_fall_label": "Price fall from 3-year high",
     "temp_setback.checks_passed_label": "Checks passed",
@@ -9433,6 +9441,12 @@ ES = {
     "temp_setback.empty": "No se encontraron contratiempos temporales hoy.",
     "temp_setback.box_prefix": "Contratiempo temporal",
     "temp_setback.box_none": "Ninguno identificado",
+    # TASK 121A2 (Director-directed, urgent, 27 Dec 2026).
+    "estimate_revision.forecast_line": "Previsiones: BPA el próximo año",
+    "estimate_revision.direction.up": "al alza",
+    "estimate_revision.direction.down": "a la baja",
+    "estimate_revision.direction.flat": "estable",
+    "estimate_revision_filter_label": "Estimaciones",
     "temp_setback.appears_on_label": "Aparece en",
     "temp_setback.price_fall_label": "Caída de precio desde el máximo de 3 años",
     "temp_setback.checks_passed_label": "Controles aprobados",

@@ -145,6 +145,7 @@ CONFIG (Railway environment variables, all optional):
 """
 
 import json
+import logging
 import os
 import queue
 import re
@@ -637,6 +638,25 @@ def _cfg():
         # the same day).
         "rising_stars_hour": int(os.environ.get("RISING_STARS_UTC_HOUR", "0")),
         "rising_stars_minute": int(os.environ.get("RISING_STARS_UTC_MINUTE", "30")),
+        # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A1) -
+        # the nightly signal record. 03:00 UTC: comfortably after every
+        # same-night scoring/membership gate (temp setback AI submit
+        # 01:45, cyclical gems AI submit 02:15, industries AI submit
+        # 02:30 - see signal_record_job.py's own module docstring) so
+        # it reads whatever's ACTUALLY stored at that point, same as a
+        # real visitor would see - never chained off a "pending_for"
+        # scan day like top100/rising_stars above, since there is no
+        # same-night point at which every AI batch has actually
+        # resolved (they're async; this job never waits for them).
+        "signal_record_hour": int(os.environ.get("SIGNAL_RECORD_UTC_HOUR", "3")),
+
+        # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4)
+        # - the monthly cohort results job. 1 hour after signal_
+        # record_hour (04:00 UTC default) so tonight's own full rows
+        # (what a 1-month-old cohort might need, the shortest window)
+        # are already saved before this job ever looks for a cohort
+        # whose window finishes today.
+        "signal_cohort_hour": int(os.environ.get("SIGNAL_COHORT_UTC_HOUR", "4")),
     }
 
 
@@ -2850,6 +2870,52 @@ def _run_cyclical_gems_ai_job_if_due(state, now, log, log_error=None):
         _release_job_lock("cyclical_gems_ai")
 
 
+_DEPS_ALERT_CHECK_HOUR = 5
+_DEPS_ALERT_CHECK_MINUTE = 0
+
+
+def _deps_alert_check_trigger_due(state, now, hour=_DEPS_ALERT_CHECK_HOUR,
+                                   minute=_DEPS_ALERT_CHECK_MINUTE):
+    """True on the first tick each UTC calendar day at/after hour:
+    minute, if today's check hasn't already run - same daily
+    wall-clock shape as _industries_ai_trigger_due() above."""
+    today = now.strftime("%Y-%m-%d")
+    if state.get("last_deps_alert_check_date") == today:
+        return False
+    gate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return now >= gate
+
+
+def _run_deps_alert_check_if_due(state, now, log, log_error=None):
+    """Director fix round (28 Dec 2026), TASK 121B PART B4/B5: dependency_
+    check_store.is_red() already treats "no report arrived in over
+    STALE_DAYS_THRESHOLD days" as red, same as a bad/outdated one -
+    but the PART B5 push itself only ever fired from inside server.py's
+    own report-arrival endpoint, which by construction never runs again
+    once the weekly GitHub Actions workflow goes silent (a missing/
+    rotated ADMIN_REFRESH_KEY secret, the workflow disabled, or failing
+    before it can POST). This is the ONLY thing that can still catch
+    that silent case and push the owner's phone about it. A single
+    cheap read (dependency_check_store.is_red()) plus, at most, one
+    already-capped push (dependency_check_store.maybe_push_alert()'s
+    own alerts_sent_today() < MAX_ALERTS_PER_DAY guard) - no lock or
+    attempts-cap needed, unlike the heavier nightly jobs above: this
+    can never do partial/unsafe work if interrupted mid-tick, so a
+    missed day just means tomorrow's tick checks again."""
+    log_error = log_error or log
+    if not _deps_alert_check_trigger_due(state, now):
+        return
+    today = now.strftime("%Y-%m-%d")
+    try:
+        import dependency_check_store
+        dependency_check_store.maybe_push_alert(log=log)
+        state = _load_state()
+        state["last_deps_alert_check_date"] = today
+        _save_state(state)
+    except Exception as e:
+        log_error(f"[scheduler] Dependency-check alert tick failed: {e}")
+
+
 def _industries_trigger_due(state, now):
     """TASK 107 (Industries, 19 Dec 2026): True on the first tick
     at/after the most recent Saturday 23:00 UTC checkpoint, if this
@@ -3383,6 +3449,108 @@ def _run_volume_check(log):
         quote_snapshot_store.prune_old(log=log)
     except Exception as e:
         log(f"[scheduler] quote snapshot prune failed: {e}")
+    # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A5): same
+    # nightly slot, own two rolling-retention windows (2 years for the
+    # raw nightly rows, 10 years for the cohort result lines - see
+    # signal_record_store.py's own module docstring for why they
+    # differ) - same "log on failure only, never raise" contract as
+    # every prune above.
+    try:
+        import signal_record_store
+        signal_record_store.prune_old_signal_records(log=log)
+        signal_record_store.prune_old_cohort_results(log=log)
+    except Exception as e:
+        log(f"[scheduler] signal record prune failed: {e}")
+
+
+def _run_signal_record_job_if_due(state, now, cfg, log, log_error=None):
+    """TASK 121A Director fix (27 Dec 2026): the nightly signal record
+    write. Original build set state["last_signal_record_date"] BEFORE
+    running the job - a restart mid-job (e.g. a deploy landing right
+    at 03:00 UTC) would lose that night's record for good, since the
+    date was already marked done. Fixed to the EXACT same wall-clock-
+    daily attempts-cap shape _run_commodities_job_if_due()/
+    _run_temp_setback_ai_job_if_due() already use: last_signal_
+    record_date is set ONLY after run_nightly_signal_record() returns
+    without raising, and a run that dies mid-job (crash, hard kill)
+    leaves it unset, so the NEXT tick retries the same day - capped at
+    _DAILY_JOB_RETRY_CAP (2) attempts, never unboundedly many. Own
+    lock ("signal_record"), never colliding with any other job above."""
+    log_error = log_error or log
+    today = now.strftime("%Y-%m-%d")
+    if (now.hour < cfg["signal_record_hour"]) or (state.get("last_signal_record_date") == today):
+        return
+    _sr_attempts = state.get("signal_record_attempts", {})
+    _n_sr_today = _sr_attempts.get(today, 0)
+    if _n_sr_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Signal record for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
+    if not _acquire_job_lock("signal_record", log):
+        log("[scheduler] Signal record job skipped - another process already holds the lock")
+        return
+    try:
+        state = _load_state()
+        state["signal_record_attempts"] = {today: _n_sr_today + 1}
+        _save_state(state)
+        _mark_job_started("signal_record", today, datetime.now(timezone.utc))
+        log(f"[scheduler] Signal record job due for {today} "
+            f"[attempt {_n_sr_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
+        import signal_record_job
+        _record_job("signal_record", log,
+                    lambda lg: signal_record_job.run_nightly_signal_record(today, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_signal_record_date"] = today
+        _save_state(state)
+        _clear_job_started("signal_record")
+    except Exception as e:
+        log_error(f"[scheduler] Signal record job failed: {e}")
+    finally:
+        _release_job_lock("signal_record")
+
+
+def _run_signal_cohort_job_if_due(state, now, cfg, log, log_error=None):
+    """TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
+    the monthly cohort results job - own hour (signal_cohort_hour),
+    own lock ("signal_cohort"), own wall-clock-daily attempts cap,
+    EXACT same restart-safe shape as _run_signal_record_job_if_due()
+    right above (last_signal_cohort_date set ONLY after the job
+    returns without raising, so a crash mid-run retries the same day
+    rather than silently losing it, same reasoning as that job's own
+    Director-fix)."""
+    log_error = log_error or log
+    today = now.strftime("%Y-%m-%d")
+    if (now.hour < cfg["signal_cohort_hour"]) or (state.get("last_signal_cohort_date") == today):
+        return
+    _sc_attempts = state.get("signal_cohort_attempts", {})
+    _n_sc_today = _sc_attempts.get(today, 0)
+    if _n_sc_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Signal cohort job for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
+    if not _acquire_job_lock("signal_cohort", log):
+        log("[scheduler] Signal cohort job skipped - another process already holds the lock")
+        return
+    try:
+        state = _load_state()
+        state["signal_cohort_attempts"] = {today: _n_sc_today + 1}
+        _save_state(state)
+        _mark_job_started("signal_cohort", today, datetime.now(timezone.utc))
+        log(f"[scheduler] Signal cohort job due for {today} "
+            f"[attempt {_n_sc_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
+        import signal_record_job
+        _record_job("signal_cohort", log,
+                    lambda lg: signal_record_job.run_monthly_cohort_job(today, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_signal_cohort_date"] = today
+        _save_state(state)
+        _clear_job_started("signal_cohort")
+    except Exception as e:
+        log_error(f"[scheduler] Signal cohort job failed: {e}")
+    finally:
+        _release_job_lock("signal_cohort")
 
 
 # 17 Sep 2026 (restart-resilience fix): how long after the scan hour a
@@ -3598,6 +3766,13 @@ _INTERRUPTIBLE_JOB_NAMES = (
     "industries_ai", "temp_setback", "temp_setback_ai",
     # TASK 116 (Director-directed, 26 Dec 2026).
     "cyclical_gems", "cyclical_gems_ai",
+    # TASK 121A (Director-directed, urgent, 27 Dec 2026, restart-
+    # safety fix): same wall-clock-daily attempts-cap shape as
+    # "commodities"/"cyclical_gems" above.
+    "signal_record",
+    # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
+    # same shape, own job.
+    "signal_cohort",
 )
 
 _INTERRUPTED_JOB_WHAT_IS_LEFT = {
@@ -3675,6 +3850,12 @@ _INTERRUPTED_JOB_ATTEMPTS_KEY = {
     # change to make).
     "cyclical_gems": "cyclical_gems_attempts",
     "cyclical_gems_ai": "cyclical_gems_ai_attempts",
+    # TASK 121A (Director-directed, urgent, 27 Dec 2026, restart-
+    # safety fix): wall-clock-daily, same shape as "commodities" above.
+    "signal_record": "signal_record_attempts",
+    # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
+    # same shape, own job.
+    "signal_cohort": "signal_cohort_attempts",
 }
 
 
@@ -3708,6 +3889,14 @@ def _interrupted_job_next_run_hour_minute(job_name, cfg):
         # TASK 116 (Director-directed, 26 Dec 2026).
         "cyclical_gems": (_CYCLICAL_GEMS_HOUR, _CYCLICAL_GEMS_MINUTE),
         "cyclical_gems_ai": (_CYCLICAL_GEMS_AI_HOUR, _CYCLICAL_GEMS_AI_MINUTE),
+        # TASK 121A (Director-directed, urgent, 27 Dec 2026, restart-
+        # safety fix): signal_record has no separate minute constant -
+        # its own trigger is a plain hour gate (cfg["signal_record_
+        # hour"]), same as _run_signal_record_job_if_due()'s own check.
+        "signal_record": (cfg["signal_record_hour"], 0),
+        # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
+        # same shape as "signal_record" above.
+        "signal_cohort": (cfg["signal_cohort_hour"], 0),
     }[job_name]
 
 
@@ -6213,6 +6402,22 @@ def _loop(log):
                         log("[scheduler] volume check skipped - another process "
                             "already holds the lock")
 
+                # TASK 121A (Director-directed, urgent, 27 Dec 2026,
+                # PART A1/A8; restart-safety fix same day): nightly
+                # signal record - own hour/own lock, never chained off
+                # top100's own pending_for (see signal_record_job.py's
+                # own module docstring for why 03:00 UTC is the safe
+                # point) - see _run_signal_record_job_if_due()'s own
+                # docstring for the attempts-cap/safe-marking-order
+                # shape (identical to _run_commodities_job_if_due()).
+                _run_signal_record_job_if_due(state, now, cfg, log, log_error=_log_error)
+
+                # TASK 121A2 (Director-directed, urgent, 27 Dec 2026,
+                # PART A4): monthly cohort results - own hour (1h
+                # after signal_record_hour so tonight's own rows are
+                # already saved), own lock, same restart-safe shape.
+                _run_signal_cohort_job_if_due(state, now, cfg, log, log_error=_log_error)
+
                 # Top 100 tab, Commit 1: nightly selection + AI-scoring
                 # batch poll/submit - one-calendar-scan-day-per-run
                 # guard, its own lock (never colliding with backup/
@@ -6273,6 +6478,14 @@ def _loop(log):
                 # gems_ai_job_if_due()'s own docstrings.
                 _run_cyclical_gems_job_if_due(state, now, log, log_error=_log_error)
                 _run_cyclical_gems_ai_job_if_due(state, now, log, log_error=_log_error)
+
+                # Director fix round (28 Dec 2026), TASK 121B PART B4/B5
+                # - the only thing that can catch the weekly dependency-
+                # check workflow going silent entirely (nothing else
+                # ever calls dependency_check_store.maybe_push_alert()
+                # in that case) - see _run_deps_alert_check_if_due()'s
+                # own docstring.
+                _run_deps_alert_check_if_due(state, now, log, log_error=_log_error)
 
                 # TASK 115B (Director-directed, 25 Dec 2026, Part B) -
                 # "Temporary setback V2"'s own nightly AI job - see
@@ -6500,6 +6713,27 @@ def start(log=print):
     with _scheduler_start_lock:
         if _scheduler_thread is not None and _scheduler_thread.is_alive():
             return _scheduler_thread
+        # TASK 121B PART B6 (Director-directed, urgent, 27 Dec 2026):
+        # streamlit.runtime.caching.cache_data_api logs "No runtime
+        # found, using MemoryCacheStorageManager" at WARNING every time
+        # an @st.cache_data-decorated function is called with no
+        # ScriptRunContext - which is every single call this background
+        # thread (_loop, started below) ever makes, by construction (a
+        # background thread never has one, in either process this
+        # function is called from - see this function's own docstring).
+        # Measured at ~47 of these per start (~1,178/week) with nothing
+        # actually wrong - raising just this one logger's level (same
+        # "logging.getLogger(name).setLevel(...)" convention server.py's
+        # own httpx-silencing fix already uses) drops them before they
+        # ever reach a handler, same scope as that fix: ONE named
+        # logger, nothing else - every other log line (incl. the app's
+        # own, and Streamlit's own OTHER framework messages) is
+        # unaffected. logging.Logger.setLevel() is process-wide, not
+        # per-thread, but that's exactly right here: a REAL Streamlit
+        # script run (which DOES have a ScriptRunContext) never hits
+        # this warning in the first place, so raising the level can
+        # never hide a genuine one.
+        logging.getLogger("streamlit.runtime.caching.cache_data_api").setLevel(logging.ERROR)
         _scheduler_thread = threading.Thread(
             target=_loop, args=(log,), daemon=True, name="sdd-scheduler")
         _scheduler_thread.start()

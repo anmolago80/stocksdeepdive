@@ -239,6 +239,15 @@ BACKUP_TABLES = {
         "top100_daily_submissions",
         "portfolio_health_runs",
         "results_events",
+        # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A1/
+        # A2/A4) - the nightly signal record's own 4 tables: the
+        # site's own track record of who was on the Top 200 page each
+        # night and what every scorecard table (TASK 121D) is built
+        # from - same "real to lose, not re-fetchable" reasoning as
+        # score_history/top100_pool above, not REBUILDABLE_TABLES (a
+        # missed night can never be reconstructed after the fact).
+        "signal_record", "signal_record_index_close",
+        "signal_ex_member_tracking", "signal_cohort_result",
     ],
     # The AI engine's own scored output - top100_scores. "prompt" (the
     # large input text sent to the model) is NULLed in the BACKUP COPY
@@ -317,6 +326,21 @@ BACKUP_TABLES = {
 # is exactly what the next nightly scan does automatically after a
 # restore (see this module's own RESTORE section above).
 REBUILDABLE_TABLES = [
+    # TASK 121B PART B2/B3 (27 Dec 2026) - dependency_check_store.py's
+    # own single-row "latest weekly check result" - the NEXT week's
+    # GitHub Actions run overwrites it regardless, same "a fresh run
+    # replaces it" shape as commodities_prices below.
+    "dependency_check",
+    # PART B5's own daily push-alert counter - losing it just resets
+    # today's count to 0, allowing a few extra pushes at worst, never
+    # a correctness issue.
+    "dependency_check_alert_log",
+    # Director fix round (28 Dec 2026) - the lazily-created "since
+    # when has nothing arrived" staleness marker (is_red()'s own
+    # _first_seen_at()). Losing it just resets that reference point
+    # to "now" on next use, briefly delaying a stale-report red flag
+    # by a few days at worst - never a correctness issue either.
+    "dependency_check_watch",
     "aer_plan_cache",
     "bill_check_usage",
     "buyback_summary",
