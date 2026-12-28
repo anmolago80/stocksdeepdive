@@ -2698,6 +2698,25 @@ def snapshot_page(ticker: str, request: Request):
     if not snap:
         return _html(snapshot_render.render_snapshot_not_found(base, ticker, lang=lang),
                     status=404, cache="no-store")
+    # TASK 121C (Director-directed, owner-approved, 28 Dec 2026): gated
+    # like the Research snapshot page once the wall is live - a signed-
+    # out visitor is redirected to the interactive /deep-dive?ticker=
+    # <ticker> page (never an error; that page already shows its own
+    # real inline sign-in prompt for this exact ticker - app.py's
+    # page_deep_dive() gate, _signin_wall_blocked("deep_dive", ticker) +
+    # _render_signin_wall_prompt(), which `return`s immediately after
+    # rendering the prompt with no price/score/financial data below
+    # it). Deliberately NO share-token bypass here (unlike research_
+    # snapshot_page()'s own "research_snapshot" page_key) - this route
+    # never had one before, and the Director's own spec says "no
+    # exemptions" with no mention of one; a judgment call, flagged in
+    # the report for Director review. No separate owner check either -
+    # an owner IS signed in once actually signed in, same reasoning as
+    # universe_snapshot_page()'s and research_snapshot_page()'s own
+    # gates in this file.
+    if signin_wall.wall_live() and not _signed_in_email(request):
+        _redirect_qs = f"ticker={ticker}" + ("&lang=es" if lang == "es" else "")
+        return RedirectResponse(f"/deep-dive?{_redirect_qs}", status_code=302)
     _count_view("snapshot", ticker=ticker, lang=lang)
     return _html(snapshot_render.render_snapshot(
         snap, base, lang=lang, hreflang_alternates=hreflang_alternates),
