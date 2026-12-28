@@ -513,8 +513,16 @@ class _FakeRequestCookies:
 # (minimal) scan rows here so universe_name_for_slug() actually resolves,
 # which is needed to reach this task's own gate at all (it runs AFTER
 # the pre-existing "unknown slug -> 404" check).
-scan_store.save_scan("ASX 200", [], "test-seed")
-scan_store.save_scan("S&P 500", [], "test-seed")
+# TASK 121C Director fix (28 Dec 2026): at least one row is required -
+# scan_store.load_scan() itself returns None for an empty rows list
+# (its own "if not payload.get('rows'): return None" guard), which
+# would make H6/H7 below (and the new H6b/H7b cache-header checks)
+# fall through to universe_snapshot_page()'s OWN "not found" branch
+# (cache="no-store") before ever reaching this task's own fixed
+# render line - never actually exercising it.
+_seed_row = [{"Ticker": "SEED.TEST", "Quality": 50}]
+scan_store.save_scan("ASX 200", _seed_row, "test-seed")
+scan_store.save_scan("S&P 500", _seed_row, "test-seed")
 _ASX_SLUG = scan_store._slug("ASX 200")
 _SP500_SLUG = scan_store._slug("S&P 500")
 
@@ -529,12 +537,20 @@ _resp_sp500 = server.universe_snapshot_page(
     _SP500_SLUG, _FakeRequestCookies(f"/s/universe/{_SP500_SLUG}"))
 check("H6: wall ON, signed out - /s/universe/<s&p 500 slug> (the public universe) does "
       "NOT redirect", getattr(_resp_sp500, "status_code", 200) != 302)
+check("H6b (TASK 121C Director fix, 28 Dec 2026): the PUBLIC universe's "
+      "scan stays 'public, max-age=1800' - it's genuinely the same for "
+      "every visitor, so it stays cacheable",
+      _resp_sp500.headers.get("cache-control") == "public, max-age=1800")
 
 _server_tok = email_auth.create_session("server-test@example.com")
 _resp_signed_in = server.universe_snapshot_page(
     _ASX_SLUG, _FakeRequestCookies(f"/s/universe/{_ASX_SLUG}", cookies={"sdd_auth": _server_tok}))
 check("H7: wall ON, signed in via sdd_auth cookie - /s/universe/<asx slug> does NOT redirect",
       getattr(_resp_signed_in, "status_code", 200) != 302)
+check("H7b (TASK 121C Director fix, 28 Dec 2026): that NON-public "
+      "universe's render, reachable only by being signed in, is "
+      "'private, no-store' - never shared-cacheable",
+      _resp_signed_in.headers.get("cache-control") == "private, no-store")
 os.environ.pop("SIGNIN_WALL_LIVE", None)
 print("[section_h2_universe_snapshot_redirect] OK\n")
 

@@ -193,6 +193,9 @@ with mock.patch.object(server.research_snapshot_render, "_load_research_data",
           getattr(_resp_off, "status_code", 200) == 200)
     check("C2: wall OFF - no noindex header", "x-robots-tag" not in {
         k.lower() for k in _resp_off.headers.keys()})
+    check("C2b (TASK 121C Director fix, 28 Dec 2026): wall OFF - cache header "
+          "stays 'public, max-age=1800' (genuinely public content)",
+          _resp_off.headers.get("cache-control") == "public, max-age=1800")
 
     os.environ["SIGNIN_WALL_LIVE"] = "1"
     _resp_blocked = server.research_snapshot_page(
@@ -215,6 +218,10 @@ with mock.patch.object(server.research_snapshot_render, "_load_research_data",
           getattr(_resp_shared, "status_code", 200) == 200)
     check("C7: that response carries noindex while the wall is on",
           _resp_shared.headers.get("x-robots-tag") == "noindex")
+    check("C7b (TASK 121C Director fix, 28 Dec 2026): a share-token-"
+          "authorized response is 'private, no-store' too (personalized "
+          "by the token presented, never shared-cacheable)",
+          _resp_shared.headers.get("cache-control") == "private, no-store")
 
     _tok_other = share_link_store.create_link("research_snapshot", item_key="BHP.AX", expiry_days=7)
     _resp_wrong_tok = server.research_snapshot_page(
@@ -233,6 +240,9 @@ with mock.patch.object(server.research_snapshot_render, "_load_research_data",
     check("C10: a signed-in visitor's response STILL carries noindex (noindex is tied to the "
           "wall being live, not to who's viewing)",
           _resp_signed_in.headers.get("x-robots-tag") == "noindex")
+    check("C10b (TASK 121C Director fix, 28 Dec 2026): a signed-in "
+          "visitor's response is 'private, no-store' too",
+          _resp_signed_in.headers.get("cache-control") == "private, no-store")
 
     os.environ.pop("SIGNIN_WALL_LIVE", None)
 print("[section_c_research_snapshot_gate] OK\n")

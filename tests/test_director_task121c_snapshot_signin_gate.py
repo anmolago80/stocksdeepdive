@@ -78,6 +78,9 @@ check("A1: wall OFF, signed out - 200, not a redirect",
       getattr(_resp_wall_off, "status_code", 200) != 302)
 check("A2: wall OFF, signed out - the real snapshot HTML renders (ticker present)",
       _ticker in _html_wall_off)
+check("A3: wall OFF - cache header stays 'public, max-age=1800' (genuinely "
+      "public content, unchanged)",
+      _resp_wall_off.headers.get("cache-control") == "public, max-age=1800")
 
 
 print()
@@ -121,6 +124,18 @@ _html_signed_in = _resp_signed_in.body.decode()
 check("C2: wall ON, signed in - the exact same HTML as wall-OFF (page is "
       "identical to before, per the Director's own test requirement)",
       _html_signed_in == _html_wall_off)
+check("C3 (Director fix, 28 Dec 2026): wall ON, signed in - cache header is "
+      "'private, no-store', NOT 'public' (a shared/CDN cache must never "
+      "hand this personalized-by-gate-status render to a signed-out "
+      "visitor later)",
+      _resp_signed_in.headers.get("cache-control") == "private, no-store")
+
+_resp_blocked_cache = server.snapshot_page(_ticker, _FakeRequest(f"/s/{_ticker}"))
+check("C4: wall ON, signed out - the redirect itself carries no caching "
+      "promise either (RedirectResponse sets no Cache-Control at all by "
+      "default, so nothing here can be shared-cached as a stand-in for "
+      "the gated content)",
+      _resp_blocked_cache.headers.get("cache-control") is None)
 
 
 print()
@@ -142,6 +157,44 @@ check("E1: SIGNIN_WALL_LIVE unset at the very end -> wall_live() False",
 _resp_final = server.snapshot_page(_ticker, _FakeRequest(f"/s/{_ticker}"))
 check("E2: wall unset, signed out - full data again, no lingering redirect state",
       getattr(_resp_final, "status_code", 200) != 302)
+
+
+print()
+print("PART F: /s/ (snapshot_index) - owner decision (28 Dec 2026): gated "
+      "the same way as /s/<ticker>")
+
+os.environ.pop("SIGNIN_WALL_LIVE", None)
+_idx_off = server.snapshot_index(_FakeRequest("/s/"))
+check("F1: wall OFF - /s/ serves the full list (200, not a redirect)",
+      getattr(_idx_off, "status_code", 200) != 302)
+_idx_html_off = _idx_off.body.decode()
+check("F2: wall OFF - cache header stays 'public, max-age=900' (unchanged)",
+      _idx_off.headers.get("cache-control") == "public, max-age=900")
+
+os.environ["SIGNIN_WALL_LIVE"] = "1"
+_idx_blocked = server.snapshot_index(_FakeRequest("/s/"))
+check("F3: wall ON, signed out - /s/ REDIRECTS (never an error)",
+      getattr(_idx_blocked, "status_code", 200) == 302)
+check("F4: redirects to /scanner (nearest existing many-tickers view "
+      "that already has its own real sign-in prompt)",
+      _idx_blocked.headers.get("location") == "/scanner")
+
+_idx_blocked_es = server.snapshot_index(_FakeRequest("/es/s/"))
+check("F5: /es/s/ redirects to /es/scanner",
+      _idx_blocked_es.headers.get("location") == "/es/scanner")
+
+_tok2 = email_auth.create_session("task121c-test2@example.com")
+_idx_signed_in = server.snapshot_index(_FakeRequest("/s/", cookies={"sdd_auth": _tok2}))
+check("F6: wall ON, signed in - 200, NOT a redirect",
+      getattr(_idx_signed_in, "status_code", 200) != 302)
+check("F7: wall ON, signed in - byte-identical to wall-OFF output",
+      _idx_signed_in.body.decode() == _idx_html_off)
+check("F8 (Director fix, 28 Dec 2026): wall ON, signed in - cache header "
+      "is 'private, no-store', never shared-cacheable",
+      _idx_signed_in.headers.get("cache-control") == "private, no-store")
+
+os.environ.pop("SIGNIN_WALL_LIVE", None)
+print("[part_f_snapshot_index_gate] OK")
 
 
 print()

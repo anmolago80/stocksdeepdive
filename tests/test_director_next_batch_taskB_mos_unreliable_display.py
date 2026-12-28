@@ -232,8 +232,12 @@ check("blog_render._ticker_snapshot_strip_html() source calls "
 
 # ======================================================================
 # 7. og_card_render.py - smoke test: renders without raising for both a
-# flagged and an unflagged `public` dict, and the source shows the bar
-# fill is skipped (not fed a meaningless fill_frac) when flagged.
+# flagged and an unflagged `public` dict. TASK 121C (Director-directed,
+# owner decision, 28 Dec 2026) stripped ALL numbers from this card -
+# the MOS bar/fill logic this section used to check for no longer
+# exists at all (removed entirely, not just skipped for a flagged
+# row), so the old "if mos_unreliable:" source-presence check is
+# updated to its new, correct opposite below rather than reverted.
 # ======================================================================
 import og_card_render as ogr
 
@@ -249,9 +253,9 @@ _card_bytes_reliable = ogr.render_ticker_card(
 check("og_card_render.render_ticker_card(): renders valid PNG bytes for an "
       "ordinary row too", isinstance(_card_bytes_reliable, bytes)
       and len(_card_bytes_reliable) > 100)
-check("og_card_render source shows the bar/fill math is skipped (not fed a "
-      "meaningless fraction) for a flagged row",
-      "if mos_unreliable:" in inspect.getsource(ogr.render_ticker_card))
+check("og_card_render source (TASK 121C, 28 Dec 2026): the MOS bar/fill "
+      "logic is gone entirely now - the card shows no numbers at all",
+      "mos_unreliable" not in inspect.getsource(ogr.render_ticker_card))
 
 
 # ======================================================================

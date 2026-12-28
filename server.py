@@ -2661,6 +2661,15 @@ def snapshot_index(request: Request):
     base_url = _base_url(request)
     path = request.url.path.rstrip("/") or "/"
     lang = "es" if path == "/es/s" else "en"
+    # TASK 121C Director fix (28 Dec 2026): every scanned ticker's own
+    # score, listed in one place - the Director's own owner decision
+    # gates this the same way as /s/<ticker>. No single ticker to send
+    # a blocked visitor to, so (same reasoning as universe_snapshot_
+    # page()'s own redirect) this sends them to the nearest existing
+    # equivalent that already has its own real sign-in prompt: /scanner
+    # (a many-tickers-ranked view, S&P 500 public while signed out).
+    if signin_wall.wall_live() and not _signed_in_email(request):
+        return RedirectResponse(f"/{'es/' if lang == 'es' else ''}scanner", status_code=302)
     _count_view("snapshot_index", lang=lang)
     rows = snapshot_store.all_snapshots()
     hreflang_alternates = [
@@ -2668,9 +2677,10 @@ def snapshot_index(request: Request):
         ("es", f"{base_url}/es/s/"),
         ("x-default", f"{base_url}/s/"),
     ]
+    _cache = "private, no-store" if signin_wall.wall_live() else "public, max-age=900"
     return _html(snapshot_render.render_index(
         rows, base_url, lang=lang, hreflang_alternates=hreflang_alternates),
-        cache="public, max-age=900")
+        cache=_cache)
 
 
 @app.get("/s/{ticker}", include_in_schema=False)
@@ -2718,9 +2728,16 @@ def snapshot_page(ticker: str, request: Request):
         _redirect_qs = f"ticker={ticker}" + ("&lang=es" if lang == "es" else "")
         return RedirectResponse(f"/deep-dive?{_redirect_qs}", status_code=302)
     _count_view("snapshot", ticker=ticker, lang=lang)
+    # TASK 121C Director fix (28 Dec 2026): once the wall is live, this
+    # exact response only reaches a visitor BECAUSE they are signed in
+    # (or the wall is off) - "public, max-age=1800" would let a shared/
+    # CDN cache hand that signed-in-only render to a later signed-out
+    # visitor. Only the wall-OFF case (every visitor sees the same
+    # content regardless of sign-in state) is genuinely public.
+    _cache = "private, no-store" if signin_wall.wall_live() else "public, max-age=1800"
     return _html(snapshot_render.render_snapshot(
         snap, base, lang=lang, hreflang_alternates=hreflang_alternates),
-        cache="public, max-age=1800")
+        cache=_cache)
 
 
 # SEO Commit C (18 Sep 2026, mocks/seo_snapshots_mock2.html, frame 1):
@@ -2769,9 +2786,17 @@ def universe_snapshot_page(slug: str, request: Request):
     if not payload:
         return _html(blog_render.render_not_found(base, lang=lang), status=404, cache="no-store")
     _count_view(f"universe_snapshot_{slug}", lang=lang)
+    # TASK 121C Director fix (28 Dec 2026): a PUBLIC universe's scan is
+    # genuinely the same for every visitor and stays cacheable; reaching
+    # this line for a NON-public universe required being signed in, so
+    # THAT render must never be cached/handed to a later signed-out
+    # visitor by a shared/CDN cache - same reasoning as snapshot_page()'s
+    # own fix just above.
+    _personalized = signin_wall.wall_live() and not signin_wall.scanner_universe_is_public(universe)
+    _cache = "private, no-store" if _personalized else "public, max-age=1800"
     return _html(
         universe_snapshot_render.render_universe_snapshot(universe, payload, base, lang=lang),
-        cache="public, max-age=1800")
+        cache=_cache)
 
 
 # SEO Commit D (18 Sep 2026, mocks/seo_snapshots_mock2.html, frame 2):
@@ -2819,9 +2844,14 @@ def research_snapshot_page(slug: str, request: Request):
             return RedirectResponse(f"/research?{_redirect_qs}", status_code=302)
     _count_view(f"research_snapshot_{slug}", lang=lang)
     _extra_headers = {"X-Robots-Tag": "noindex"} if signin_wall.wall_live() else None
+    # TASK 121C Director fix (28 Dec 2026): already "no-store" while the
+    # wall is live (never cached at all), tightened to "private,
+    # no-store" to match snapshot_page()'s/universe_snapshot_page()'s
+    # own fix - this render can be reached via sign-in OR a per-visitor
+    # share token, so it must never sit in a SHARED cache either way.
     return _html(
         research_snapshot_render.render_research_snapshot(ticker, data, base, lang=lang),
-        cache="public, max-age=1800" if not signin_wall.wall_live() else "no-store",
+        cache="public, max-age=1800" if not signin_wall.wall_live() else "private, no-store",
         extra_headers=_extra_headers)
 
 
