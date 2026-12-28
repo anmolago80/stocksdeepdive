@@ -35091,7 +35091,12 @@ def _render_card_extras_check_admin_panel():
             f"Fast: {_counts['payback_fast']} · Moderate: {_counts['payback_moderate']} · "
             f"Slow: {_counts['payback_slow']} · Poor: {_counts['payback_poor']} · "
             f"not paying back: {_counts['payback_not_paying_back']} · "
+            f"too early: {_counts['payback_too_early']} · "
             f"not measurable: {_counts['payback_not_measurable']}"
+        )
+        st.caption(
+            f"Growth investment underway: {_counts['growth_flag']} · "
+            f"CIP reported: {_counts['cip_reported']}"
         )
 
     _results = card_extras_store.all_results()
@@ -35113,6 +35118,8 @@ def _render_card_extras_check_admin_panel():
             source_cell = insider["source"]
         ctg = r.get("capital_to_grow") or {}
         payback = ctg.get("payback") or {}
+        growth = ctg.get("growth") or {}
+        growth_cell = growth.get("evidence") if growth.get("flag") else ("" if "flag" in growth else "-")
         _rows.append({
             "Ticker": r["ticker"],
             "Insider (90d)": insider_cell,
@@ -35128,6 +35135,8 @@ def _render_card_extras_check_admin_panel():
             "Payback (yrs)": payback.get("years") if payback.get("years") is not None else "-",
             "Payback band": payback.get("band") or "-",
             "Payback reason": payback.get("reason") or "-",
+            "Growth flag": growth_cell,
+            "CIP reported": "Yes" if ctg.get("cip_reported") else "No",
             "Acquisitions": "Yes" if ctg.get("acquisitions") else "",
             "Error": r.get("error") or "",
         })

@@ -56,12 +56,16 @@ def check(label, condition):
 _AS_OF = datetime.date(2026, 1, 1)
 
 
-def _bundle(income_rows, balance_rows, info=None, cols=None):
+def _bundle(income_rows, balance_rows, info=None, cols=None, cashflow_rows=None):
     cols = cols or ["2020-12-31", "2021-12-31", "2022-12-31", "2023-12-31", "2024-12-31"]
     income = pd.DataFrame({c: income_rows[i] for i, c in enumerate(cols) if i < len(income_rows)})
     balance = pd.DataFrame({c: balance_rows[i] for i, c in enumerate(cols) if i < len(balance_rows)})
+    cashflow = (
+        pd.DataFrame({c: cashflow_rows[i] for i, c in enumerate(cols) if i < len(cashflow_rows)})
+        if cashflow_rows is not None else None
+    )
     return {
-        "income": income, "balance": balance, "cashflow": None,
+        "income": income, "balance": balance, "cashflow": cashflow,
         "income_q": None, "cashflow_q": None, "info": info or {},
     }
 
@@ -536,6 +540,193 @@ check("T2: sanity check - check_operating_leverage()'s OWN low/high-revenue "
       "earliest/latest here (proves T1 isn't a coincidence)",
       _oi_result["measurable"] and
       (_oi_result["low_revenue_year"] != "2020-12-31" or _oi_result["high_revenue_year"] != "2024-12-31"))
+
+
+print()
+print("PART U: construction in progress (CIP) excluded from NTA")
+
+_cip_income = [{"Total Revenue": 100.0, "Operating Income": 10.0},
+               {"Total Revenue": 200.0, "Operating Income": 20.0}]
+_cip_balance_with_cip = [
+    {"Net PPE": 20.0, "Construction In Progress": 0.0, "Inventory": 0.0,
+     "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 120.0, "Construction In Progress": 100.0, "Inventory": 0.0,
+     "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+]
+_r = cee.check_capital_to_grow(
+    "CIPTEST", as_of_date=_AS_OF,
+    bundle=_bundle(_cip_income, _cip_balance_with_cip, cols=["2020-12-31", "2024-12-31"]))
+check("U1: with CIP excluded, NTA barely grew (20->20 after subtracting "
+      "CIP) despite Net PPE growing 20->120 -> band Very low, not High",
+      _r["band"] == cee.CAPITAL_VERY_LOW and abs(_r["main_cents"]) < 1.0)
+
+_cip_balance_no_cip_row = [
+    {"Net PPE": 20.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 120.0, "Inventory": 0.0, "Accounts Receivable": 0.0, "Accounts Payable": 0.0,
+     "Goodwill And Other Intangible Assets": 0.0},
+]
+_r_nocip = cee.check_capital_to_grow(
+    "NOCIPROW", as_of_date=_AS_OF,
+    bundle=_bundle(_cip_income, _cip_balance_no_cip_row, cols=["2020-12-31", "2024-12-31"]))
+check("U2: CIP row missing entirely -> treated as 0, NOT a not-measurable "
+      "reason (capital still computed, full NTA growth counted)",
+      _r_nocip["band"] == cee.CAPITAL_HIGH and not _r_nocip["cip_reported"])
+check("U3: cip_reported is True when the CIP row IS present at the "
+      "latest FY (even at value 0.0)", _r["cip_reported"] is True)
+
+
+print()
+print("PART V: capex/depreciation boundary - 1.99 off, 2.0 on, BOTH "
+      "of the latest 2 fiscal years required")
+
+
+def _growth_capex_fixture(ratio_year1, ratio_year2, cip_latest=0.0):
+    income = [{"Total Revenue": 100.0, "Operating Income": 10.0},
+              {"Total Revenue": 200.0, "Operating Income": 20.0}]
+    balance = [
+        {"Net PPE": 100.0, "Construction In Progress": 0.0, "Inventory": 0.0,
+         "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+        {"Net PPE": 110.0, "Construction In Progress": cip_latest, "Inventory": 0.0,
+         "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+    ]
+    cashflow = [
+        {"Capital Expenditure": -(ratio_year1 * 10.0), "Depreciation And Amortization": 10.0},
+        {"Capital Expenditure": -(ratio_year2 * 10.0), "Depreciation And Amortization": 10.0},
+    ]
+    return _bundle(income, balance, cols=["2020-12-31", "2024-12-31"], cashflow_rows=cashflow)
+
+
+_r = cee.check_capital_to_grow("CAPEX199", as_of_date=_AS_OF, bundle=_growth_capex_fixture(1.99, 1.99))
+check("V1: 1.99x in both years -> capex route does NOT fire", _r["growth"]["flag"] is False)
+
+_r = cee.check_capital_to_grow("CAPEX200", as_of_date=_AS_OF, bundle=_growth_capex_fixture(2.0, 2.0))
+check("V2: exactly 2.0x in both years -> capex route fires",
+      _r["growth"]["flag"] is True and "capex 2.0x depreciation" in _r["growth"]["evidence"])
+
+_r = cee.check_capital_to_grow("CAPEXMIXED", as_of_date=_AS_OF, bundle=_growth_capex_fixture(2.0, 1.99))
+check("V3: one year at 2.0, the OTHER at 1.99 -> does NOT fire (both of "
+      "the latest 2 years are required, not just one)", _r["growth"]["flag"] is False)
+
+
+print()
+print("PART W: construction-in-progress 10% boundary")
+
+
+def _cip_pct_fixture(cip_latest, net_ppe_latest):
+    # Realistic millions-scale dollar values, so the evidence text's own
+    # "$Xm being built" formatting is meaningful (unlike Part V's small
+    # ratio-only numbers, which never produce a dollar string).
+    income = [{"Total Revenue": 100.0, "Operating Income": 10.0},
+              {"Total Revenue": 200.0, "Operating Income": 20.0}]
+    balance = [
+        {"Net PPE": 100_000_000.0, "Construction In Progress": 0.0, "Inventory": 0.0,
+         "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+        {"Net PPE": net_ppe_latest, "Construction In Progress": cip_latest, "Inventory": 0.0,
+         "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+    ]
+    return _bundle(income, balance, cols=["2020-12-31", "2024-12-31"])
+
+
+_r = cee.check_capital_to_grow("CIPOVER10", as_of_date=_AS_OF,
+                                bundle=_cip_pct_fixture(cip_latest=120_000_000.0, net_ppe_latest=1_000_000_000.0))
+check("W1: CIP 12% of net PP&E (>10%) -> CIP route fires",
+      _r["growth"]["flag"] is True and "being built" in _r["growth"]["evidence"])
+check("W1b: evidence shows the dollar figure in millions ($120m)", "$120m" in _r["growth"]["evidence"])
+
+_r_at_10pct = cee.check_capital_to_grow(
+    "CIPEXACT10", as_of_date=_AS_OF,
+    bundle=_cip_pct_fixture(cip_latest=100_000_000.0, net_ppe_latest=1_000_000_000.0))
+check("W2: exactly 10% (not strictly greater than 10%) -> CIP route does NOT fire",
+      _r_at_10pct["growth"]["flag"] is False)
+
+
+print()
+print("PART X: growth flag ON + payback Slow/Poor/Not paying back -> "
+      "'Too early - investment not yet producing' (years figure kept)")
+
+_slow_income = [{"Total Revenue": 100.0, "Operating Income": 10.0},
+                 {"Total Revenue": 200.0, "Operating Income": 20.0}]
+_slow_balance = [
+    {"Net PPE": 10.0, "Construction In Progress": 0.0, "Inventory": 0.0,
+     "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 170.0, "Construction In Progress": 20.0, "Inventory": 0.0,
+     "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+]
+# NTA earliest=10, NTA latest=170-20=150 -> delta=140; profit delta=10
+# -> payback years = 140/10 = 14 -> Poor on its own; here chosen as a
+# Slow-range example instead: dial NTA delta down.
+_slow_balance2 = [
+    {"Net PPE": 10.0, "Construction In Progress": 0.0, "Inventory": 0.0,
+     "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 90.0, "Construction In Progress": 20.0, "Inventory": 0.0,
+     "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+]
+# NTA earliest=10, NTA latest=90-20=70 -> delta=60; profit delta=10
+# -> payback years = 60/10 = 6 -> Slow (5-10). CIP=20 is >10% of 90
+# net PP&E -> growth flag fires via the CIP route.
+_r = cee.check_capital_to_grow(
+    "SLOWFLAG", as_of_date=_AS_OF, bundle=_bundle(_slow_income, _slow_balance2, cols=["2020-12-31", "2024-12-31"]))
+check("X1: growth flag is ON (CIP route) for this fixture", _r["growth"]["flag"] is True)
+check("X2: raw payback would be Slow (~6yr), but flag ON overrides band to 'Too early'",
+      _r["payback"]["band"] == cee.PAYBACK_TOO_EARLY)
+check("X3: reason is the exact literal override text",
+      _r["payback"]["reason"] == "Too early - investment not yet producing")
+check("X4: the raw years figure (~6.0) is STILL kept, not blanked out",
+      _r["payback"]["years"] is not None and abs(_r["payback"]["years"] - 6.0) < 0.1)
+
+
+print()
+print("PART Y: growth flag ON + payback Very fast/Fast/Moderate -> band "
+      "kept, reason gets ' - more investment underway'")
+
+_fast_balance = [
+    {"Net PPE": 10.0, "Construction In Progress": 0.0, "Inventory": 0.0,
+     "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 35.0, "Construction In Progress": 20.0, "Inventory": 0.0,
+     "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+]
+# NTA earliest=10, NTA latest=35-20=15 -> delta=5; profit delta=10 ->
+# payback years = 5/10 = 0.5 -> Very fast on its own (not a useful
+# "band kept" demo since Very fast has no trailing "~X years" text to
+# distinguish easily) - use a Fast-range example instead by scaling NTA.
+_fast_balance2 = [
+    {"Net PPE": 10.0, "Construction In Progress": 0.0, "Inventory": 0.0,
+     "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+    {"Net PPE": 45.0, "Construction In Progress": 20.0, "Inventory": 0.0,
+     "Accounts Receivable": 0.0, "Accounts Payable": 0.0, "Goodwill And Other Intangible Assets": 0.0},
+]
+# NTA earliest=10, NTA latest=45-20=25 -> delta=15; profit delta=10 ->
+# payback years = 15/10 = 1.5 -> Fast (1-3). CIP=20 is >10% of 45 net
+# PP&E -> growth flag fires.
+_r = cee.check_capital_to_grow(
+    "FASTFLAG", as_of_date=_AS_OF, bundle=_bundle(_slow_income, _fast_balance2, cols=["2020-12-31", "2024-12-31"]))
+check("Y1: growth flag is ON (CIP route) for this fixture", _r["growth"]["flag"] is True)
+check("Y2: raw payback band Fast is KEPT (not overridden to Too early)",
+      _r["payback"]["band"] == cee.PAYBACK_FAST)
+check("Y3: reason carries BOTH the original years text AND the growth note",
+      "1.5 years" in _r["payback"]["reason"] and _r["payback"]["reason"].endswith("more investment underway"))
+
+
+print()
+print("PART Z: capital's OWN band is NEVER changed by the growth flag - "
+      "only its reason gets ' - growth investment underway' appended")
+
+_r = cee.check_capital_to_grow(
+    "ZFLAG", as_of_date=_AS_OF, bundle=_bundle(_slow_income, _fast_balance2, cols=["2020-12-31", "2024-12-31"]))
+# NTA earliest=10, NTA latest=25 -> delta=15; revenue delta=100 ->
+# 15/100*100 = 15c -> Low band on the capital side, independent of
+# payback's own separate calculation above.
+check("Z1: capital band computed from main_cents normally (flag doesn't touch it)",
+      _r["band"] == cee._capital_band_for_cents(_r["main_cents"]))
+check("Z2: capital's own reason carries the growth note when the flag is ON",
+      _r["reason"].endswith("growth investment underway"))
+
+_r_noflag = cee.check_capital_to_grow(
+    "ZNOFLAG", as_of_date=_AS_OF,
+    bundle=_bundle(_sees_income, _sees_balance, cols=["2020-12-31", "2024-12-31"]))
+check("Z3: no growth flag -> no growth note appended (unchanged from Part A/B)",
+      not _r_noflag["reason"].endswith("growth investment underway"))
 
 
 print()

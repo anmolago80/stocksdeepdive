@@ -33,32 +33,54 @@ cyclical_gems_engine's own operating-leverage math.
     _as_of_bundle() - the exact same two-call path cyclical_gems_
     engine.check()'s own entry point uses internally to build this
     function's own required input, unchanged.
-  - Capital to grow (TASK 123B, Director-directed, owner-approved
-    spec, 28 Dec 2026 - REPLACES an earlier same-day spec): Buffett's
-    See's Candy test - how much new capital each extra $1 of sales
-    needed. Net tangible operating assets (NTA) = net PP&E + inventory
-    + accounts receivable - accounts payable (excludes cash, goodwill,
-    intangibles, investments, debt). Reuses auto_compounder_engine.
-    series_by_date() (the SAME {date: value} statement-row lookup
-    Cyclical gems' own check_operating_leverage() already calls via
-    auto_compounder_engine.series_by_date(income, "revenue") one
+  - Capital to grow (TASK 123B, Director-directed, owner-approved,
+    28 Dec 2026 - full spec, REPLACES all earlier same-day text):
+    Buffett's See's Candy test - how much new capital each extra $1 of
+    sales needed. Net tangible operating assets (NTA) = net PP&E -
+    construction in progress (CIP, when reported; missing CIP is NOT
+    a not-measurable reason - treated as 0, recorded separately) +
+    inventory + accounts receivable - accounts payable (excludes cash,
+    goodwill, intangibles, investments, debt). Reuses auto_compounder_
+    engine.series_by_date() (the SAME {date: value} statement-row
+    lookup Cyclical gems' own check_operating_leverage() already calls
+    via auto_compounder_engine.series_by_date(income, "revenue") one
     function away) for "revenue"/"net_ppe"/"inventory"/"goodwill_and_
-    intangibles" - all 4 already registered in that module's own
-    _ROW_ALIASES - and the SAME function for accounts receivable/
-    payable, which are NOT registered there (this codebase has never
-    read either row before): _series_by_date_any() below tries each of
-    several literal candidate row names in turn through that one
-    public function, relying entirely on its own existing exact-then-
-    fuzzy-substring row-name matching (auto_compounder_engine._find_
-    row()) for resilience - no private alias table duplicated or
-    added to auto_compounder_engine.py itself. UNVERIFIED (disclosed,
-    not silently assumed): this session's sandbox cannot reach Yahoo
-    live (network-blocked), so these candidate names are yfinance's
-    well-established standardized row names, not confirmed against a
-    live fetch this session - see the Stage 1 report. Bank/insurer
-    detection reuses financials_classifier.is_financials() unchanged -
-    the SAME shared classifier moat_engine.py's own financial mode
-    already uses, per the Director's own explicit instruction.
+    intangibles"/"operating_income"/"capex" - all already registered
+    in that module's own _ROW_ALIASES - and the SAME function for
+    accounts receivable/payable, construction in progress, and
+    depreciation (cash flow statement), none of which are registered
+    there (this codebase has never read any of the three before TASK
+    123B): _series_by_date_any() below tries each of several literal
+    candidate row names in turn through that one public function,
+    relying entirely on its own existing exact-then-fuzzy-substring
+    row-name matching (auto_compounder_engine._find_row()) for
+    resilience - no private alias table duplicated or added to auto_
+    compounder_engine.py itself. UNVERIFIED (disclosed, not silently
+    assumed): this session's sandbox cannot reach Yahoo live (network-
+    blocked), so these candidate names are yfinance's well-established
+    standardized row names, not confirmed against a live fetch this
+    session - see the Stage 1 report. Bank/insurer detection reuses
+    financials_classifier.is_financials() unchanged - the SAME shared
+    classifier moat_engine.py's own financial mode already uses, per
+    the Director's own explicit instruction.
+  - Payback (TASK 123B Part B): payback years = (NTA latest - NTA
+    earliest) / (operating profit latest - operating profit earliest),
+    using the SAME earliest/latest FY as capital to grow - never
+    cyclical_gems_engine.check_operating_leverage()'s own low/high-
+    REVENUE year selection, which can legitimately differ; that
+    function is untouched.
+  - Growth investment underway (TASK 123B Part C): a flag, not a
+    separate band - ON when EITHER capex/depreciation >=2.0x in each
+    of the latest 2 fiscal years with both reported (cash flow
+    statement), OR construction in progress at the latest FY exceeds
+    10% of net PP&E at the latest FY. When ON, overrides payback's own
+    DISPLAYED band/reason (never its stored `years` figure, which
+    stays the raw calculation) to "Too early - investment not yet
+    producing" for an otherwise Slow/Poor/Not-paying-back payback, or
+    appends " - more investment underway" to an otherwise Very fast/
+    Fast/Moderate payback's own reason (band unchanged in that case).
+    Capital to grow's own band is NEVER changed by this flag - only
+    its reason gets " - growth investment underway" appended.
 
 Stage 1 is read-only/check-only: this module makes ZERO changes to
 any existing card, scoring, scheduler, or Deep Dive code. It is
@@ -96,6 +118,7 @@ PAYBACK_MODERATE = "Moderate"
 PAYBACK_SLOW = "Slow"
 PAYBACK_POOR = "Poor"
 PAYBACK_NOT_PAYING_BACK = "Not paying back"
+PAYBACK_TOO_EARLY = "Too early"
 PAYBACK_NOT_MEASURABLE = "Not measurable"
 
 # TASK 123B: the main figure's own band boundaries, in cents-per-$1 of
@@ -117,6 +140,19 @@ CAPITAL_ACQUISITION_GOODWILL_PCT_OF_REVENUE_DELTA = 0.20
 # 123B). Tried in order via _series_by_date_any() below.
 _ACCOUNTS_RECEIVABLE_CANDIDATES = ["Accounts Receivable", "Receivables"]
 _ACCOUNTS_PAYABLE_CANDIDATES = ["Accounts Payable", "Payables And Accrued Expenses", "Payables"]
+_CIP_CANDIDATES = ["Construction In Progress", "Construction in Progress"]
+# Depreciation on the CASH FLOW statement specifically (Part C's own
+# capex/depreciation ratio is defined there) - NOT the income
+# statement's "reconciled_depreciation" _ROW_ALIASES entry, which this
+# module never reads for this purpose.
+_DEPRECIATION_CASHFLOW_CANDIDATES = [
+    "Depreciation And Amortization", "Depreciation Amortization Depletion",
+    "Reconciled Depreciation", "Depreciation",
+]
+
+# TASK 123B Part C - growth investment underway.
+GROWTH_CAPEX_TO_DEPRECIATION_MIN = 2.0
+GROWTH_CIP_PCT_OF_NET_PPE_MIN = 0.10
 
 
 def _market_for_ticker(ticker):
@@ -322,6 +358,80 @@ def _cascaded_not_measurable_payback(capital_reason):
             "reason": f"Not measurable - capital to grow is not measurable ({capital_reason})"}
 
 
+def _cascaded_not_measurable_extras(capital_reason):
+    """{"payback", "growth", "cip_reported"} for every early-return
+    "not measurable" path - Part C's own growth-investment flag needs
+    the same earliest/latest FY data Part A computes, so it cascades
+    the same way Payback already does."""
+    return {
+        "payback": _cascaded_not_measurable_payback(capital_reason),
+        "growth": {"flag": False, "evidence": None},
+        "cip_reported": False,
+    }
+
+
+def _fmt_millions(value):
+    """"$400m" style - the Director's own evidence-text convention."""
+    return f"${value / 1e6:.0f}m"
+
+
+def _growth_investment_flag(capex_by_date, dep_by_date, cip_latest, net_ppe_latest):
+    """TASK 123B Part C - (flag, evidence_or_None). Route 1: capex/
+    depreciation >=2.0x in EACH of the latest 2 fiscal years that
+    report BOTH (cash flow statement) - a single qualifying year is
+    not enough, per the Director's own "in each of the latest 2
+    fiscal years" wording. Route 2: construction in progress at the
+    latest FY exceeds 10% of net PP&E at the latest FY. Either route
+    alone sets the flag; evidence lists whichever route(s) actually
+    fired, in that order, comma-joined. Never raises - absent/empty
+    inputs simply mean that route doesn't fire."""
+    evidence_parts = []
+
+    cf_dates = sorted(
+        d for d in capex_by_date
+        if d in dep_by_date and capex_by_date[d] is not None and dep_by_date[d] is not None
+    )
+    latest_two = cf_dates[-2:]
+    capex_route = False
+    if len(latest_two) == 2:
+        ratios = []
+        for d in latest_two:
+            dep = dep_by_date[d]
+            if not dep:
+                ratios = []
+                break
+            ratios.append(abs(capex_by_date[d]) / abs(dep))
+        if ratios and all(r >= GROWTH_CAPEX_TO_DEPRECIATION_MIN for r in ratios):
+            capex_route = True
+            evidence_parts.append(f"capex {ratios[-1]:.1f}x depreciation")
+
+    cip_route = False
+    if net_ppe_latest:
+        cip_pct = (cip_latest or 0.0) / net_ppe_latest
+        if cip_pct > GROWTH_CIP_PCT_OF_NET_PPE_MIN:
+            cip_route = True
+            evidence_parts.append(f"{_fmt_millions(cip_latest)} being built")
+
+    flag = capex_route or cip_route
+    evidence = ", ".join(evidence_parts) if evidence_parts else None
+    return flag, evidence
+
+
+_PAYBACK_TOO_EARLY_BANDS = (PAYBACK_SLOW, PAYBACK_POOR, PAYBACK_NOT_PAYING_BACK)
+
+
+def _apply_growth_flag_to_payback(raw_band, raw_reason, growth_flag):
+    """TASK 123B Part C's own override of Payback's DISPLAYED band/
+    reason - never its stored `years` figure, which the caller keeps
+    unchanged regardless. Only applies to a MEASURABLE payback (never
+    touches "Not measurable")."""
+    if not growth_flag or raw_band == PAYBACK_NOT_MEASURABLE:
+        return raw_band, raw_reason
+    if raw_band in _PAYBACK_TOO_EARLY_BANDS:
+        return PAYBACK_TOO_EARLY, "Too early - investment not yet producing"
+    return raw_band, raw_reason + " - more investment underway"
+
+
 def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
     """TASK 123B Stage 1 - {"main_cents", "band", "reason",
     "first_half_cents", "second_half_cents", "trend", "acquisitions",
@@ -345,15 +455,16 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
         as_of_bundle = cyclical_gems_engine._as_of_bundle(bundle, as_of_date)
         income, balance, info = (
             as_of_bundle.get("income"), as_of_bundle.get("balance"), as_of_bundle.get("info") or {})
+        cashflow = as_of_bundle.get("cashflow")
         if income is None or balance is None or getattr(income, "empty", True) or getattr(balance, "empty", True):
             _reason = "Not measurable - insufficient statement data"
             return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
-                    "payback": _cascaded_not_measurable_payback(_reason)}
+                    **_cascaded_not_measurable_extras(_reason)}
 
         if financials_classifier.is_financials(info, ticker=ticker):
             _reason = "Not measurable - bank/insurer"
             return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
-                    "payback": _cascaded_not_measurable_payback(_reason)}
+                    **_cascaded_not_measurable_extras(_reason)}
 
         revenue_by_date = ace.series_by_date(income, "revenue")
         operating_income_by_date = ace.series_by_date(income, "operating_income")
@@ -362,6 +473,16 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
         ar_by_date = _series_by_date_any(balance, _ACCOUNTS_RECEIVABLE_CANDIDATES)
         ap_by_date = _series_by_date_any(balance, _ACCOUNTS_PAYABLE_CANDIDATES)
         gwi_by_date = ace.series_by_date(balance, "goodwill_and_intangibles")
+        # TASK 123B full spec - construction in progress (CIP) excluded
+        # from NTA (not yet producing sales); a MISSING CIP row is NOT
+        # a not-measurable reason, unlike the 4 required items below -
+        # it's simply treated as 0 for every year, tracked separately
+        # via `cip_reported` at the end.
+        cip_by_date = _series_by_date_any(balance, _CIP_CANDIDATES)
+        capex_by_date = ace.series_by_date(cashflow, "capex") if cashflow is not None else {}
+        dep_by_date = (
+            _series_by_date_any(cashflow, _DEPRECIATION_CASHFLOW_CANDIDATES) if cashflow is not None else {}
+        )
 
         for name, series in (
             ("net PP&E", net_ppe_by_date), ("inventory", inventory_by_date),
@@ -370,7 +491,7 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
             if not series:
                 _reason = f"Not measurable - missing {name}"
                 return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
-                        "payback": _cascaded_not_measurable_payback(_reason)}
+                        **_cascaded_not_measurable_extras(_reason)}
 
         common_dates = sorted(
             d for d in revenue_by_date
@@ -382,23 +503,27 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
         if len(common_dates) < 2:
             _reason = "Not measurable - fewer than 2 fiscal years on file with all 4 balance-sheet items"
             return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
-                    "payback": _cascaded_not_measurable_payback(_reason)}
+                    **_cascaded_not_measurable_extras(_reason)}
+
+        def cip(d):
+            v = cip_by_date.get(d)
+            return v if v is not None else 0.0
 
         def nta(d):
-            return net_ppe_by_date[d] + inventory_by_date[d] + ar_by_date[d] - ap_by_date[d]
+            return net_ppe_by_date[d] - cip(d) + inventory_by_date[d] + ar_by_date[d] - ap_by_date[d]
 
         earliest, latest = common_dates[0], common_dates[-1]
         if (latest.year - earliest.year) < CAPITAL_TO_GROW_MIN_YEARS_APART:
             _reason = (f"Not measurable - fewer than {CAPITAL_TO_GROW_MIN_YEARS_APART} years apart "
                        f"({earliest.isoformat()} to {latest.isoformat()})")
             return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
-                    "payback": _cascaded_not_measurable_payback(_reason)}
+                    **_cascaded_not_measurable_extras(_reason)}
 
         rev_earliest, rev_latest = revenue_by_date[earliest], revenue_by_date[latest]
         if rev_latest <= rev_earliest:
             _reason = "Not measurable - revenue flat or down"
             return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
-                    "payback": _cascaded_not_measurable_payback(_reason)}
+                    **_cascaded_not_measurable_extras(_reason)}
 
         main_ratio = (nta(latest) - nta(earliest)) / (rev_latest - rev_earliest)
         main_cents = main_ratio * 100
@@ -435,6 +560,14 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
             if rev_delta > 0 and gwi_delta > CAPITAL_ACQUISITION_GOODWILL_PCT_OF_REVENUE_DELTA * rev_delta:
                 acquisitions = True
 
+        # TASK 123B Part C - growth investment underway, computed
+        # BEFORE Payback below so its override can be applied there.
+        cip_reported = latest in cip_by_date and cip_by_date[latest] is not None
+        growth_flag, growth_evidence = _growth_investment_flag(
+            capex_by_date, dep_by_date, cip_by_date.get(latest), net_ppe_by_date[latest])
+        if growth_flag:
+            reason += " - growth investment underway"
+
         # TASK 123B Part B - Payback, using the SAME earliest/latest FY
         # as Part A above (never check_operating_leverage()'s own low/
         # high-REVENUE year selection, which can legitimately differ
@@ -446,21 +579,22 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
             payback = {"years": None, "band": PAYBACK_NOT_MEASURABLE,
                        "reason": "Not measurable - missing operating profit"}
         elif op_latest <= op_earliest:
-            payback = {"years": None, "band": PAYBACK_NOT_PAYING_BACK, "reason": "Not paying back"}
+            _band, _reason2 = _apply_growth_flag_to_payback(PAYBACK_NOT_PAYING_BACK, "Not paying back", growth_flag)
+            payback = {"years": None, "band": _band, "reason": _reason2}
         else:
             payback_years = (nta(latest) - nta(earliest)) / (op_latest - op_earliest)
             payback_released_capital = payback_years < 0
-            payback_band = PAYBACK_VERY_FAST if payback_released_capital else _payback_band_for_years(payback_years)
-            payback = {
-                "years": round(payback_years, 1), "band": payback_band,
-                "reason": _payback_reason(payback_band, payback_years, payback_released_capital, False),
-            }
+            raw_band = PAYBACK_VERY_FAST if payback_released_capital else _payback_band_for_years(payback_years)
+            raw_reason = _payback_reason(raw_band, payback_years, payback_released_capital, False)
+            _band, _reason2 = _apply_growth_flag_to_payback(raw_band, raw_reason, growth_flag)
+            payback = {"years": round(payback_years, 1), "band": _band, "reason": _reason2}
 
         years = [
             {"date": d.isoformat(), "revenue": revenue_by_date[d],
              "operating_profit": operating_income_by_date.get(d), "net_ppe": net_ppe_by_date[d],
-             "inventory": inventory_by_date[d], "accounts_receivable": ar_by_date[d],
-             "accounts_payable": ap_by_date[d], "nta": nta(d)}
+             "construction_in_progress": cip_by_date.get(d), "inventory": inventory_by_date[d],
+             "accounts_receivable": ar_by_date[d], "accounts_payable": ap_by_date[d], "nta": nta(d),
+             "capex": capex_by_date.get(d), "depreciation": dep_by_date.get(d)}
             for d in common_dates
         ]
 
@@ -469,11 +603,12 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
             "first_half_cents": round(first_half_cents, 1) if first_half_cents is not None else None,
             "second_half_cents": round(second_half_cents, 1) if second_half_cents is not None else None,
             "trend": trend, "acquisitions": acquisitions, "years": years, "payback": payback,
+            "growth": {"flag": growth_flag, "evidence": growth_evidence}, "cip_reported": cip_reported,
         }
     except Exception as e:
         _reason = f"Not measurable - error: {e}"
         return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
-                "payback": _cascaded_not_measurable_payback(_reason)}
+                **_cascaded_not_measurable_extras(_reason)}
 
 
 def check_company(ticker, market=None, as_of_date=None, bundle=None):
@@ -533,11 +668,12 @@ def run_full_check(log=print):
     "capital_getting_lighter", "capital_acquisitions",
     "payback_very_fast", "payback_fast", "payback_moderate",
     "payback_slow", "payback_poor", "payback_not_paying_back",
-    "payback_not_measurable", "errors"} for the panel's own counts row.
-    Never raises for a single ticker's own failure - check_company()
-    already isolates that per-ticker, this function's own per-row save
-    is wrapped too so one bad row (e.g. a DB hiccup) can't abort the
-    whole run."""
+    "payback_too_early", "payback_not_measurable",
+    "growth_flag", "cip_reported", "errors"} for the panel's own
+    counts row. Never raises for a single ticker's own failure -
+    check_company() already isolates that per-ticker, this function's
+    own per-row save is wrapped too so one bad row (e.g. a DB hiccup)
+    can't abort the whole run."""
     import card_extras_store
     roster = current_top200_roster()
     card_extras_store.clear_all()
@@ -548,7 +684,9 @@ def run_full_check(log=print):
         "capital_not_measurable": 0, "capital_getting_heavier": 0, "capital_getting_lighter": 0,
         "capital_acquisitions": 0,
         "payback_very_fast": 0, "payback_fast": 0, "payback_moderate": 0, "payback_slow": 0,
-        "payback_poor": 0, "payback_not_paying_back": 0, "payback_not_measurable": 0,
+        "payback_poor": 0, "payback_not_paying_back": 0, "payback_too_early": 0,
+        "payback_not_measurable": 0,
+        "growth_flag": 0, "cip_reported": 0,
         "errors": 0,
     }
     _capital_band_count_key = {
@@ -559,6 +697,7 @@ def run_full_check(log=print):
         PAYBACK_VERY_FAST: "payback_very_fast", PAYBACK_FAST: "payback_fast",
         PAYBACK_MODERATE: "payback_moderate", PAYBACK_SLOW: "payback_slow",
         PAYBACK_POOR: "payback_poor", PAYBACK_NOT_PAYING_BACK: "payback_not_paying_back",
+        PAYBACK_TOO_EARLY: "payback_too_early",
     }
     for row in roster:
         ticker = row.get("ticker")
@@ -593,4 +732,8 @@ def run_full_check(log=print):
             counts["payback_not_measurable"] += 1
         else:
             counts[_payback_band_count_key[payback["band"]]] += 1
+        if (ctg.get("growth") or {}).get("flag"):
+            counts["growth_flag"] += 1
+        if ctg.get("cip_reported"):
+            counts["cip_reported"] += 1
     return counts
