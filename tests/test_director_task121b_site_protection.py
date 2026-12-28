@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import sys
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -343,23 +344,69 @@ check("B3f: the panel has no owner-gate of its own - same 'final section of "
 
 
 print()
-print("PART B4: notification bell")
+print("PART B4: notification bell + Director fix round (28 Dec 2026) - "
+      "silent-failure (staleness) + CSS positioning")
 
-with mock.patch.object(dcs, "get_latest", return_value=None):
-    check("B4a: _has_red_dependency_alert() is False when no check has "
-          "reported in yet", app._has_red_dependency_alert() is False)
+import push_send
+import ai_gate
+
+
+def _set_watch_first_seen(days_ago):
+    with dcs._conn() as conn:
+        conn.execute(
+            "INSERT INTO dependency_check_watch (id, first_seen_at) VALUES (1, ?) "
+            "ON CONFLICT(id) DO UPDATE SET first_seen_at=excluded.first_seen_at",
+            ((datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat(),),
+        )
+
+
+def _set_checked_at(days_ago):
+    with dcs._conn() as conn:
+        conn.execute(
+            "UPDATE dependency_check SET checked_at=? WHERE id=1",
+            ((datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat(),),
+        )
+
+
+with dcs._conn() as conn:
+    conn.execute("DELETE FROM dependency_check")
+    conn.execute("DELETE FROM dependency_check_watch")
+check("B4a: never received, fresh (first_seen_at just created) -> not red",
+      dcs.is_red() is False)
+
+_set_watch_first_seen(9)
+check("B4b: never received, 9 days since first_seen_at -> red (the ORIGINAL "
+      "silent-failure bug this fix exists for: a missing ADMIN_REFRESH_KEY "
+      "secret/disabled workflow would otherwise never be noticed)",
+      dcs.is_red() is True)
+
+_set_watch_first_seen(7)
+check("B4c: never received, 7 days since first_seen_at -> NOT red yet "
+      "(under STALE_DAYS_THRESHOLD)",
+      dcs.is_red() is False)
 
 dcs.save_latest(True, [])
-check("B4b: ...False when ok=True and nothing is outdated",
-      app._has_red_dependency_alert() is False)
+check("B4d: fresh ok -> not red", dcs.is_red() is False)
 
 dcs.save_latest(True, [{"package": "streamlit", "current": "1.69.0", "latest": "1.70.0"}])
-check("B4c: ...True when ok=True but something IS outdated",
-      app._has_red_dependency_alert() is True)
+check("B4e: fresh outdated -> red", dcs.is_red() is True)
 
 dcs.save_latest(False, [], error_message="timeout")
-check("B4d: ...True when the check itself failed (ok=False)",
-      app._has_red_dependency_alert() is True)
+check("B4f: fresh failed -> red", dcs.is_red() is True)
+
+dcs.save_latest(True, [])
+_set_checked_at(7)
+check("B4g: a CLEAN report 7 days old -> not red",
+      dcs.is_red() is False)
+
+_set_checked_at(9)
+check("B4h: a CLEAN report 9 days old -> red (stale), with a reason naming "
+      "the GitHub workflow/secret",
+      dcs.is_red() is True and "No update check received for 9 days" in dcs.red_reason())
+
+check("B4i: _has_red_dependency_alert() (app.py) is a thin wrapper around "
+      "dependency_check_store.is_red() - same single source of truth",
+      app._has_red_dependency_alert() == dcs.is_red())
 
 _b4_markdown_calls = []
 with mock.patch.object(app.st, "markdown",
@@ -370,9 +417,11 @@ with mock.patch.object(app.st, "markdown",
     _b4_popover.return_value.__enter__ = mock.Mock(return_value=None)
     _b4_popover.return_value.__exit__ = mock.Mock(return_value=False)
     app._render_admin_bell()
-check("B4e: a RED condition -> the red-circle CSS dot renders, the popover "
-      "shows the dependency-updates panel inside it",
-      any("border-radius:50%" in m for m in _b4_markdown_calls)
+check("B4j: a RED condition -> the FIRST markdown call is the CSS badge rule "
+      "(st-key-admin_bell ::after), the popover shows the dependency-updates "
+      "panel inside it",
+      "st-key-admin_bell" in _b4_markdown_calls[0] and "::after" in _b4_markdown_calls[0]
+      and "background: #fb7185" in _b4_markdown_calls[0]
       and _b4_popover.call_args == mock.call("🔔", key="admin_bell") and _b4_panel.called)
 
 dcs.save_latest(True, [])
@@ -384,57 +433,91 @@ with mock.patch.object(app.st, "markdown",
     _b4_popover2.return_value.__enter__ = mock.Mock(return_value=None)
     _b4_popover2.return_value.__exit__ = mock.Mock(return_value=False)
     app._render_admin_bell()
-check("B4f: a CLEAN state (nothing red) -> no dot rendered, the popover "
-      "shows the 'nothing to flag' caption instead",
-      not any("border-radius:50%" in m for m in _b4_markdown_calls) and _b4_caption2.called)
+check("B4k: a CLEAN state -> the markdown call STILL happens every render "
+      "(same call site, never conditionally skipped - the Director's own "
+      "fix for the row-shifting bug), but with an EMPTY <style></style>, "
+      "and the popover shows the 'nothing to flag' caption",
+      len(_b4_markdown_calls) == 1 and _b4_markdown_calls[0] == "<style></style>"
+      and _b4_caption2.called)
 
-check("B4g: the bell column is gated by ai_gate.is_owner() in "
+check("B4l: the bell column is gated by ai_gate.is_owner() in "
       "_render_view_badge() (never shown to a non-owner full-view session)",
       "_bell" in inspect.getsource(app._render_view_badge)
       and inspect.getsource(app._render_view_badge).count("ai_gate.is_owner") >= 2)
 
-
 print()
-print("PART B5: capped phone push for red alerts")
+print("PART B5: capped phone push for red alerts - now driven by "
+      "dependency_check_store.is_red()/red_reason(), same as the bell")
 
-with mock.patch.object(server.push_send, "is_configured", return_value=True), \
-     mock.patch.object(server.push_send, "send_to_email") as _b5_send1:
-    server._maybe_send_deps_check_alert(True, [], None)
-check("B5a: a CLEAN result (ok=True, nothing outdated) never sends a push",
-      not _b5_send1.called)
+dcs.save_latest(True, [])
+with mock.patch.object(push_send, "is_configured", return_value=True), \
+     mock.patch.object(push_send, "send_to_email") as _b5_send1:
+    dcs.maybe_push_alert()
+check("B5a: a CLEAN result never sends a push", not _b5_send1.called)
 
-with mock.patch.object(server.push_send, "is_configured", return_value=True), \
-     mock.patch.object(server.push_send, "send_to_email") as _b5_send2, \
-     mock.patch.object(server.ai_gate, "owner_email", return_value="owner@example.com"):
-    server._maybe_send_deps_check_alert(
-        True, [{"package": "streamlit", "current": "1.69.0", "latest": "1.70.0"}], None)
-check("B5b: a RED result (ok=True but something outdated) pushes the OWNER's "
-      "email specifically, and records the send",
+with mock.patch.object(push_send, "is_configured", return_value=True), \
+     mock.patch.object(push_send, "send_to_email") as _b5_send2, \
+     mock.patch.object(ai_gate, "owner_email", return_value="owner@example.com"):
+    dcs.save_latest(True, [{"package": "streamlit", "current": "1.69.0", "latest": "1.70.0"}])
+    dcs.maybe_push_alert()
+check("B5b: a RED result (outdated) pushes the OWNER's email specifically, "
+      "and records the send",
       _b5_send2.called and _b5_send2.call_args[0][0] == "owner@example.com"
       and dcs.alerts_sent_today() == 1)
 
-with mock.patch.object(server.push_send, "is_configured", return_value=True), \
-     mock.patch.object(server.push_send, "send_to_email") as _b5_send3, \
-     mock.patch.object(server.ai_gate, "owner_email", return_value="owner@example.com"):
-    server._maybe_send_deps_check_alert(False, [], "pip index timeout")
+with mock.patch.object(push_send, "is_configured", return_value=True), \
+     mock.patch.object(push_send, "send_to_email") as _b5_send3, \
+     mock.patch.object(ai_gate, "owner_email", return_value="owner@example.com"):
+    dcs.save_latest(False, [], error_message="pip index timeout")
+    dcs.maybe_push_alert()
 check("B5c: a RED result (the check itself FAILED) also pushes",
       _b5_send3.called and dcs.alerts_sent_today() == 2)
 
 for _ in range(dcs.MAX_ALERTS_PER_DAY):
     dcs.record_alert_sent()
-with mock.patch.object(server.push_send, "is_configured", return_value=True), \
-     mock.patch.object(server.push_send, "send_to_email") as _b5_send4, \
-     mock.patch.object(server.ai_gate, "owner_email", return_value="owner@example.com"):
-    server._maybe_send_deps_check_alert(False, [], "still broken")
+with mock.patch.object(push_send, "is_configured", return_value=True), \
+     mock.patch.object(push_send, "send_to_email") as _b5_send4, \
+     mock.patch.object(ai_gate, "owner_email", return_value="owner@example.com"):
+    dcs.maybe_push_alert()
 check("B5d: once MAX_ALERTS_PER_DAY is reached, no further push is sent today "
       "(a manual re-run/retried webhook can never spam the owner's phone)",
       not _b5_send4.called)
 
-with mock.patch.object(server.push_send, "is_configured", return_value=False), \
-     mock.patch.object(server.push_send, "send_to_email") as _b5_send5:
-    server._maybe_send_deps_check_alert(False, [], "broken")
+with mock.patch.object(push_send, "is_configured", return_value=False), \
+     mock.patch.object(push_send, "send_to_email") as _b5_send5:
+    dcs.maybe_push_alert()
 check("B5e: push_send not configured at all -> no attempt, no crash",
       not _b5_send5.called)
+
+dcs.save_latest(True, [])
+_set_checked_at(9)
+with dcs._conn() as conn:
+    conn.execute("DELETE FROM dependency_check_alert_log")
+with mock.patch.object(push_send, "is_configured", return_value=True), \
+     mock.patch.object(push_send, "send_to_email") as _b5_send6, \
+     mock.patch.object(ai_gate, "owner_email", return_value="owner@example.com"):
+    dcs.maybe_push_alert()
+check("B5f: a STALE report (clean when it arrived, but 9 days old - the "
+      "silent-failure case the report endpoint alone can never catch, since "
+      "nothing calls it when the workflow goes silent) ALSO pushes - proves "
+      "the push uses the SAME is_red() the bell uses, not a narrower "
+      "ok/outdated-only check",
+      _b5_send6.called and "No update check received" in _b5_send6.call_args[0][2])
+
+check("B5g: scheduler_engine.py has its own daily tick calling "
+      "dependency_check_store.maybe_push_alert() - the ONLY thing that can "
+      "catch total silence, since server.py's endpoint never runs again "
+      "once the workflow stops reporting",
+      "_run_deps_alert_check_if_due" in inspect.getsource(scheduler_engine)
+      and "dependency_check_store.maybe_push_alert" in
+      inspect.getsource(scheduler_engine._run_deps_alert_check_if_due))
+
+check("B5h: server.py's report endpoint calls dependency_check_store."
+      "maybe_push_alert() directly (no args) - no separate, second ok/"
+      "outdated-based decision left in server.py that could silently "
+      "drift from is_red()",
+      "dependency_check_store.maybe_push_alert" in inspect.getsource(server.admin_deps_check_report)
+      and not hasattr(server, "_maybe_send_deps_check_alert"))
 
 
 print()

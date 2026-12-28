@@ -326,6 +326,12 @@ REBUILDABLE_TABLES = [
     # today's count to 0, allowing a few extra pushes at worst, never
     # a correctness issue.
     "dependency_check_alert_log",
+    # Director fix round (28 Dec 2026) - the lazily-created "since
+    # when has nothing arrived" staleness marker (is_red()'s own
+    # _first_seen_at()). Losing it just resets that reference point
+    # to "now" on next use, briefly delaying a stale-report red flag
+    # by a few days at worst - never a correctness issue either.
+    "dependency_check_watch",
     "aer_plan_cache",
     "bill_check_usage",
     "buyback_summary",

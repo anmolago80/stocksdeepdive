@@ -54,6 +54,20 @@ def _conn():
             sent_at TEXT NOT NULL
         )"""
     )
+    # Director fix round (28 Dec 2026): a single lazily-created marker
+    # - "when did anything in this process first go looking for a
+    # report" - used ONLY as the staleness reference point for the
+    # "no report has EVER arrived" case (is_red()/days_since_last_
+    # report() below). Created once, on the first call that finds no
+    # dependency_check row at all, and never overwritten after that -
+    # it stands in for "since first deploy" without this module
+    # needing any real deploy-timestamp source.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS dependency_check_watch (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            first_seen_at TEXT NOT NULL
+        )"""
+    )
     return conn
 
 
@@ -118,3 +132,113 @@ def get_latest():
         "outdated": json.loads(outdated_json) if outdated_json else [],
         "error_message": error_message,
     }
+
+
+# Director fix round (28 Dec 2026) - PART B4/B5 silent-failure fix: the
+# original is_red()/bell logic only ever looked at the LATEST stored
+# result, so if no report ever arrives at all (a missing/rotated
+# ADMIN_REFRESH_KEY secret, the GitHub Actions workflow disabled, or
+# failing before it can POST) the bell stayed quiet forever - exactly
+# the silent failure this whole feature exists to catch. Now "red"
+# also fires once a report is more than STALE_DAYS_THRESHOLD days old
+# (or, if none has EVER arrived, once that many days have passed since
+# _first_seen_at()'s own lazily-created marker) - same threshold, same
+# single definition, used by the bell (app.py), the Updates tab, AND
+# the PART B5 push (maybe_push_alert() below), so all three always
+# agree on what "red" means.
+STALE_DAYS_THRESHOLD = 8
+
+
+def _first_seen_at():
+    """The first moment anything in this process went looking for a
+    report and found none - created once, lazily, the first time
+    get_latest() would return None, and never overwritten after that.
+    Stands in for 'since first deploy' as the staleness reference for
+    the 'no report has EVER arrived' case, since this module has no
+    real deploy-timestamp source of its own."""
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT first_seen_at FROM dependency_check_watch WHERE id = 1"
+        ).fetchone()
+        if row:
+            return datetime.fromisoformat(row[0])
+        now = datetime.now(timezone.utc)
+        conn.execute(
+            "INSERT INTO dependency_check_watch (id, first_seen_at) VALUES (1, ?)",
+            (now.isoformat(),),
+        )
+        return now
+
+
+def days_since_last_report():
+    """Days since the last report arrived - or, if none ever has,
+    days since _first_seen_at()'s own marker (lazily created on this
+    very call if it doesn't exist yet, so a fresh deploy never starts
+    out already looking 'stale'). Always returns a float, never None."""
+    latest = get_latest()
+    now = datetime.now(timezone.utc)
+    if latest is not None:
+        checked_at = datetime.fromisoformat(latest["checked_at"])
+    else:
+        checked_at = _first_seen_at()
+    return (now - checked_at).total_seconds() / 86400.0
+
+
+def is_red():
+    """True iff the bell/push should flag red: the last report itself
+    was bad (ok=False, or outdated non-empty), OR no report has
+    arrived recently enough (days_since_last_report() over
+    STALE_DAYS_THRESHOLD) - covering both 'it told us something is
+    wrong' and 'it stopped telling us anything at all'."""
+    latest = get_latest()
+    if latest is not None and (not latest["ok"] or latest["outdated"]):
+        return True
+    return days_since_last_report() > STALE_DAYS_THRESHOLD
+
+
+def red_reason():
+    """Plain-English reason for the current red state, or None if not
+    red. Staleness is checked FIRST - a report that was clean when it
+    arrived but hasn't been renewed in over a week is more urgent than
+    restating its own now-stale "all good"."""
+    days = days_since_last_report()
+    if days > STALE_DAYS_THRESHOLD:
+        return (f"No update check received for {int(days)} days - check "
+                f"the GitHub workflow / ADMIN_REFRESH_KEY secret")
+    latest = get_latest()
+    if latest is None:
+        return None
+    if not latest["ok"]:
+        return f"Weekly dependency check failed: {latest['error_message'] or 'unknown error'}"
+    if latest["outdated"]:
+        return f"{len(latest['outdated'])} dependency update(s) available"
+    return None
+
+
+def maybe_push_alert(log=print):
+    """Push the owner's phone if is_red() and today's alerts_sent_
+    today() cap isn't hit yet - the SAME is_red()/red_reason() the
+    bell and Updates tab use, so the push can never disagree with
+    what's displayed. Called from two places: server.py's own report-
+    arrival endpoint (an immediate signal the moment a fresh report
+    turns red) AND scheduler_engine.py's own daily tick (the ONLY
+    thing that can catch the 'no report ever arrives again' silent-
+    failure case, since nothing else runs when the workflow itself
+    goes quiet). Never raises - a failed alert about a problem must
+    never itself raise a second problem."""
+    if not is_red():
+        return
+    try:
+        import push_send
+        import ai_gate
+        if not push_send.is_configured():
+            return
+        if alerts_sent_today() >= MAX_ALERTS_PER_DAY:
+            return
+        owner = ai_gate.owner_email()
+        title = "Dependency check needs attention"
+        body = (red_reason() or "")[:180]
+        push_send.send_to_email(owner, title, body, url="/admin-dashboard")
+        record_alert_sent()
+    except Exception as e:
+        log(f"[dependency_check_store] push alert failed: {e}")

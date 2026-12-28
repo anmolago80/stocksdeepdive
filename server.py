@@ -81,7 +81,6 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
-import ai_gate
 import blog_comments_store
 import blog_render
 import blog_store
@@ -1583,37 +1582,6 @@ def _deps_check_auth_ok(request: Request) -> bool:
     return False
 
 
-def _maybe_send_deps_check_alert(ok, outdated, error_message):
-    """TASK 121B PART B5: a "red" dependency-check result (the check
-    itself failed, or it found outdated packages) pushes the owner's
-    phone - same push_send.send_to_email(ai_gate.owner_email(), ...)
-    call as alert_engine.send_source_health_alert()'s own comparable
-    "red" condition, capped at dependency_check_store.MAX_ALERTS_PER_
-    DAY (checked here, BEFORE sending, not after) so a manual re-run
-    or a retried webhook delivery can never push more than a handful
-    of times in one day. Never raises - a failed alert about a
-    failure must never itself break this endpoint's own 204 response
-    to the calling workflow."""
-    if ok and not outdated:
-        return
-    try:
-        if not push_send.is_configured():
-            return
-        if dependency_check_store.alerts_sent_today() >= dependency_check_store.MAX_ALERTS_PER_DAY:
-            return
-        owner = ai_gate.owner_email()
-        if not ok:
-            title = "Weekly dependency check failed"
-            body = (error_message or "")[:180]
-        else:
-            title = f"{len(outdated)} dependency update(s) available"
-            body = ", ".join(row["package"] for row in outdated[:5])[:180]
-        push_send.send_to_email(owner, title, body, url="/admin-dashboard")
-        dependency_check_store.record_alert_sent()
-    except Exception as e:
-        print(f"[server] dependency-check push alert failed: {e}")
-
-
 @app.post("/admin/deps-check-report", include_in_schema=False)
 async def admin_deps_check_report(request: Request):
     """TASK 121B PART B2/B5: the weekly dependency-update-check
@@ -1621,8 +1589,15 @@ async def admin_deps_check_report(request: Request):
     [{"package", "current", "latest"}, ...], "error_message":
     str|None}. Stores the LATEST result only (dependency_check_store.
     save_latest()) for PART B3's own Admin "Updates" tab to read, then
-    (PART B5) pushes the owner's phone if the result is "red" and
-    today's alert cap hasn't been hit yet."""
+    calls dependency_check_store.maybe_push_alert() - the SAME is_red()/
+    red_reason() decision the bell and Updates tab use (Director fix
+    round, 28 Dec 2026: this endpoint no longer makes its own separate
+    ok/outdated-based red decision, since that silently missed "no
+    report arrived at all" - see dependency_check_store.is_red()'s own
+    docstring). This call only ever catches "a fresh report just
+    turned red"; scheduler_engine.py's own daily tick is what catches
+    the workflow going silent entirely, since nothing calls this
+    endpoint at all in that case."""
     if not _deps_check_auth_ok(request):
         return Response(status_code=403)
     try:
@@ -1640,7 +1615,7 @@ async def admin_deps_check_report(request: Request):
         error_message = str(error_message)[:500]
     await run_in_threadpool(
         dependency_check_store.save_latest, ok, outdated, error_message)
-    await run_in_threadpool(_maybe_send_deps_check_alert, ok, outdated, error_message)
+    await run_in_threadpool(dependency_check_store.maybe_push_alert)
     return Response(status_code=204)
 
 
