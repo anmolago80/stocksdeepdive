@@ -34898,6 +34898,74 @@ def _incremental_margin_admin_summary_text(result):
     return "\n".join(lines)
 
 
+def _render_card_extras_check_admin_panel():
+    """Owner-only "Card extras check" admin panel (TASK 123 Stage 1,
+    Director-directed, urgent, 28 Dec 2026) - CHECK ONLY. Runs card_
+    extras_engine.run_full_check() for every current Top 200 company
+    (all tabs, including the ASX extension rows) on demand, then shows
+    the stored per-ticker results (card_extras_store.all_results())
+    plus counts. No owner-gate of its own - relies on page_admin_
+    dashboard()'s own single outer gate, same convention as every
+    sibling panel in this section. Zero edits to any existing card,
+    scoring, scheduler, or Deep Dive code - this is the ONLY place
+    card_extras_engine.py/card_extras_store.py are called from in
+    Stage 1."""
+    import card_extras_engine
+    import card_extras_store
+
+    st.markdown("### Card extras check")
+    st.caption(
+        "Owner-only, on demand - never runs automatically. Checks insider "
+        "buying/selling (last 90 days, ASX Appendix 3Y / US SEC Form 4 only - "
+        "every other market shows nothing, never guessed) and a fixed-costs "
+        "label (unchanged cyclical_gems_engine.check_operating_leverage()) for "
+        "every current Top 200 company, all tabs including the ASX extension. "
+        "Stage 1 only: nothing here changes any card, score, ranking, or "
+        "Deep Dive page."
+    )
+    if st.button("Run Card extras check", key="admin_card_extras_run_btn"):
+        with st.spinner("Checking every current Top 200 company..."):
+            st.session_state["_card_extras_admin_counts"] = card_extras_engine.run_full_check()
+
+    _counts = st.session_state.get("_card_extras_admin_counts")
+    if _counts:
+        st.caption(
+            f"Last run: {_counts['total']} companies checked · "
+            f"insider activity found: {_counts['insider_found']} · "
+            f"insider not applicable (unsupported market): {_counts['insider_not_applicable']} · "
+            f"fixed costs measurable: {_counts['fixed_costs_measurable']} · "
+            f"fixed costs not measurable: {_counts['fixed_costs_not_measurable']} · "
+            f"errors: {_counts['errors']}"
+        )
+
+    _results = card_extras_store.all_results()
+    if not _results:
+        st.info("No check has run yet.")
+        return
+
+    _rows = []
+    for r in _results:
+        insider = r.get("insider")
+        if insider is None:
+            insider_cell = "-"
+            source_cell = "-"
+        else:
+            insider_cell = (
+                f"{insider['direction']} ({insider['count']}, "
+                f"{insider['total_value']:+.0f}, {insider['most_recent_date'] or '-'})"
+            )
+            source_cell = insider["source"]
+        _rows.append({
+            "Ticker": r["ticker"],
+            "Insider (90d)": insider_cell,
+            "Source": source_cell,
+            "Fixed costs": r.get("fixed_costs_label") or "-",
+            "Reason": r.get("fixed_costs_reason") or "-",
+            "Error": r.get("error") or "",
+        })
+    st.dataframe(pd.DataFrame(_rows), width='stretch', hide_index=True)
+
+
 def _render_incremental_margin_admin_test_panel():
     """Owner-only "Incremental Operating Margin test" admin panel
     (TASK 104, Director-directed, 18 Dec 2026, standing admin-test-
@@ -40755,6 +40823,12 @@ def page_admin_dashboard():
         # directed, 18 Dec 2026, standing admin-test-before-public rule) -
         # see _render_incremental_margin_admin_test_panel()'s own docstring.
         _render_incremental_margin_admin_test_panel()
+
+        # --- CARD EXTRAS CHECK admin test (TASK 123 Stage 1, Director-
+        # directed, urgent, 28 Dec 2026) - see _render_card_extras_check_
+        # admin_panel()'s own docstring. CHECK ONLY: zero edits to any
+        # existing card, scoring, scheduler, or Deep Dive code.
+        _render_card_extras_check_admin_panel()
 
         st.markdown("---")
         st.markdown("#### Top 200 checks")

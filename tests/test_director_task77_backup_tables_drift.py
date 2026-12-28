@@ -79,7 +79,8 @@ _SCHEMA_MODULES = [
     ("ai_settings_store", "_conn"), ("ai_usage_store", "_conn"),
     ("alert_store", "_conn"), ("bill_check_engine", "_conn"),
     ("blog_comments_store", "_conn"), ("blog_store", "_conn"),
-    ("card_blurb_store", "_conn"), ("checklist_store", "_conn"),
+    ("card_blurb_store", "_conn"), ("card_extras_store", "_conn"),
+    ("checklist_store", "_conn"),
     ("comment_triage_store", "_conn"), ("commodities_store", "_conn"),
     ("compare_lists_store", "_conn"),
     # TASK 116 (Cyclical gems, Director-directed, 26 Dec 2026).

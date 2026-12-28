@@ -320,6 +320,12 @@ REBUILDABLE_TABLES = [
     "aer_plan_cache",
     "bill_check_usage",
     "buyback_summary",
+    # TASK 123 Stage 1 (Director-directed, urgent, 28 Dec 2026) -
+    # card_extras_store.py's own latest full-roster check run (owner-
+    # only admin panel, re-derivable at any time by re-running the
+    # check - never a second source of truth for anything card/score/
+    # ranking/Deep Dive touches in Stage 1).
+    "card_extras_check",
     "comment_triage",
     # TASK 105 (Commodities, 18 Dec 2026) - commodities_store.py's own
     # LATEST-only Yahoo futures/proxy price cache; a fresh nightly fetch
