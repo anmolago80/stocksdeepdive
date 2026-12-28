@@ -457,6 +457,12 @@ async def lifespan(app: FastAPI):
     # Fix 9 cleanup right above.
     with suppress(Exception):
         nightly_scan.cleanup_sector_universe_pollution()
+    # TASK 121C Director fix (28 Dec 2026): one-off (but harmless-to-
+    # repeat) cleanup of pre-fix OG card cache files - see _og_cleanup_
+    # prefix_version_cache()'s own docstring. Same "never allowed to
+    # stop the site serving" rule as the two cleanups just above.
+    with suppress(Exception):
+        _og_cleanup_prefix_version_cache()
     # Commit 1 (23 Sep 2026, owner-reported): one-off, marker-file-
     # guarded cleanup of any ASX containment-chain/derived-universe
     # scan (All Ordinaries/ASX 300/200/100/50/20/ASX Small Ordinaries)
@@ -2880,6 +2886,20 @@ def research_snapshot_page(slug: str, request: Request):
 _OG_CACHE_DIRNAME = "og_cache"
 _OG_CACHE_HEADERS = "public, max-age=43200"  # 12h - long-ish per the instruction; well inside the once-a-day regen window
 
+# TASK 121C Director fix (28 Dec 2026): a per-ticker card rendered
+# EARLIER THE SAME UTC DAY (with the numbers this task just stripped)
+# would otherwise keep being served from _og_read_or_render()'s own
+# once-a-day cache hit straight through this exact deploy, until the
+# day rolls over - plus another 12h on top of that from _OG_CACHE_
+# HEADERS at any browser/CDN that already fetched it. Prefixing the
+# cache KEY (not just bumping a version inside the PNG) makes a pre-
+# fix file un-findable under its new name - a cache MISS, not a stale
+# HIT - the instant this deploy lands, no matter how fresh that old
+# file's mtime is. Ticker and research cards only (per the Director's
+# own instruction) - the default/blog cards never carried numbers, so
+# neither was ever part of this bug.
+_OG_CARD_VERSION_PREFIX = "v2-"
+
 
 def _og_data_dir():
     return os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or os.path.dirname(__file__)
@@ -2963,6 +2983,36 @@ def _og_read_or_render_content_keyed(name, render_fn):
     return png
 
 
+def _og_cleanup_prefix_version_cache():
+    """TASK 121C Director fix (28 Dec 2026) - removes every pre-fix
+    ticker/research OG card PNG left in og_cache/ from before cards
+    were versioned (see _OG_CARD_VERSION_PREFIX's own comment for the
+    bug this closes). Only "_default.png" and "blog__*.png" are left
+    alone - neither ever carried per-ticker numbers, so neither was
+    ever part of this bug. Safe to run on every single restart
+    forever, not just the first one: the files this removes can never
+    be re-created once every ticker/research call site writes under
+    the v2- prefix instead, so a second (or hundredth) run after the
+    first real cleanup is just an empty no-op loop - no marker file
+    needed, unlike the genuinely-non-idempotent one-off fixes nearby
+    in lifespan() below. Called from lifespan() wrapped in `with
+    suppress(Exception):`, same "never allowed to stop the site
+    serving" rule as every other startup step there."""
+    removed = 0
+    for fname in os.listdir(_og_cache_dir()):
+        if not fname.endswith(".png"):
+            continue
+        if fname == "_default.png" or fname.startswith("blog__") or fname.startswith(_OG_CARD_VERSION_PREFIX):
+            continue
+        try:
+            os.remove(os.path.join(_og_cache_dir(), fname))
+            removed += 1
+        except OSError:
+            pass
+    if removed:
+        log.info("og card cache cleanup: removed %d pre-fix ticker/research PNG(s)", removed)
+
+
 def _og_default_png():
     return _og_read_or_render("_default", og_card_render.render_default_card)
 
@@ -3039,7 +3089,7 @@ def og_ticker_card(ticker: str):
                     pub = snapshot_store.public_view(_snap.get("data") or {})
                     return og_card_render.render_ticker_card(
                         _ticker, pub, _snap.get("generated_at"), moat=_snap.get("moat"))
-                png = _og_read_or_render(ticker, _render)
+                png = _og_read_or_render(f"{_OG_CARD_VERSION_PREFIX}{ticker}", _render)
     except Exception:
         log.exception("ticker OG card render failed for ticker=%s", ticker)
         try:
@@ -3153,7 +3203,7 @@ def og_research_ticker_card_versioned(ticker: str, token: str):
                     return og_card_render.render_research_ticker_card(_ticker, _name, _fv, _gen)
 
                 png = _og_read_or_render_content_keyed(
-                    f"research__{_og_safe_name(ticker)}__{ctx['token']}", _render)
+                    f"{_OG_CARD_VERSION_PREFIX}research__{_og_safe_name(ticker)}__{ctx['token']}", _render)
     except Exception:
         log.exception("research OG card render failed for ticker=%s token=%s", ticker, token)
         try:
