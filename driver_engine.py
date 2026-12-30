@@ -139,11 +139,28 @@ def validate_commentary_shape(ai_output):
         if len(v.split()) > 12:
             return False, f"{key} exceeds 12 words"
 
+    # TASK 125 PART B (Director-directed, urgent, 28 Dec 2026): the
+    # system prompt never told the model a specific count for this
+    # field (its own schema was an unbounded array), so a model
+    # returning 4-5 items wasn't "wrong" by anything it was told - the
+    # fix is in two places: _SYSTEM_PROMPT now states "exactly 2 or 3
+    # short items" so the model is told the limit going forward, and
+    # here, where an over-long but otherwise-valid list is TRUNCATED
+    # to the first 3 (mutating ai_output in place) rather than
+    # rejected outright - a genuinely too-short list (<2) still
+    # rejects, and the rejection reason now carries the actual count
+    # so every existing "... rejected: {reason}" log call site shows
+    # it automatically.
     wwc = ai_output.get("what_would_change")
-    if not isinstance(wwc, list) or not (2 <= len(wwc) <= 3):
-        return False, "what_would_change must be a list of 2-3 items"
+    if not isinstance(wwc, list):
+        return False, "what_would_change must be a list of strings"
     if not all(isinstance(x, str) and x.strip() for x in wwc):
         return False, "what_would_change items must be non-empty strings"
+    if len(wwc) > 3:
+        wwc = wwc[:3]
+        ai_output["what_would_change"] = wwc
+    if len(wwc) < 2:
+        return False, f"what_would_change must be at least 2 items (got {len(wwc)})"
 
     drivers = ai_output.get("drivers")
     if not isinstance(drivers, list):
@@ -219,13 +236,31 @@ def allowed_numbers_from_prompt(system_prompt, user_prompt):
     input ~4.87) - a model writing a figure to fewer decimal places
     than the source data is rounding, the same category this
     function already excuses for whole numbers, just finer-grained.
-    Also allow each number rounded to 1 and 2 decimal places."""
+    Also allow each number rounded to 1 and 2 decimal places.
+
+    TASK 125 (Director-directed, urgent, 28 Dec 2026): a prompt stating
+    "1-month change: -4.9%" is itself a signed number (_NUMBER_RE
+    captures the sign), but a model restating it in prose naturally
+    drops the sign in favor of a direction word - "down 4.9%", "fell
+    4.9%" - leaving a POSITIVE 4.9 nowhere in the signed allowlist
+    ("number not in input: 4.9" against real log evidence: copper
+    "down 1.1%", brent_oil "down 4.9%", silver "down 44.5%", wheat
+    2.9, sugar 6.8 - all real prompt figures the model correctly
+    restated, unsigned, after its own "down"/"fell" wording already
+    carried the sign). Also allow the absolute value of each number
+    (and ITS OWN 0/1/2-decimal roundings) - never touching the
+    existing tolerance or small-integer rule, which stay exactly as
+    they are."""
     combined = _strip_thousands_commas((system_prompt or "") + " " + (user_prompt or ""))
     raw = [float(m) for m in _NUMBER_RE.findall(combined)]
     allowed = set(raw)
     allowed.update(round(n) for n in raw)
     allowed.update(round(n, 1) for n in raw)
     allowed.update(round(n, 2) for n in raw)
+    allowed.update(abs(n) for n in raw)
+    allowed.update(round(abs(n)) for n in raw)
+    allowed.update(round(abs(n), 1) for n in raw)
+    allowed.update(round(abs(n), 2) for n in raw)
     allowed.update(float(y) for y in _PROMPT_YEAR_RANGE)
     return list(allowed)
 

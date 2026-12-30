@@ -760,7 +760,11 @@ _SYSTEM_PROMPT = (
     "Keep summary to at most 60 words, what_changed to at most 30 words "
     "(for a first write-up too, not only an update), card_tailwind/"
     "card_headwind to at most 10 words each, and each universe note in "
-    "universe_notes to at most 18 words."
+    "universe_notes to at most 18 words. "
+    # TASK 125 PART B (Director-directed, urgent, 28 Dec 2026) - same
+    # fix as commodities_engine.py's own _SYSTEM_PROMPT: what_could_end
+    # had the identical unbounded-schema/no-stated-count gap.
+    "what_could_end: exactly 2 or 3 short items."
 )
 
 
@@ -858,11 +862,22 @@ def _validate_explanation_shape(ai_output):
     if not isinstance(col.get("sentence"), str) or not col["sentence"].strip():
         return False, "cycle_or_lasting.sentence missing or empty"
 
+    # TASK 125 PART B (Director-directed, urgent, 28 Dec 2026) - same
+    # fix as commodities_engine.py's own what_would_change: the schema
+    # was unbounded and this prompt never stated a count, so an over-
+    # long list is truncated to the first 3 (mutating ai_output in
+    # place) rather than rejected; a genuinely too-short list (<2)
+    # still rejects, with the actual count in the reason.
     wce = ai_output.get("what_could_end")
-    if not isinstance(wce, list) or not (2 <= len(wce) <= 3):
-        return False, "what_could_end must be a list of 2-3 items"
+    if not isinstance(wce, list):
+        return False, "what_could_end must be a list of strings"
     if not all(isinstance(x, str) and x.strip() for x in wce):
         return False, "what_could_end items must be non-empty strings"
+    if len(wce) > 3:
+        wce = wce[:3]
+        ai_output["what_could_end"] = wce
+    if len(wce) < 2:
+        return False, f"what_could_end must be at least 2 items (got {len(wce)})"
 
     return True, None
 
