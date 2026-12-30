@@ -90,6 +90,19 @@ def _conn():
             updated_at TEXT NOT NULL
         )"""
     )
+    # TASK 129 PART D5 (Director-directed, 30 Dec 2026): cache for
+    # insider_engine.is_foreign_private_issuer_sec()'s own SEC-filing-
+    # type detection (20-F/40-F annual report = foreign private
+    # issuer) - a company-level fact that essentially never changes,
+    # so a repeat check never re-hits SEC. is_foreign is 0/1, never
+    # NULL - a row only exists once a real check has actually run.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS foreign_issuer_flag (
+            ticker TEXT PRIMARY KEY,
+            is_foreign INTEGER NOT NULL,
+            checked_at TEXT NOT NULL
+        )"""
+    )
     return conn
 
 
@@ -163,6 +176,58 @@ def filings_for(ticker, months=12):
     from datetime import timedelta
     cutoff = (datetime.now(timezone.utc) - timedelta(days=months * 30.44)).strftime("%Y-%m-%d")
     return [r for r in out if r["filed_at"] is None or r["filed_at"][:10] >= cutoff]
+
+
+def sec_filings_missing_ten_percent_flag(limit=50):
+    """TASK 129 PART D4 (Director-directed, 30 Dec 2026): every stored
+    'sec' Form 4 row whose is_ten_percent_owner is still NULL - the
+    filings fetched BEFORE TASK 127 PART D4 added that column, which
+    the ordinary COALESCE upsert in add_filing() never retroactively
+    fills in on its own (nothing re-fetches an already-stored filing
+    unless something asks it to). Used by insider_engine.py's own
+    backfill_ten_percent_owner_flags() to find rows worth re-parsing.
+    Oldest `created_at` first, so a capped run makes steady progress
+    across the whole backlog instead of being stuck behind whatever
+    sorts first alphabetically."""
+    with _conn() as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """SELECT ticker, filing_type, filed_at, person, action, quantity,
+                      price, link, raw_title
+                 FROM insider_filings
+                 WHERE source = 'sec' AND is_ten_percent_owner IS NULL
+                   AND link IS NOT NULL
+                 ORDER BY created_at ASC
+                 LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_foreign_issuer_flag(ticker):
+    """True/False (cached), or None if never checked yet -
+    insider_engine.is_foreign_private_issuer_sec()'s own cache read."""
+    if not ticker:
+        return None
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT is_foreign FROM foreign_issuer_flag WHERE ticker = ?",
+            (ticker.strip().upper(),),
+        ).fetchone()
+    return bool(row[0]) if row else None
+
+
+def set_foreign_issuer_flag(ticker, is_foreign):
+    if not ticker:
+        return
+    with _conn() as conn:
+        conn.execute(
+            """INSERT INTO foreign_issuer_flag (ticker, is_foreign, checked_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(ticker) DO UPDATE SET
+                 is_foreign = excluded.is_foreign, checked_at = excluded.checked_at""",
+            (ticker.strip().upper(), 1 if is_foreign else 0, _now()),
+        )
 
 
 def should_refetch(ticker, max_age_hours=24):

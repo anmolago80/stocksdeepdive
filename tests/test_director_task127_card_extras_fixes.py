@@ -242,7 +242,14 @@ insider_store.add_filing("BLKB", "sec", "Form 4", filed_at=_dt(10), person="Dire
 insider_store.add_filing("BLKB", "sec", "Form 4", filed_at=_dt(5), person="BigFund",
                           action="SELL", quantity=5000, price=83.0, link="d4-l2",
                           is_ten_percent_owner=True)
-_r = cee.check_insider_activity("BLKB", info={})
+# TASK 129 PART D5: check_insider_activity() no longer reads `info` -
+# foreign-issuer detection is now a cached SEC-filing-type lookup
+# (insider_engine.is_foreign_private_issuer_sec()); pre-populating the
+# cache here (never real, since BLKB is a genuine US domestic filer)
+# is what avoids a real SEC network attempt during this test, same
+# role `info={}` used to play.
+insider_store.set_foreign_issuer_flag("BLKB", False)
+_r = cee.check_insider_activity("BLKB")
 check("D4a: main direction is Buying (director only) - the 10%-holder SELL "
       "doesn't flip it to Mixed/Selling",
       _r["direction"] == "Buying" and _r["count"] == 1
@@ -260,7 +267,8 @@ check("D4b: ten_percent_holder is a separate dict - Selling, the fund's own "
 insider_store.add_filing("DUALROLE", "sec", "Form 4", filed_at=_dt(3), person="DirectorWhoAlsoOwns10pct",
                           action="BUY", quantity=100, price=5.0, link="d4-l3",
                           is_ten_percent_owner=False)
-_r = cee.check_insider_activity("DUALROLE", info={})
+insider_store.set_foreign_issuer_flag("DUALROLE", False)
+_r = cee.check_insider_activity("DUALROLE")
 check("D4c: a director who is ALSO a 10% holder (is_ten_percent_owner=False, "
       "per the parser's own 'director/officer flag wins' rule) counts in the "
       "main figure, not excluded",
@@ -271,7 +279,8 @@ check("D4c: a director who is ALSO a 10% holder (is_ten_percent_owner=False, "
 insider_store.add_filing("SLDE", "sec", "Form 4", filed_at=_dt(2), person="PassiveIndexFund",
                           action="SELL", quantity=2000, price=81.0, link="d4-l4",
                           is_ten_percent_owner=True)
-_r = cee.check_insider_activity("SLDE", info={})
+insider_store.set_foreign_issuer_flag("SLDE", False)
+_r = cee.check_insider_activity("SLDE")
 check("D4d: a ticker with ONLY a 10%-holder trade reads 'None' in the main "
       "figure, never raises, never drops the ticker",
       _r["direction"] == "None" and _r["count"] == 0)
@@ -360,38 +369,35 @@ check("D4i: a Form 4 with no reportingOwnerRelationship block at all -> "
 
 # ======================================================================
 # PART D5: foreign private issuers (20-F filers) get no insider line.
+#
+# TASK 129 PART D5 (Director-directed, 30 Dec 2026) REPLACED this
+# check's own detection: the currency-mismatch heuristic this section
+# used to test directly (_is_foreign_private_issuer(), now deleted)
+# wrongly cleared INFY (a genuine 20-F filer that nonetheless reports
+# in USD). Detection is now by SEC filing TYPE (20-F/40-F annual
+# report), via insider_engine.is_foreign_private_issuer_sec() - see
+# tests/test_director_task129_part_d5_foreign_issuer_sec.py for that
+# function's own dedicated coverage (INFY/NVO/ABEV foreign, ADBE
+# domestic). This section now only re-checks that check_insider_
+# activity() still correctly WIRES to whatever that function returns.
 # ======================================================================
 print()
-print("PART D5: US-listed foreign private issuers get no insider line (ABEV/BBVA/GSK/NVO/INFY-style)")
-
-check("D5a: _is_foreign_private_issuer - USD listing / BRL statements (ABEV-style) -> True",
-      cee._is_foreign_private_issuer("ABEV", {"currency": "USD", "financialCurrency": "BRL"}))
-check("D5b: _is_foreign_private_issuer - USD listing / GBP statements (GSK-style) -> True",
-      cee._is_foreign_private_issuer("GSK", {"currency": "USD", "financialCurrency": "GBP"}))
-check("D5c: _is_foreign_private_issuer - USD/USD (a genuine US domestic filer) -> False",
-      not cee._is_foreign_private_issuer("AAPL", {"currency": "USD", "financialCurrency": "USD"}))
-check("D5d: _is_foreign_private_issuer - a ticker WITH a dot (already excluded by "
-      "_market_for_ticker before this even runs) -> False regardless",
-      not cee._is_foreign_private_issuer("CSL.AX", {"currency": "USD", "financialCurrency": "BRL"}))
-check("D5e: _is_foreign_private_issuer - empty/missing info -> False, never guesses",
-      not cee._is_foreign_private_issuer("ABEV", {}) and not cee._is_foreign_private_issuer("ABEV", None))
+print("PART D5: US-listed foreign private issuers get no insider line (now SEC-filing-type based)")
 
 insider_store.add_filing("ABEV", "sec", "Form 4", filed_at=_dt(1), person="SomeoneFiledAnyway",
                           action="BUY", quantity=100, price=3.0, link="d5-l1", is_ten_percent_owner=False)
-_r = cee.check_insider_activity("ABEV", info={"currency": "USD", "financialCurrency": "BRL"})
-check("D5f: check_insider_activity() for a foreign private issuer returns None "
-      "(no line at all), even though a filing happens to exist in the store",
+insider_store.set_foreign_issuer_flag("ABEV", True)
+_r = cee.check_insider_activity("ABEV")
+check("D5f: check_insider_activity() for a foreign private issuer (cached SEC "
+      "flag True) returns None (no line at all), even though a filing happens "
+      "to exist in the store",
       _r is None)
 
-_r = cee.check_insider_activity("AAPL", info={"currency": "USD", "financialCurrency": "USD"})
-check("D5g: a genuine US domestic filer (USD/USD) still gets a real insider "
-      "check, unaffected by D5", _r is not None)
-
-check("D5h: check_company() passes `bundle` through to check_insider_activity() "
-      "so a caller that already fetched a bundle never triggers a second fetch "
-      "(source-inspection check)",
-      "insider = check_insider_activity(ticker, market=market, bundle=bundle)"
-      in __import__("inspect").getsource(cee.check_company))
+insider_store.set_foreign_issuer_flag("AAPL", False)
+_r = cee.check_insider_activity("AAPL")
+check("D5g: a genuine US domestic filer (cached SEC flag False) still gets a "
+      "real insider check, unaffected by D5",
+      _r is not None)
 
 
 print(f"\nTASK 127 PART D CARD EXTRAS FIXES RESULTS: {passed} passed, {failed} failed")

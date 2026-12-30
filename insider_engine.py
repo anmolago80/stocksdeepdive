@@ -529,6 +529,73 @@ def _update_us_buyback_summary(ticker, log=print):
         log(f"[insider_engine] {ticker}: buyback cashflow lookup failed: {e}")
 
 
+def _fetch_sec_submissions(ticker, cik, log=print):
+    """TASK 129 PART D5 (Director-directed, 30 Dec 2026): the CIK ->
+    submissions-JSON fetch refresh_sec() already made, pulled out into
+    its own helper so is_foreign_private_issuer_sec() below (and any
+    other future caller) can reuse the SAME request rather than a 2nd,
+    independent implementation of it. Returns the parsed payload dict,
+    or None on any fetch/parse failure - every failure branch logs why,
+    matching this module's own existing conventions."""
+    try:
+        r = requests.get(f"https://data.sec.gov/submissions/CIK{cik}.json",
+                          headers=_SEC_UA, timeout=_TIMEOUT)
+        if r.status_code != 200:
+            log(f"[insider_engine] {ticker}: EDGAR submissions fetch failed ({r.status_code})")
+            return None
+        return r.json() or {}
+    except Exception as e:
+        log(f"[insider_engine] {ticker}: EDGAR submissions error: {e}")
+        return None
+
+
+def is_foreign_private_issuer_sec(ticker, log=print):
+    """TASK 129 PART D5 (Director-directed, 30 Dec 2026) - replaces
+    card_extras_engine._is_foreign_private_issuer()'s own currency-
+    mismatch heuristic, which wrongly cleared INFY (a genuine 20-F
+    foreign private issuer that nonetheless REPORTS in USD, so the
+    listing-currency/financial-currency signal never fires for it).
+    Detects by SEC FILING TYPE instead: a company whose own annual-
+    report obligation is Form 20-F (the standard foreign-private-
+    issuer annual report) or 40-F (the Canadian/MJDS equivalent) is a
+    foreign issuer - a genuine US domestic filer's own annual report is
+    always a 10-K, never either of these, so this can never misfire
+    the other way. Uses the SAME SEC submissions JSON insider_engine's
+    own refresh_sec() already fetches for Form 4s (via the shared
+    _fetch_sec_submissions() helper above) - no 2nd, independent data
+    source.
+
+    Cached in insider_store (set/get_foreign_issuer_flag) so a repeat
+    call for the same ticker (e.g. every Card extras admin re-check)
+    never re-hits SEC - this is a company-level fact that essentially
+    never changes, unlike a 24h-stale per-filing refresh. A cache miss
+    does ONE live CIK-lookup + submissions fetch (same cost as a single
+    refresh_sec() call) and caches whatever it finds, including a
+    negative (domestic) result, so a domestic ticker's own repeat
+    checks are just as cheap as a foreign one's.
+
+    Fails CLOSED (returns False, "not foreign") on anything uncertain -
+    no CIK match, a fetch/parse failure, or an empty forms list - the
+    same reasoning the currency-based heuristic it replaces already
+    used: a false negative here just shows a (possibly incomplete)
+    insider line instead of hiding one, while a false positive would
+    wrongly hide real insider-trading disclosure from a domestic
+    company - the worse of the two failure directions."""
+    cached = insider_store.get_foreign_issuer_flag(ticker)
+    if cached is not None:
+        return cached
+    cik = _cik_for_ticker(ticker, log=log)
+    if not cik:
+        return False
+    payload = _fetch_sec_submissions(ticker, cik, log=log)
+    if payload is None:
+        return False
+    forms = ((payload.get("filings") or {}).get("recent") or {}).get("form") or []
+    is_foreign = any(f in ("20-F", "40-F") for f in forms)
+    insider_store.set_foreign_issuer_flag(ticker, is_foreign)
+    return is_foreign
+
+
 def refresh_sec(ticker, log=print):
     if ticker.upper().endswith(".AX"):
         return
@@ -537,17 +604,15 @@ def refresh_sec(ticker, log=print):
         log(f"[insider_engine] {ticker}: no SEC CIK match - skipping")
         insider_store.mark_fetched(ticker)
         return
-    try:
-        r = requests.get(f"https://data.sec.gov/submissions/CIK{cik}.json",
-                          headers=_SEC_UA, timeout=_TIMEOUT)
-        if r.status_code != 200:
-            log(f"[insider_engine] {ticker}: EDGAR submissions fetch failed ({r.status_code})")
-            insider_store.mark_fetched(ticker)
-            return
-        payload = r.json() or {}
-    except Exception as e:
-        log(f"[insider_engine] {ticker}: EDGAR submissions error: {e}")
+    payload = _fetch_sec_submissions(ticker, cik, log=log)
+    if payload is None:
+        insider_store.mark_fetched(ticker)
         return
+    # TASK 129 PART D5: cache the foreign-issuer flag from this SAME
+    # payload every regular refresh already fetched, so a ticker's
+    # nightly refresh keeps the cache fresh without any extra SEC call.
+    forms_all = ((payload.get("filings") or {}).get("recent") or {}).get("form") or []
+    insider_store.set_foreign_issuer_flag(ticker, any(f in ("20-F", "40-F") for f in forms_all))
 
     recent = (payload.get("filings") or {}).get("recent") or {}
     forms = recent.get("form") or []
@@ -600,6 +665,89 @@ def refresh_sec(ticker, log=print):
         )
     insider_store.mark_fetched(ticker)
     _update_us_buyback_summary(ticker, log=log)
+
+
+# --------------------------------------------------------------------
+# TASK 129 PART D4 (Director-directed, 30 Dec 2026) - one-off backfill
+# --------------------------------------------------------------------
+
+BACKFILL_TEN_PERCENT_MAX_PER_RUN = 30
+
+
+def _parse_url_from_stored_link(link):
+    """Reconstructs refresh_sec()'s own raw-XML parse_url from a
+    filing's STORED (human-facing, viewer-style) link - the same
+    xslF345X0N/ folder-segment strip that function already does, since
+    the stored link is the form-4-viewer URL a visitor would click, not
+    the raw XML URL that was actually fetched for parsing (see
+    refresh_sec()'s own 2026-08-31 root-cause comment on exactly this
+    distinction)."""
+    parts = link.rsplit("/", 2)
+    if len(parts) == 3 and parts[1].lower().startswith("xslf345x"):
+        return parts[0] + "/" + parts[2]
+    return link
+
+
+def backfill_ten_percent_owner_flags(limit=BACKFILL_TEN_PERCENT_MAX_PER_RUN, log=print):
+    """One-off backfill for stored SEC Form 4 rows whose is_ten_percent_
+    owner is NULL (fetched before TASK 127 PART D4 added that column -
+    confirmed live, 30 Dec 2026: BLKB/SLDE/ACT's own large insider-
+    selling figures were still counted as ordinary director/officer
+    selling, and the "10% holder only" column was empty for all 226
+    stored tickers - that column can only ever be non-empty for a row
+    this flag's own parse actually set, and none of them ever had).
+
+    Idempotent and safe to re-run: insider_store.sec_filings_missing_
+    ten_percent_flag() only ever returns rows still NULL, so a filing
+    this call successfully re-parses (whatever the parsed flag turns
+    out to be, True or False - either is a real answer, not "still
+    unknown") is never returned again on a later call; one that
+    genuinely can't be re-parsed (a dead link, a non-XML response) also
+    stays NULL and keeps being retried on every later call, exactly
+    like any other best-effort SEC fetch in this module.
+
+    Each row is re-fetched/re-parsed via the SAME _parse_form4() this
+    module's regular refresh_sec() uses (so the parse logic is
+    provably identical, not a 2nd implementation that could drift) and
+    written back via insider_store.add_filing()'s existing COALESCE
+    upsert - every OTHER field is passed through UNCHANGED from the
+    stored row (never re-derived), since add_filing()'s own filed_at/
+    raw_title columns are overwritten unconditionally on any upsert,
+    not COALESCEd, and this call must never blank out already-good
+    data just to fill in one new flag.
+
+    Bounded per call (BACKFILL_TEN_PERCENT_MAX_PER_RUN) and rate-
+    limited the SAME way refresh_sec() already is (one SEC fetch every
+    ~0.11s, comfortably under SEC's <=10 req/s guidance) - a backlog
+    larger than one run's own cap simply continues on the NEXT call
+    (each deploy's own scheduler startup, see scheduler_engine.start()'s
+    own call site), never a single long-running, all-at-once pass.
+
+    Returns the number of filings this call successfully updated (a
+    flag actually written, True or False) - logged by the caller."""
+    rows = insider_store.sec_filings_missing_ten_percent_flag(limit=limit)
+    updated = 0
+    for row in rows:
+        link = row.get("link")
+        if not link:
+            continue
+        parse_url = _parse_url_from_stored_link(link)
+        time.sleep(0.11)  # same SEC rate-limit pacing as refresh_sec()
+        parsed = _parse_form4(parse_url, log=log)
+        if parsed.get("is_ten_percent_owner") is None:
+            continue
+        insider_store.add_filing(
+            row["ticker"], "sec", row.get("filing_type") or "Form 4",
+            filed_at=row.get("filed_at"), person=row.get("person"),
+            action=row.get("action"), quantity=row.get("quantity"),
+            price=row.get("price"), link=link, raw_title=row.get("raw_title"),
+            is_ten_percent_owner=parsed.get("is_ten_percent_owner"),
+        )
+        updated += 1
+    if rows:
+        log(f"[insider_engine] backfill_ten_percent_owner_flags: "
+            f"{updated} of {len(rows)} checked filing(s) updated")
+    return updated
 
 
 # --------------------------------------------------------------------

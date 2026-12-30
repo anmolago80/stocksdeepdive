@@ -433,6 +433,11 @@ REBUILDABLE_TABLES = [
     # cache a later real check naturally re-confirms" shape as trend_
     # last_good below.
     "fx_decision_confirmed",
+    # TASK 129 PART D5 (30 Dec 2026) - insider_engine.is_foreign_
+    # private_issuer_sec()'s own per-ticker cache (20-F/40-F filing-
+    # type detection), same "learn-once cache a later live SEC check
+    # naturally re-confirms" shape as fx_decision_confirmed above.
+    "foreign_issuer_flag",
     "health_policy_dataset_cache",
     "insider_fetch_log", "insider_filings",
     "job_status",

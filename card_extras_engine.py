@@ -114,11 +114,16 @@ above, from the owner's own 226-company export:
       percent_holder` dict, never folded into the main figure. ASX
       Appendix 3Y is unaffected (already directors-only by definition).
   D5. A US-listed foreign private issuer (ABEV/BBVA/GSK/NVO/INFY et
-      al. - 20-F filers, no Form 3/4/5 obligation) gets NO insider
-      line at all (None, like an unsupported market), detected via
-      _is_foreign_private_issuer() - the SAME listing-currency-USD/
-      statement-currency-not-USD signal auto_compounder_engine.
-      _adr_share_factor() already uses to detect a US-listed ADR.
+      al. - 20-F/40-F filers, no Form 3/4/5 obligation) gets NO
+      insider line at all (None, like an unsupported market), detected
+      via insider_engine.is_foreign_private_issuer_sec() (TASK 129
+      PART D5, Director-directed, 30 Dec 2026) - SEC filing TYPE
+      (20-F/40-F annual report), cached per ticker. Replaces this
+      module's own original listing-currency-USD/statement-currency-
+      not-USD heuristic (the SAME signal auto_compounder_engine.
+      _adr_share_factor() uses to detect a US-listed ADR), which
+      wrongly cleared INFY - a genuine 20-F filer that nonetheless
+      reports in USD, so that signal never fired for it.
 """
 import datetime
 from datetime import timedelta, timezone
@@ -128,6 +133,7 @@ import cyclical_gems_config as cgc
 import cyclical_gems_engine
 import financials_classifier
 import fundamentals_data
+import insider_engine
 import insider_store
 import top100_store
 
@@ -221,31 +227,6 @@ def _market_for_ticker(ticker):
     return None
 
 
-def _is_foreign_private_issuer(ticker, info):
-    """TASK 127 PART D5 (Director-directed, 30 Dec 2026) - True for a
-    US-listed (no exchange-suffix) ticker whose LISTING currency is
-    USD but whose STATEMENTS are reported in a different, non-USD
-    currency: the exact same currency-mismatch signal auto_compounder_
-    engine._adr_share_factor() already uses to detect a US-listed ADR
-    (see that function's own docstring) - reused here for its
-    DETECTION condition only, without any of its own share-ratio/
-    fx_decision refinements (Stage 1 only needs to know THAT the
-    statements are foreign, never to correct a share count with it). A
-    foreign private issuer (20-F filer) has no Form 3/4/5 Section 16
-    insider-disclosure obligation, unlike a US domestic filer - showing
-    "None" there (as a bare absence-of-filings read would) misreads a
-    structural non-disclosure as "checked, found nothing". Matches
-    every one of the Director's own named examples (ABEV/BRL, BBVA/
-    EUR, GSK/GBP, NVO/DKK, INFY/INR) - a genuine US domestic filer's
-    own financialCurrency is always USD, so this never fires for one,
-    whatever else its info looks like."""
-    if not ticker or "." in ticker or not info:
-        return False
-    currency = (info.get("currency") or "").upper()
-    fin_currency = (info.get("financialCurrency") or "").upper()
-    return currency == "USD" and bool(fin_currency) and fin_currency != "USD"
-
-
 def _summarize_insider_rows(rows, source_label):
     """{"direction", "count", "total_value", "most_recent_date",
     "source"} for a (possibly empty) list of qualifying filing rows -
@@ -285,13 +266,26 @@ def check_insider_activity(ticker, market=None, info=None, bundle=None):
     "ten_percent_holder": dict|None} for a market _market_for_ticker()
     (or the caller's own already-known `market`) positively identifies
     as ASX or US - None for every other market, AND for a US ticker
-    _is_foreign_private_issuer() identifies as a 20-F filer (show
-    nothing, never guess). `count` is the number of DISTINCT insiders
-    who filed within the window (falling back to the number of
-    qualifying filings when `person` wasn't parseable on any of them);
-    `total_value` is net BUY value minus SELL value, in the ticker's
-    own reporting currency (same convention as insider_store.net_
-    insider_value_12m()).
+    insider_engine.is_foreign_private_issuer_sec() identifies as a
+    20-F/40-F filer (show nothing, never guess). `count` is the number
+    of DISTINCT insiders who filed within the window (falling back to
+    the number of qualifying filings when `person` wasn't parseable on
+    any of them); `total_value` is net BUY value minus SELL value, in
+    the ticker's own reporting currency (same convention as insider_
+    store.net_insider_value_12m()).
+
+    `info`/`bundle` are accepted but unused here as of TASK 129 PART
+    D5 (Director-directed, 30 Dec 2026) - kept for backward
+    compatibility with existing callers (never removed from a public
+    function's signature just because its own body no longer reads
+    them). TASK 127 PART D5's own currency-mismatch heuristic
+    (_is_foreign_private_issuer(), which `info` fed) wrongly cleared
+    INFY - a genuine 20-F foreign private issuer that nonetheless
+    REPORTS in USD, so that signal never fired for it. Replaced with
+    SEC-filing-type detection instead (see insider_engine.is_foreign_
+    private_issuer_sec()'s own docstring for the full root cause and
+    design) - a company-level, cached fact that needs no per-call
+    `info`/`bundle` at all.
 
     TASK 127 PART D4 (Director-directed, 30 Dec 2026): the main
     direction/count/value above covers ONLY directors and officers
@@ -310,15 +304,8 @@ def check_insider_activity(ticker, market=None, info=None, bundle=None):
     market = market or _market_for_ticker(ticker)
     if market not in ("ASX", "US"):
         return None
-    if market == "US":
-        if info is None:
-            try:
-                b = bundle if bundle is not None else fundamentals_data.get_bundle(ticker)
-                info = b.get("info") or {}
-            except Exception:
-                info = {}
-        if _is_foreign_private_issuer(ticker, info):
-            return None
+    if market == "US" and insider_engine.is_foreign_private_issuer_sec(ticker):
+        return None
     rows = insider_store.filings_for(ticker, months=4)
     cutoff = (datetime.datetime.now(timezone.utc) - timedelta(days=INSIDER_WINDOW_DAYS)).strftime("%Y-%m-%d")
     source_label = "ASX Appendix 3Y" if market == "ASX" else "US SEC Form 4"

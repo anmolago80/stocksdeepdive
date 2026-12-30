@@ -6737,6 +6737,40 @@ def start(log=print):
         _scheduler_thread = threading.Thread(
             target=_loop, args=(log,), daemon=True, name="sdd-scheduler")
         _scheduler_thread.start()
+        # TASK 129 PART D4 (Director-directed, 30 Dec 2026): one-off,
+        # safe-to-re-run backfill for stored SEC Form 4 rows missing
+        # the is_ten_percent_owner flag TASK 127 PART D4 added (see
+        # insider_engine.backfill_ten_percent_owner_flags()'s own
+        # docstring for the full root cause/design). Runs in its OWN
+        # daemon thread, entirely separate from _loop above - a
+        # one-off SEC-fetch pass has nothing to do with the recurring
+        # job loop's own lock/heartbeat machinery, and must never be
+        # able to block or delay it starting. Wrapped in its own
+        # try/except so a failure here (a network hiccup, an
+        # unexpected SEC response shape) can never affect the
+        # scheduler thread this same guarded block just started -
+        # this call only ever fires once per process (guarded by the
+        # SAME `with _scheduler_start_lock` + early-return above this
+        # function already uses), which in practice means once per
+        # deploy (a fresh process on every deploy) without needing any
+        # separate "has this run before" state of its own - a backlog
+        # bigger than one run's own cap simply continues on the NEXT
+        # deploy, same as this function's own re-entrant-safe design.
+        # Gated by SCHEDULER_ENABLED the SAME way _loop()'s own real job
+        # execution already is (never by whether THIS function's own
+        # thread-creation succeeds, which is unconditional) - a plain
+        # import of this module during a test run must never make a
+        # real SEC network attempt, exactly the same reasoning TASK 128
+        # already established for the recurring job loop.
+        if os.environ.get("SCHEDULER_ENABLED", "true").strip().lower() not in ("false", "0", "no"):
+            def _run_insider_ten_percent_backfill():
+                try:
+                    import insider_engine
+                    insider_engine.backfill_ten_percent_owner_flags(log=log)
+                except Exception as e:
+                    log(f"[scheduler_engine] insider 10%-owner backfill failed: {e}")
+            threading.Thread(target=_run_insider_ten_percent_backfill, daemon=True,
+                              name="sdd-insider-backfill").start()
         return _scheduler_thread
 
 

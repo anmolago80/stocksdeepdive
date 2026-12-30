@@ -80,28 +80,36 @@ check("2a: ASX Buying - direction/count/total_value/source all correct",
              "most_recent_date": _dt(10), "source": "ASX Appendix 3Y",
              "ten_percent_holder": None})
 
-# info={} passed explicitly below (TASK 127 PART D5) for every US-market
-# call that isn't itself testing D5's own foreign-private-issuer gate -
-# skips _is_foreign_private_issuer()'s own bundle fetch entirely (a
-# plain {} info is never a USD/non-USD mismatch), keeping these calls
-# the same pure, no-network DB read they always were.
+# insider_store.set_foreign_issuer_flag(ticker, False) called explicitly
+# below for every US-market ticker that isn't itself testing TASK 129
+# PART D5's own foreign-private-issuer gate - pre-populates insider_
+# engine.is_foreign_private_issuer_sec()'s own cache (a company-level
+# fact, never network-fetched once cached) so these calls stay the
+# same pure, no-network DB read they always were. (TASK 127 PART D5's
+# own info={} guard played this role before TASK 129 PART D5 replaced
+# the currency-mismatch heuristic `info` fed with this SEC-filing-type
+# cache - see card_extras_engine.check_insider_activity()'s own
+# docstring.)
+insider_store.set_foreign_issuer_flag("TEST_SELL", False)
 insider_store.add_filing("TEST_SELL", "sec", "Form 4", filed_at=_dt(5), person="Bob",
                           action="SELL", quantity=500, price=200.0, link="t123-l2")
-_r = cee.check_insider_activity("TEST_SELL", info={})
+_r = cee.check_insider_activity("TEST_SELL")
 check("2b: US Selling - negative total_value, correct source",
       _r == {"direction": "Selling", "count": 1, "total_value": -100000.0,
              "most_recent_date": _dt(5), "source": "US SEC Form 4",
              "ten_percent_holder": None})
 
+insider_store.set_foreign_issuer_flag("TEST_MIXED", False)
 insider_store.add_filing("TEST_MIXED", "sec", "Form 4", filed_at=_dt(8), person="Carol",
                           action="SELL", quantity=200, price=50.0, link="t123-l3")
 insider_store.add_filing("TEST_MIXED", "sec", "Form 4", filed_at=_dt(3), person="Dave",
                           action="BUY", quantity=300, price=50.0, link="t123-l4")
-_r = cee.check_insider_activity("TEST_MIXED", info={})
+_r = cee.check_insider_activity("TEST_MIXED")
 check("2c: Mixed (both a BUY and a SELL within the window) - direction, count=2",
       _r["direction"] == "Mixed" and _r["count"] == 2)
 
-_r = cee.check_insider_activity("TEST_NOTHING", info={})
+insider_store.set_foreign_issuer_flag("TEST_NOTHING", False)
+_r = cee.check_insider_activity("TEST_NOTHING")
 check("2d: None (no qualifying filings at all) - count=0, total_value=0.0",
       _r == {"direction": "None", "count": 0, "total_value": 0.0,
              "most_recent_date": None, "source": "US SEC Form 4",
@@ -110,23 +118,26 @@ check("2d: None (no qualifying filings at all) - count=0, total_value=0.0",
 check("2e: a non-ASX/non-US market returns None (no line at all, never a "
       "guessed empty result)", cee.check_insider_activity("VOD.L") is None)
 
+insider_store.set_foreign_issuer_flag("TEST_OLD", False)
 insider_store.add_filing("TEST_OLD", "asx", "3Y", filed_at=_dt(120), person="Eve",
                           action="BUY", quantity=10, price=5.0, link="t123-l5")
-_r = cee.check_insider_activity("TEST_OLD", info={})
+_r = cee.check_insider_activity("TEST_OLD")
 check("2f: a filing OUTSIDE the 90-day window is excluded",
       _r["direction"] == "None")
 
+insider_store.set_foreign_issuer_flag("TEST_EXERCISE", False)
 insider_store.add_filing("TEST_EXERCISE", "sec", "Form 4", filed_at=_dt(5), person="Frank",
                           action=None, quantity=50, price=300.0, link="t123-l6")
-_r = cee.check_insider_activity("TEST_EXERCISE", info={})
+_r = cee.check_insider_activity("TEST_EXERCISE")
 check("2g: an option exercise/grant (insider_engine.py's own Form 4 parser "
       "leaves action=None for any transaction code other than 'P'/'S') is "
       "excluded - already handled upstream, no extra SEC-XML parsing needed here",
       _r["direction"] == "None")
 
+insider_store.set_foreign_issuer_flag("TEST_ASX_OTHER", False)
 insider_store.add_filing("TEST_ASX_OTHER", "asx", "3X", filed_at=_dt(5), person="Grace",
                           action="BUY", quantity=100, price=10.0, link="t123-l7")
-_r = cee.check_insider_activity("TEST_ASX_OTHER", info={})
+_r = cee.check_insider_activity("TEST_ASX_OTHER")
 check("2h: an ASX filing that ISN'T Appendix 3Y (e.g. 3X, initial notice) "
       "is excluded - 3Y only, per the Director's own spec",
       _r["direction"] == "None")

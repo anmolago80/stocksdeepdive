@@ -435,9 +435,12 @@ with mock.patch.object(app.st, "markdown",
     app._render_admin_bell()
 check("B4k: a CLEAN state -> the markdown call STILL happens every render "
       "(same call site, never conditionally skipped - the Director's own "
-      "fix for the row-shifting bug), but with an EMPTY <style></style>, "
-      "and the popover shows the 'nothing to flag' caption",
-      len(_b4_markdown_calls) == 1 and _b4_markdown_calls[0] == "<style></style>"
+      "fix for the row-shifting bug), with no badge-dot rule (TASK 129 "
+      "PART C folded its own vertical-align fix into this SAME clean-state "
+      "string, so it's no longer a literal empty <style></style> - only "
+      "the ::after badge-dot rule is still absent), and the popover shows "
+      "the 'nothing to flag' caption",
+      len(_b4_markdown_calls) == 1 and "::after" not in _b4_markdown_calls[0]
       and _b4_caption2.called)
 
 check("B4l: the bell column is gated by ai_gate.is_owner() in "

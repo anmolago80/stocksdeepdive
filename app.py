@@ -2113,12 +2113,30 @@ def _render_view_badge():
                 st.rerun()
 
 
-_ADMIN_BELL_BADGE_CSS_ON = """
-<style>
-[class*="st-key-admin_bell"] {
-    position: relative;
+# TASK 129 PART C (Director-directed, 30 Dec 2026): the popover
+# trigger button sat ~16px lower than the "Admin dashboard"/"AI
+# settings" buttons beside it - that gap is exactly the height of this
+# OWN style element, which always renders ABOVE the popover trigger
+# WITHIN the bell's own column (every other admin-row button sits
+# alone in its own column, with no such sibling element above it).
+# transform (not margin/padding/top) - it never participates in
+# layout/stacking calculations, only in painting, so it fixes the
+# DESKTOP (1440px) side-by-side misalignment without shifting anything
+# stacked below the bell on a narrow (390px) viewport, where Streamlit
+# collapses every column into one full-width flow and a LAYOUT-
+# affecting fix would have moved every element below the bell too.
+_ADMIN_BELL_VALIGN_CSS = """
+[class*="st-key-admin_bell"] button {
+    transform: translateY(-16px);
 }
-[class*="st-key-admin_bell"]::after {
+"""
+_ADMIN_BELL_BADGE_CSS_ON = f"""
+<style>
+{_ADMIN_BELL_VALIGN_CSS}
+[class*="st-key-admin_bell"] {{
+    position: relative;
+}}
+[class*="st-key-admin_bell"]::after {{
     content: "";
     position: absolute;
     top: 2px;
@@ -2129,7 +2147,7 @@ _ADMIN_BELL_BADGE_CSS_ON = """
     background: #fb7185;
     pointer-events: none;
     z-index: 10;
-}
+}}
 </style>
 """
 # Director fix round (28 Dec 2026): an empty <style></style> block, not
@@ -2142,7 +2160,11 @@ _ADMIN_BELL_BADGE_CSS_ON = """
 # only the STRING passed to it varies - so the DOM's own shape never
 # changes shape, confirmed via a Playwright bounding-box check showing
 # every other admin-row element's position identical in both states.
-_ADMIN_BELL_BADGE_CSS_OFF = "<style></style>"
+# TASK 129 PART C: the clean variant now ALSO carries _ADMIN_BELL_
+# VALIGN_CSS (never a 2nd, separately-toggled markdown call - that
+# would reintroduce the exact shift-on-toggle bug this comment already
+# fixed once), so the vertical-alignment fix applies in both states.
+_ADMIN_BELL_BADGE_CSS_OFF = f"<style>{_ADMIN_BELL_VALIGN_CSS}</style>"
 
 
 def _has_red_dependency_alert():
@@ -2176,7 +2198,27 @@ def _render_admin_bell():
     spacing, so merely toggling whether the CALL happens shifts
     everything below it. Confirmed via a Playwright bounding-box
     check: every other admin-row element's position is identical
-    between the clean and red states at both 1440px and 390px."""
+    between the clean and red states at both 1440px and 390px.
+
+    TASK 129 PART C (Director-directed, 30 Dec 2026): the popover
+    trigger button itself sat ~16px lower than the "Admin dashboard"/
+    "AI settings" buttons beside it - that gap is exactly the height
+    of the _ADMIN_BELL_BADGE_CSS_ON/OFF markdown element ABOVE it
+    within this SAME column (every other admin-row button sits alone
+    in its own column, with no such sibling element pushing it down).
+    Moving the markdown call out of this column was considered and
+    rejected: on a narrow viewport Streamlit stacks every column into
+    one full-width flow, so removing an element from inside ANY one of
+    them also shifts every element stacked below it, which would have
+    broken the Director's own "every other admin-row element at the
+    same position as on main" requirement at 390px. Instead,
+    _ADMIN_BELL_VALIGN_CSS (below) nudges the popover trigger up by a
+    CSS transform - transform never participates in layout/stacking
+    calculations, only in painting, so it fixes the DESKTOP (1440px)
+    visual misalignment without moving anything else's own position
+    in either layout, confirmed via Playwright bounding boxes at both
+    1440px and 390px, clean and red (see test_director_task129_part_c_
+    bell_vertical_align.py)."""
     import dependency_check_store
     _red = dependency_check_store.is_red()
     st.markdown(_ADMIN_BELL_BADGE_CSS_ON if _red else _ADMIN_BELL_BADGE_CSS_OFF,
@@ -36627,9 +36669,31 @@ def _render_task122_live_check_admin_panel():
             st.write(f"**{row['ticker']}** ({row['company_name']}): fetched {row['fetched']}, "
                      f"kept {row['kept']}")
             if row["kept_titles"]:
-                st.write("Kept: " + "; ".join(row["kept_titles"][:10]))
+                st.write("Kept: " + "; ".join(_t127_hrc_title_list(row["kept_titles"])[:10]))
             if row["dropped_titles"]:
-                st.write("Dropped: " + "; ".join(row["dropped_titles"][:10]))
+                st.write("Dropped: " + "; ".join(_t127_hrc_title_list(row["dropped_titles"])[:10]))
+
+
+def _t127_hrc_title_list(value):
+    """TASK 129 PART E (Director-directed, 30 Dec 2026) - live display
+    bug: the first VALE "Kept" headline rendered one character per
+    line ("V a l e S A ( V A L E . U S )") - a single title STRING
+    being iterated character-by-character instead of being treated as
+    ONE list item, exactly where "; ".join(...) was called directly on
+    whatever `row["kept_titles"]`/`row["dropped_titles"]` turned out to
+    be. Both fields are built as sorted(some_set) by _run_task127_
+    headline_relevance_check() below, which is always list-shaped
+    today - but "; ".join()'s own behavior on a bare string (iterating
+    its characters) is a silent footgun for ANY future caller of this
+    same display helper, never raising, so a single plain string
+    quietly degrades into character-by-character output instead of
+    failing loudly. This normalizer is the fix: a bare string is
+    wrapped into a single-item list (displayed as ONE item, not N
+    characters); anything already list-shaped passes through
+    unchanged."""
+    if isinstance(value, str):
+        return [value]
+    return value or []
 
 
 def _run_task127_headline_relevance_check():

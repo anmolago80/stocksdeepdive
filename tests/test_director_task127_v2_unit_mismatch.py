@@ -95,7 +95,21 @@ _numbers = {
                    "good_growth": {"detail": "TTM revenue 23,600,000,000 vs prior TTM 22,100,000,000 (+6.8%)"},
                    "margins_intact": {"detail": "ok"}, "sound_finances": {"detail": "ok"},
                    "enough_history": {"detail": "ok"}},
-        "operating_income_ttm": 6_090_000_000, "fcf_last_3_years": [1, 2, 3],
+        "operating_income_ttm": 6_090_000_000,
+        # TASK 129 PART B (Director-directed, 30 Dec 2026): the REAL
+        # shape temporary_setback.py's own check_still_profitable()
+        # actually returns - a list of {"period_end", "fcf"} dicts, each
+        # a raw float - never a bare list of small ints (that was this
+        # fixture's own inaccurate simplification, which a bare-int
+        # list never exercises _numbers_block_text()'s own per-year
+        # humanization against; this fcf_last_3_years fix is the TASK
+        # 129 PART B one, see that task's own dedicated test file for
+        # the full live-rejection coverage).
+        "fcf_last_3_years": [
+            {"period_end": "2026-06-30", "fcf": 1_000_000_000},
+            {"period_end": "2025-06-30", "fcf": 2_000_000_000},
+            {"period_end": "2024-06-30", "fcf": 3_000_000_000},
+        ],
         "revenue_cagr_pct": 5.0, "latest_fy_growth_pct": 5.0,
         "net_debt_to_ebitda": 1.0, "interest_coverage": 5.0, "guidance": None,
     },

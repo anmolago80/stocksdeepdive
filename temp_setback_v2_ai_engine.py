@@ -438,6 +438,19 @@ def _allowed_numbers_and_scaled(system_prompt, user_prompt):
         float(m.group(1)) * _SCALE_SUFFIXES[m.group(2).lower()]
         for m in _SCALED_NUMBER_RE.finditer(combined)
     ]
+    # TASK 129 PART B (Director-directed, 30 Dec 2026): any PLAIN number
+    # already in the prompt with abs >= 1,000 is itself a real magnitude
+    # (never a small count/index - those are handled separately by the
+    # small-integer carve-out in the ordinary, unscaled scan below), so
+    # it can ALSO satisfy a scale-suffixed AI figure directly - e.g. a
+    # raw 1,412,000,000 anywhere in the prompt (from ANY field, not just
+    # the ones this task's own fix humanizes) matches the AI writing
+    # "1.4bn" for it. Defense in depth on top of humanizing every money
+    # field in _numbers_block_text() - never loosens the existing
+    # tolerance/small-integer rule, only widens WHERE a scale-suffixed
+    # figure is allowed to draw a match from (the prompt's own already-
+    # given facts, nothing invented).
+    allowed_scaled_values += [n for n in allowed_numbers if abs(n) >= 1000]
     return allowed_numbers, allowed_scaled_values
 
 
@@ -466,7 +479,17 @@ def _numbers_block_text(numbers):
         detail = (biz.get("checks", {}).get(name) or {}).get("detail", "")
         lines.append(f"  - {name}: {_humanize_money_in_detail(detail)}")
     lines.append(f"  - operating income TTM: {_humanize_money(biz.get('operating_income_ttm'))}")
-    lines.append(f"  - FCF by year: {biz.get('fcf_last_3_years')}")
+    # TASK 129 PART B (Director-directed, 30 Dec 2026): live rejections
+    # CSL.AX "1.4bn" and OCL.AX "40.7m" (both FCF) traced here - this
+    # used to write the raw {"period_end", "fcf"} dict list verbatim
+    # (Python's own str() of a list of dicts, each with a raw float),
+    # which the AI then naturally summarized in human units with
+    # nothing at that scale anywhere in the prompt to match against.
+    _fcf_years = biz.get('fcf_last_3_years') or []
+    _fcf_text = ", ".join(
+        f"{y.get('period_end')}: {_humanize_money(y.get('fcf'))}" for y in _fcf_years
+    ) if _fcf_years else "not available"
+    lines.append(f"  - FCF by year: {_fcf_text}")
     lines.append(f"  - revenue CAGR: {_fmt_num(biz.get('revenue_cagr_pct'), '%')}/yr, "
                  f"latest FY growth {_fmt_num(biz.get('latest_fy_growth_pct'), '%')}")
     lines.append(f"  - net debt/EBITDA: {_fmt_num(biz.get('net_debt_to_ebitda'), 'x')}, "
