@@ -188,7 +188,7 @@ _captured_queries = []
 def _fake_google_news(query, region="AU"):
     _captured_queries.append((query, region))
     if "2026-08" in query:
-        return [_mk_headline("Something happened in August", "2026-08-12")]
+        return [_mk_headline("Alpha Co posts update in August", "2026-08-12")]
     return []
 
 
@@ -215,8 +215,8 @@ check("[2g] region is 'AU' for an ASX ticker", _captured_queries[0][1] == "AU")
 
 
 def _fake_asx_pool(_ticker):
-    return [_mk_headline("[ASX] An announcement in the drop week", "2026-08-13"),
-            _mk_headline("[ASX] A much older announcement", "2025-01-01")]
+    return [_mk_headline("[ASX] BHP Group announcement in the drop week", "2026-08-13"),
+            _mk_headline("[ASX] BHP Group's much older announcement", "2025-01-01")]
 
 
 with mock.patch("portfolio_news_engine._fetch_google_news", return_value=[]), \
@@ -231,7 +231,7 @@ check("[2j] an ASX announcement OUTSIDE the drop week's own window is excluded",
 
 _dw_many = [{"week_ending": datetime.date(2026, 1, 5 + i), "fall_pct": 10.0} for i in range(7)]
 with mock.patch("portfolio_news_engine._fetch_google_news",
-                 return_value=[_mk_headline(f"h{i}", "2026-01-06") for i in range(10)]):
+                 return_value=[_mk_headline(f"Charlie Co update h{i}", "2026-01-06") for i in range(10)]):
     _capped = tsae._fetch_drop_week_headlines("CCC", "Charlie Co", _dw_many[:1], is_asx=False)
 check("[2k] each drop week is capped to MAX_HEADLINES_PER_DROP_WEEK",
       len(_capped["2026-01-05"]) == tsae.MAX_HEADLINES_PER_DROP_WEEK)
@@ -266,12 +266,12 @@ store.save_weekly_raw_closes("EEE.AX", [(d, p, h) for d, p, h in _crash_rows])
 
 
 def _fake_fast_headlines(ticker, name, start_dt, end_dt=None, deadline=None, log=print):
-    return [_mk_headline("Recent unrelated news", "2026-12-29")], {}
+    return [_mk_headline("Echo Co reports recent news", "2026-12-29")], {}
 
 
 with mock.patch("portfolio_news_engine.fast_headlines", side_effect=_fake_fast_headlines), \
      mock.patch("portfolio_news_engine._fetch_google_news",
-                 return_value=[_mk_headline("Crash week news", _crash_week.isoformat())]), \
+                 return_value=[_mk_headline("Echo Co reports crash week news", _crash_week.isoformat())]), \
      mock.patch("portfolio_news_engine._fetch_asx_announcements", return_value=[]):
     _headlines, _stats = tsae.fetch_company_headlines_with_stats(
         "EEE.AX", "Echo Co", now=_NOW, use_drop_weeks=True)
@@ -279,18 +279,18 @@ check("[4a] use_drop_weeks=True: the crash-week headline IS included, tagged",
       any(h.get("drop_week") == _crash_week.isoformat() for h in _headlines))
 check("[4b] use_drop_weeks=True: the plain recency headline is ALSO still included "
       "(never instead of the recency fetch)",
-      any(h["title"] == "Recent unrelated news" for h in _headlines))
+      any(h["title"] == "Echo Co reports recent news" for h in _headlines))
 
 with mock.patch("portfolio_news_engine.fast_headlines", side_effect=_fake_fast_headlines), \
      mock.patch("portfolio_news_engine._fetch_google_news",
-                 return_value=[_mk_headline("Crash week news", _crash_week.isoformat())]), \
+                 return_value=[_mk_headline("Echo Co reports crash week news", _crash_week.isoformat())]), \
      mock.patch("portfolio_news_engine._fetch_asx_announcements", return_value=[]):
     _headlines_old, _ = tsae.fetch_company_headlines_with_stats(
         "EEE.AX", "Echo Co", now=_NOW, use_drop_weeks=False)
 check("[4c] use_drop_weeks=False: the crash-week headline is NOT included "
       "(exact old behaviour)", not any(h.get("drop_week") for h in _headlines_old))
 check("[4d] use_drop_weeks=False: the plain recency headline is still there",
-      any(h["title"] == "Recent unrelated news" for h in _headlines_old))
+      any(h["title"] == "Echo Co reports recent news" for h in _headlines_old))
 
 
 def _raising_fast_headlines(*a, **k):

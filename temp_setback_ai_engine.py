@@ -369,6 +369,18 @@ def _fetch_drop_week_headlines(ticker, company_name, drop_weeks, is_asx, deadlin
             raw = []
         if asx_pool:
             raw = raw + asx_pool
+        # TASK 127 PART B follow-up (Director-directed, 30 Dec 2026) -
+        # same title-relevance filter as the recency fetch above: this
+        # query is already company_name-based (never the bare ticker
+        # root), but GDELT/Google News' own fuzzy entity matching can
+        # still return a same-named unrelated story, same root cause
+        # PART B fixed for cyclical_gems/V2. Never drops the week to
+        # zero headlines on its own - relevant_headlines() simply
+        # returns fewer items, same contract as every other caller.
+        fetched_count = len(raw)
+        raw = pne.relevant_headlines(raw, company_name, ticker)
+        log(f"[temp_setback] {ticker}: drop-week {week_iso} headlines fetched {fetched_count}, "
+            f"kept {len(raw)}")
         week_headlines = _dedup_headlines(
             raw, min_date_str=start.isoformat(), max_date_str=end.isoformat(),
             cap=MAX_HEADLINES_PER_DROP_WEEK,
@@ -424,6 +436,22 @@ def fetch_company_headlines_with_stats(ticker, company_name, now=None, deadline=
     except Exception as e:
         log(f"[temp_setback] {ticker}: headline fetch raised ({e}) - using zero headlines")
         raw, stats = [], {}
+
+    # TASK 127 PART B follow-up (Director-directed, 30 Dec 2026) - the
+    # same title-relevance filter cyclical_gems/temp_setback V2 already
+    # apply (portfolio_news_engine.relevant_headlines(), reusing the
+    # SAME _is_relevant() classifier the portfolio news page's own
+    # severity check already uses) - a common-word company name
+    # (Google News on `company_name`) or GDELT's fallback `name or
+    # ticker` query can both still return a same-named unrelated
+    # entity's story, same root cause as the live VALE case. Never
+    # drops a ticker to zero (relevant_headlines() itself never raises
+    # and simply returns fewer items, same contract as every other
+    # caller) - a ticker with zero headlines left here still proceeds
+    # through _dedup_and_cap_headlines() as an empty (not missing) list.
+    fetched_count = len(raw)
+    raw = pne.relevant_headlines(raw, company_name, ticker)
+    log(f"[temp_setback] {ticker}: recency headlines fetched {fetched_count}, kept {len(raw)}")
 
     recent = _dedup_and_cap_headlines(raw, start_dt)
     if not use_drop_weeks:
