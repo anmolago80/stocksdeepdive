@@ -358,6 +358,19 @@ _SCALE_WORD_PATTERN = "|".join(sorted(_SCALE_SUFFIXES, key=len, reverse=True))
 _SCALED_NUMBER_RE = re.compile(
     rf"(?<!\d)(-?\d+(?:\.\d+)?)\s*({_SCALE_WORD_PATTERN})\b", re.IGNORECASE)
 
+# TASK 131 PART A (Director-directed, owner-approved, 30 Dec 2026) - a
+# number immediately followed by a TIME UNIT ("Next 12-18 months", "an
+# 18-month recovery") is a DURATION, not a figure the AI could have
+# invented - recovery_signals.expected_timing is a free-text field the
+# AI is explicitly asked to write in its own words (unlike every other
+# field here, which restates a number FROM the prompt), so a duration
+# word it picks (12, 18, 2, whatever reads naturally) was never meant
+# to be checked against allowed_numbers at all. Shared with cyclical_
+# gems_ai_engine.py's own watch_signals field (see driver_engine._
+# TIME_SPAN_RE's own docstring for the full report of which other
+# validators do/don't have a timing-style field).
+_TIME_SPAN_RE = driver_engine._TIME_SPAN_RE
+
 
 def _humanize_money(v, currency=None):
     """Renders a raw money value the way a human (and the AI) naturally
@@ -637,6 +650,12 @@ def _validate_no_invented_numbers(ai_output, allowed_numbers, allowed_scaled_val
     for text in texts:
         text = text or ""
         masked = text
+        # TASK 131 PART A: mask out every time-span match FIRST (same
+        # text, same masked-copy convention as the scaled-number loop
+        # right below) - a duration is never checked by either scan.
+        for match in _TIME_SPAN_RE.finditer(text):
+            start, end = match.span()
+            masked = masked[:start] + " " * (end - start) + masked[end:]
         for match in _SCALED_NUMBER_RE.finditer(text):
             raw_n = float(match.group(1))
             scale = _SCALE_SUFFIXES[match.group(2).lower()]
@@ -1089,7 +1108,17 @@ def run_as_of_test_v2(tickers, as_of_date, log=print):
         ok, reason = validate_v2_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"],
                                      ctx.get("allowed_scaled_values"))
         if not ok:
-            entry["step2"] = {"ok": False, "error": reason, "cost_usd": as_of_cost_usd}
+            # TASK 131 PART A (Director-directed, owner-approved, 30
+            # Dec 2026): a REJECTED answer's own ai_output/allowed-sets
+            # are retained here (never discarded, unlike before this
+            # task) so the admin panel's own "Re-check last answer"
+            # button (app.py) can re-run JUST validate_v2_output()
+            # against this exact stored answer after a validator fix -
+            # $0, no new AI call, no new tokens spent.
+            entry["step2"] = {"ok": False, "error": reason, "cost_usd": as_of_cost_usd,
+                               "ai_output": ai_output, "allowed_numbers": ctx["allowed_numbers"],
+                               "allowed_source_ids": ctx["allowed_source_ids"],
+                               "allowed_scaled_values": ctx.get("allowed_scaled_values")}
             out[ticker] = entry
             continue
         fall_pct = (numbers.get("fall") or {}).get("fall_from_1y_high_pct")
@@ -1098,6 +1127,8 @@ def run_as_of_test_v2(tickers, as_of_date, log=print):
             numbers.get("moat_score"),
         )
         entry["step2"] = {"ok": True, "ai_output": ai_output, "colour": colour, "colour_label": colour_label,
-                            "cost_usd": as_of_cost_usd, "numbers": numbers, "headlines": headlines}
+                            "cost_usd": as_of_cost_usd, "numbers": numbers, "headlines": headlines,
+                            "allowed_numbers": ctx["allowed_numbers"], "allowed_source_ids": ctx["allowed_source_ids"],
+                            "allowed_scaled_values": ctx.get("allowed_scaled_values")}
         out[ticker] = entry
     return out
