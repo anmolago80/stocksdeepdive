@@ -234,7 +234,7 @@ print("=" * 70)
 #    outer safety wait. -------------------------------------------------
 with mock.patch.object(tsae, "PER_TICKER_HEADLINE_BUDGET_SECONDS", 0.3), \
      mock.patch.object(tsae, "_OUTER_WAIT_SAFETY_CUSHION_SECONDS", 0.2):
-    def _fake_fetch(ticker, name, now=None, deadline=None, log=print):
+    def _fake_fetch(ticker, name, now=None, deadline=None, log=print, use_drop_weeks=True):
         if ticker == "SLOW.AX":
             time.sleep(2.0)
             return [{"title": "late", "date": "2026-12-20", "id": "h1"}], {}
@@ -268,7 +268,7 @@ _A2F_BUDGET = 1.0
 _A2F_PER_TICKER_SLEEP = 0.15
 
 
-def _a2f_fake_fetch(ticker, name, now=None, deadline=None, log=print):
+def _a2f_fake_fetch(ticker, name, now=None, deadline=None, log=print, use_drop_weeks=True):
     start = time.monotonic()
     time.sleep(_A2F_PER_TICKER_SLEEP)  # simulated slow fast-sources stage
     with _a2f_lock:

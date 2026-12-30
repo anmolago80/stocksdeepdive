@@ -5148,6 +5148,19 @@ EN = {
     "estimate_revision.direction.down": "down",
     "estimate_revision.direction.flat": "flat",
     "estimate_revision_filter_label": "Estimates",
+    # TASK 126 Director fix (30 Dec 2026): top100_render.py's own _t()
+    # always looks up "top100." + key (see that function's own one-
+    # line body) - these 4 keys above were added without that prefix,
+    # so the Up/Flat/Down filter showed the raw key text itself
+    # ("top100.estimate_revision_filter_label", etc.) instead of a
+    # translation. Added here, ADDITIVELY - the un-prefixed keys above
+    # stay exactly as they are for estimate_revision_render.py's own
+    # un-prefixed card/Deep Dive line lookup, which this bug never
+    # touched.
+    "top100.estimate_revision_filter_label": "Estimates",
+    "top100.estimate_revision.direction.up": "Up",
+    "top100.estimate_revision.direction.down": "Down",
+    "top100.estimate_revision.direction.flat": "Flat",
     "temp_setback.appears_on_label": "Appears on",
     "temp_setback.price_fall_label": "Price fall from 3-year high",
     "temp_setback.checks_passed_label": "Checks passed",
@@ -9447,6 +9460,12 @@ ES = {
     "estimate_revision.direction.down": "a la baja",
     "estimate_revision.direction.flat": "estable",
     "estimate_revision_filter_label": "Estimaciones",
+    # TASK 126 Director fix (30 Dec 2026): see the EN dict's own
+    # identical comment above these same 4 keys.
+    "top100.estimate_revision_filter_label": "Estimaciones",
+    "top100.estimate_revision.direction.up": "Al alza",
+    "top100.estimate_revision.direction.down": "A la baja",
+    "top100.estimate_revision.direction.flat": "Estable",
     "temp_setback.appears_on_label": "Aparece en",
     "temp_setback.price_fall_label": "Caída de precio desde el máximo de 3 años",
     "temp_setback.checks_passed_label": "Controles aprobados",

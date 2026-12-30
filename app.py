@@ -36550,7 +36550,67 @@ def _render_task122_live_check_admin_panel():
             else:
                 st.write(f"Reason: {_res.get('error')}")
 
-    st.markdown("#### C5. Headline relevance check (TASK 127)")
+    st.markdown("#### C5. Setback news window test (TASK 126)")
+    st.caption(
+        "Owner-only, on demand - makes TWO REAL AI calls per ticker (the old last-30-days-"
+        "only window vs the new drop-week-aware window), for the same up-to-"
+        f"{temp_setback_ai_engine.MAX_COMPANIES_PER_RUN} tickers the real nightly batch would "
+        "pick up right now. Never writes to temp_setback_store - a pure side-by-side "
+        "comparison before turning TEMP_SETBACK_NEWS_WINDOW_LIVE on. Refuses while a nightly "
+        "scan lock is held."
+    )
+    if st.button("Show cost estimate", key="_t126_nw_estimate_btn"):
+        st.session_state["_t126_nw_estimate_count"] = _task126_news_window_due_count()
+
+    _t126_nw_estimate_count = st.session_state.get("_t126_nw_estimate_count")
+    if _t126_nw_estimate_count:
+        _t126_est_cost = temp_setback_ai_engine.estimate_news_window_test_cost_usd(_t126_nw_estimate_count)
+        st.warning(
+            f"{_t126_nw_estimate_count} ticker(s) due this run - worst-case cost estimate "
+            f"(2 real AI calls each): ${_t126_est_cost:.2f}."
+        )
+        if st.button("Confirm and run the comparison", key="_t126_nw_run_btn"):
+            _reason = _task122_live_check_refusal_reason()
+            if _reason:
+                st.warning(_reason)
+            else:
+                with st.spinner(f"Running the news-window comparison for "
+                                 f"{_t126_nw_estimate_count} ticker(s)..."):
+                    st.session_state["_t126_nw_result"] = _run_task126_setback_news_window_test()
+                del st.session_state["_t126_nw_estimate_count"]
+
+    _t126_nw_result = st.session_state.get("_t126_nw_result")
+    if _t126_nw_result:
+        st.caption(f"Last run: {_t126_nw_result['run_at_utc']} UTC - "
+                    f"{len(_t126_nw_result['rows'])} ticker(s), total cost "
+                    f"${_t126_nw_result['total_cost_usd']:.4f}")
+        st.write(f"**Old window** - real cause: {_t126_nw_result['old_summary']['real_cause']}, "
+                 f"insufficient information: {_t126_nw_result['old_summary']['insufficient_information']}, "
+                 f"judged lasting: {_t126_nw_result['old_summary']['judged_lasting']}, "
+                 f"failed: {_t126_nw_result['old_summary']['failed']}")
+        st.write(f"**New window** - real cause: {_t126_nw_result['new_summary']['real_cause']}, "
+                 f"insufficient information: {_t126_nw_result['new_summary']['insufficient_information']}, "
+                 f"judged lasting: {_t126_nw_result['new_summary']['judged_lasting']}, "
+                 f"failed: {_t126_nw_result['new_summary']['failed']}")
+        _t126_rows_html = []
+        for r in _t126_nw_result["rows"]:
+            _dw_text = "; ".join(
+                f"{dw['week_ending']} (-{dw['fall_pct']:.0f}%, {dw['headline_count']} headlines, "
+                f"{dw['date_range']})"
+                for dw in r["drop_weeks"]
+            ) or "none found"
+            _t126_rows_html.append(
+                f"<tr><td>{r['ticker']}</td><td>{html.escape(_dw_text)}</td>"
+                f"<td>{r['old_headline_count']}</td><td>{html.escape(_task126_result_cell(r['old_result']))}</td>"
+                f"<td>{r['new_headline_count']}</td><td>{html.escape(_task126_result_cell(r['new_result']))}</td></tr>"
+            )
+        st.markdown(_sdd_table(
+            ["Ticker", "Drop weeks", "Old headlines", "Old window result",
+             "New headlines", "New window result"],
+            _t126_rows_html, max_height=500,
+        ), unsafe_allow_html=True)
+
+    st.markdown("#### C6. Headline relevance check (TASK 127)")
     st.caption(
         "Owner-only, on demand - runs the SAME relevance-filtered headline fetch cyclical_gems/"
         "temp_setback V2 now use (portfolio_news_engine.fetch_all_feeds_relevance_filtered()) "

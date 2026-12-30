@@ -105,9 +105,15 @@ check("[4a-label] TASK 105 Director fix (19 Dec 2026, item 1): a commodity that 
       "never a 'Neutral' pill it was never actually given",
       "Neutral" not in card_html and "Tailwind" not in card_html and "Headwind" not in card_html)
 
+# TASK 126 Director fix (30 Dec 2026): pin the "latest price" date
+# relative to "now" rather than a hardcoded literal, so this fixture
+# never ages past COMMODITIES_STALE_PRICE_DAYS no matter when the
+# sweep actually runs.
+_lithium_fresh_date = (datetime.datetime.now(datetime.timezone.utc)
+                        - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
 store.save_prices("lithium", "LIT", True,
                    [f"2026-{(i//4)+1:02d}-{(i%4)*7+1:02d}" for i in range(60)],
-                   [100.0 + i for i in range(60)], "2026-12-18", 159.0)
+                   [100.0 + i for i in range(60)], _lithium_fresh_date, 159.0)
 card_html_proxy = cr._commodity_card_html("lithium", "en")
 check("[4b] a proxy-ticker commodity's card names the proxy",
       "Global X Lithium" in card_html_proxy)

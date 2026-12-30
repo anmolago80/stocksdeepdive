@@ -8,6 +8,7 @@ refusal, fail-closed owner check).
 
 Run: PYTHONPATH=tests/_network_stub python3 tests/test_director_task105_commodities_app_wiring.py
 """
+import datetime
 import inspect
 import os
 import sys
@@ -21,6 +22,13 @@ os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = TESTVOL
 
 import app as _app
 import commodities_store as store
+
+# TASK 126 Director fix (30 Dec 2026): a hardcoded "latest price" date
+# goes stale (COMMODITIES_STALE_PRICE_DAYS=10) a fixed number of days
+# after it's written, independent of when the sweep actually runs -
+# pin it relative to "now" instead so this fixture never ages out.
+_FRESH_DATE = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
 
 passed = 0
 failed = 0
@@ -96,7 +104,7 @@ with mock.patch("scheduler_engine._read_lock_payload", return_value=None):
     _reason_clear = _app._commodities_admin_refusal_reason()
 check("[3c] no lock held -> not blocked", _reason_clear is None)
 
-store.save_prices("gold", "GC=F", False, ["2026-12-01"], [2650.0], "2026-12-18", 2660.0)
+store.save_prices("gold", "GC=F", False, ["2026-12-01"], [2650.0], _FRESH_DATE, 2660.0)
 store.save_prices("uranium", None, False, [], [], None, None, error="No ticker configured")
 _price_result = _app._run_commodities_admin_price_check()
 check("[3d] 'Check prices' covers every commodity in commodities_config.COMMODITIES",
