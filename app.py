@@ -36513,6 +36513,161 @@ def _render_task122_live_check_admin_panel():
             else:
                 st.write(f"Reason: {_res.get('error')}")
 
+    st.markdown("#### C5. Setback news window test (TASK 126)")
+    st.caption(
+        "Owner-only, on demand - makes TWO REAL AI calls per ticker (the old last-30-days-"
+        "only window vs the new drop-week-aware window), for the same up-to-"
+        f"{temp_setback_ai_engine.MAX_COMPANIES_PER_RUN} tickers the real nightly batch would "
+        "pick up right now. Never writes to temp_setback_store - a pure side-by-side "
+        "comparison before turning TEMP_SETBACK_NEWS_WINDOW_LIVE on. Refuses while a nightly "
+        "scan lock is held."
+    )
+    if st.button("Show cost estimate", key="_t126_nw_estimate_btn"):
+        st.session_state["_t126_nw_estimate_count"] = _task126_news_window_due_count()
+
+    _t126_nw_estimate_count = st.session_state.get("_t126_nw_estimate_count")
+    if _t126_nw_estimate_count:
+        _t126_est_cost = temp_setback_ai_engine.estimate_news_window_test_cost_usd(_t126_nw_estimate_count)
+        st.warning(
+            f"{_t126_nw_estimate_count} ticker(s) due this run - worst-case cost estimate "
+            f"(2 real AI calls each): ${_t126_est_cost:.2f}."
+        )
+        if st.button("Confirm and run the comparison", key="_t126_nw_run_btn"):
+            _reason = _task122_live_check_refusal_reason()
+            if _reason:
+                st.warning(_reason)
+            else:
+                with st.spinner(f"Running the news-window comparison for "
+                                 f"{_t126_nw_estimate_count} ticker(s)..."):
+                    st.session_state["_t126_nw_result"] = _run_task126_setback_news_window_test()
+                del st.session_state["_t126_nw_estimate_count"]
+
+    _t126_nw_result = st.session_state.get("_t126_nw_result")
+    if _t126_nw_result:
+        st.caption(f"Last run: {_t126_nw_result['run_at_utc']} UTC - "
+                    f"{len(_t126_nw_result['rows'])} ticker(s), total cost "
+                    f"${_t126_nw_result['total_cost_usd']:.4f}")
+        st.write(f"**Old window** - real cause: {_t126_nw_result['old_summary']['real_cause']}, "
+                 f"insufficient information: {_t126_nw_result['old_summary']['insufficient_information']}, "
+                 f"judged lasting: {_t126_nw_result['old_summary']['judged_lasting']}, "
+                 f"failed: {_t126_nw_result['old_summary']['failed']}")
+        st.write(f"**New window** - real cause: {_t126_nw_result['new_summary']['real_cause']}, "
+                 f"insufficient information: {_t126_nw_result['new_summary']['insufficient_information']}, "
+                 f"judged lasting: {_t126_nw_result['new_summary']['judged_lasting']}, "
+                 f"failed: {_t126_nw_result['new_summary']['failed']}")
+        _t126_rows_html = []
+        for r in _t126_nw_result["rows"]:
+            _dw_text = "; ".join(
+                f"{dw['week_ending']} (-{dw['fall_pct']:.0f}%, {dw['headline_count']} headlines, "
+                f"{dw['date_range']})"
+                for dw in r["drop_weeks"]
+            ) or "none found"
+            _t126_rows_html.append(
+                f"<tr><td>{r['ticker']}</td><td>{html.escape(_dw_text)}</td>"
+                f"<td>{r['old_headline_count']}</td><td>{html.escape(_task126_result_cell(r['old_result']))}</td>"
+                f"<td>{r['new_headline_count']}</td><td>{html.escape(_task126_result_cell(r['new_result']))}</td></tr>"
+            )
+        st.markdown(_sdd_table(
+            ["Ticker", "Drop weeks", "Old headlines", "Old window result",
+             "New headlines", "New window result"],
+            _t126_rows_html, max_height=500,
+        ), unsafe_allow_html=True)
+
+
+def _task126_news_window_due_count():
+    import temp_setback_ai_engine as tsae
+    groups = tsae._refresh_classification(now=datetime.now(timezone.utc))
+    due = groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+    return min(len(due), tsae.MAX_COMPANIES_PER_RUN)
+
+
+def _task126_result_cell(result):
+    if result is None:
+        return "no Step 1 pass on file"
+    if not result.get("ok"):
+        return f"rejected: {result.get('error')}"
+    if result.get("judged_lasting"):
+        return "judged lasting"
+    if result.get("cause_type") == "insufficient_information":
+        return "insufficient information"
+    return f"{result.get('cause_type')}: {result.get('cause_sentence')}"
+
+
+def _task126_news_window_test_summary(rows, key):
+    real_cause = sum(1 for r in rows if (r.get(key) or {}).get("ok")
+                      and not r[key].get("judged_lasting")
+                      and r[key].get("cause_type") not in (None, "insufficient_information"))
+    insufficient = sum(1 for r in rows if (r.get(key) or {}).get("ok")
+                        and r[key].get("cause_type") == "insufficient_information")
+    lasting = sum(1 for r in rows if (r.get(key) or {}).get("ok") and r[key].get("judged_lasting"))
+    failed = sum(1 for r in rows if not (r.get(key) or {}).get("ok"))
+    return {"real_cause": real_cause, "insufficient_information": insufficient,
+            "judged_lasting": lasting, "failed": failed}
+
+
+def _run_task126_setback_news_window_test():
+    """PART B (TASK 126, Director-directed, 30 Dec 2026, owner-only) -
+    "Setback news window test": runs the SAME tickers the real Step 2
+    nightly batch would pick up right now (temp_setback_ai_engine.
+    _refresh_classification(), same ordering/cap), and for each makes
+    TWO REAL, synchronous AI calls (full price, never dry-run text) -
+    the real (new, drop-week-aware) context, and a second "old window"
+    context forced back to the plain last-30-days-only fetch - so the
+    owner can compare cause_type/judged_lasting/cause_sentence side by
+    side before turning TEMP_SETBACK_NEWS_WINDOW_LIVE on. NEVER writes
+    to temp_setback_store (run_cause_ai_call_dry() + this module's own
+    validate_cause_output() only - mirrors but never calls
+    run_company_refresh()/_ingest_ai_text(), which both persist) - a
+    comparison run must never touch the real nightly cadence's own
+    state (last_good_at, price_at_refresh, saved headlines, ...)."""
+    import temp_setback_ai_engine as tsae
+    import temp_setback_store
+
+    run_at = datetime.now(timezone.utc)
+    groups = tsae._refresh_classification(now=run_at)
+    ordered_due = groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+    run_tickers = ordered_due[:tsae.MAX_COMPANIES_PER_RUN]
+
+    rows = []
+    for ticker in run_tickers:
+        weekly_rows = temp_setback_store.get_weekly_raw_closes_many([ticker]).get(ticker) or []
+        drop_weeks = tsae.find_drop_weeks(weekly_rows, now=run_at)
+
+        new_ctx = tsae.build_cause_context(ticker, now=run_at)
+        new_result = tsae.run_cause_ai_call_dry(new_ctx) if new_ctx is not None else None
+
+        old_ctx = tsae.build_cause_context_old_window(ticker, now=run_at)
+        old_result = tsae.run_cause_ai_call_dry(old_ctx) if old_ctx is not None else None
+
+        new_headlines = new_ctx["headlines"] if new_ctx else []
+        drop_week_detail = []
+        for dw in drop_weeks:
+            week_iso = dw["week_ending"].isoformat()
+            start, end = tsae._drop_week_window(dw["week_ending"])
+            drop_week_detail.append({
+                "week_ending": week_iso, "fall_pct": dw["fall_pct"],
+                "headline_count": len([h for h in new_headlines if h.get("drop_week") == week_iso]),
+                "date_range": f"{start.isoformat()} to {end.isoformat()}",
+            })
+
+        rows.append({
+            "ticker": ticker,
+            "drop_weeks": drop_week_detail,
+            "new_headline_count": len(new_headlines),
+            "old_headline_count": len(old_ctx["headlines"]) if old_ctx else 0,
+            "new_result": new_result,
+            "old_result": old_result,
+        })
+
+    total_cost = sum((r["old_result"] or {}).get("cost_usd") or 0 for r in rows) \
+        + sum((r["new_result"] or {}).get("cost_usd") or 0 for r in rows)
+    return {
+        "rows": rows, "run_at_utc": run_at.strftime("%Y-%m-%d %H:%M:%S"),
+        "old_summary": _task126_news_window_test_summary(rows, "old_result"),
+        "new_summary": _task126_news_window_test_summary(rows, "new_result"),
+        "total_cost_usd": total_cost,
+    }
+
 
 def _render_temporary_setback_admin_test_panel():
     """Owner-only "Temporary setback check" admin section (TASK 108A,

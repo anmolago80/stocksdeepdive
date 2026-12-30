@@ -32,6 +32,21 @@ TEMP_SETBACK_MONTHLY_CAP_USD = 3.00
 MAX_HEADLINES_PER_REFRESH = 20
 HEADLINE_WINDOW_DAYS = 30
 
+# TASK 126 (Director-directed, 30 Dec 2026): a 30 Dec admin run ingested
+# 40/40 tickers cleanly but ~25 came back "insufficient_information" -
+# this tab is about falls from the 3-year high, which mostly happened
+# MONTHS ago, so the last-30-days-only fetch above almost never has
+# anything relevant to show the AI. Root cause confirmed: prompt/
+# schema/validator are not the problem (do not loosen them) - the
+# headline WINDOW is. Fix: on top of the existing last-30-days fetch,
+# also fetch dated headlines from the actual week(s) the price fell
+# (see find_drop_weeks()/_fetch_drop_week_headlines() below).
+DROP_WEEKS_COUNT = 3
+DROP_WEEK_LOOKBACK_DAYS = 365
+DROP_WEEK_DAYS_BEFORE = 3
+DROP_WEEK_DAYS_AFTER = 4
+MAX_HEADLINES_PER_DROP_WEEK = 5
+
 # TASK 114 (Director-directed, urgent, 25 Dec 2026, item 3): live logs (25
 # Dec) showed Step 2 fetching headlines for all 113 passing companies one
 # by one, BEFORE submitting a single batch request, and exceeding the
@@ -143,6 +158,72 @@ def ai_live():
     return os.environ.get("TEMP_SETBACK_AI_LIVE", "0").strip() == "1"
 
 
+def news_window_live():
+    """TEMP_SETBACK_NEWS_WINDOW_LIVE gate (TASK 126, Director-directed,
+    30 Dec 2026): "NO change to the live nightly path until the owner
+    approves the admin test results" - checked ONLY by the scheduled
+    nightly batch's own headline fetch (_fetch_headlines_parallel()
+    below), same unset/"0"=off, "1"=on shape as ai_live() above. Every
+    other caller of fetch_company_headlines_with_stats() (build_cause_
+    context() - both the pre-existing run_company_refresh() admin tool
+    and the new PART B "Setback news window test" preview) always gets
+    the new drop-week-aware window immediately, un-gated - neither is
+    "the live nightly path", and PART B's whole purpose is to preview
+    the new window BEFORE this flag is ever set."""
+    import os
+    return os.environ.get("TEMP_SETBACK_NEWS_WINDOW_LIVE", "0").strip() == "1"
+
+
+def find_drop_weeks(weekly_rows, now=None, max_weeks=DROP_WEEKS_COUNT,
+                     lookback_days=DROP_WEEK_LOOKBACK_DAYS):
+    """weekly_rows: ascending [(date, last_close, high_close), ...] -
+    temp_setback_store.get_weekly_raw_closes_many()'s own per-ticker
+    shape, the SAME weekly series temporary_setback._check_price_fall()
+    uses for its own 3-year-high figure. Finds the date of the 3-year
+    high (the max of the `high` column over the whole series - the
+    EARLIEST such date wins a tie, since only a strictly bigger value
+    ever overwrites it in the single left-to-right scan below, so the
+    actual first occurrence of the high is always what's kept) and, in
+    the window from that date to today (capped to the most recent
+    `lookback_days` days, so an ancient high never drags the window
+    back further than that), the `max_weeks` biggest single-week %
+    falls (close-to-close vs the immediately preceding week). Returns
+    [{"week_ending": date, "fall_pct": float}, ...] sorted by fall_pct
+    descending (the biggest fall first) - [] if there are fewer than 2
+    usable rows (no week-over-week move to measure at all) or no fall
+    occurred in the window."""
+    rows = [(d, last, (high if high is not None else last))
+            for d, last, high in (weekly_rows or []) if d is not None and last is not None]
+    if len(rows) < 2:
+        return []
+    now_date = now.date() if (now is not None and hasattr(now, "date")) else (now or _now().date())
+
+    high_date = None
+    high_value = None
+    for d, _last, high in rows:
+        if high_value is None or high > high_value:
+            high_value = high
+            high_date = d
+
+    window_start = max(high_date, now_date - datetime.timedelta(days=lookback_days))
+    window_end = now_date
+
+    candidates = []
+    for i in range(1, len(rows)):
+        week_date, close, _high = rows[i]
+        if not (window_start <= week_date <= window_end):
+            continue
+        prev_close = rows[i - 1][1]
+        if not prev_close:
+            continue
+        fall_pct = (1 - close / prev_close) * 100
+        if fall_pct > 0:
+            candidates.append({"week_ending": week_date, "fall_pct": fall_pct})
+
+    candidates.sort(key=lambda c: c["fall_pct"], reverse=True)
+    return candidates[:max_weeks]
+
+
 def cost_this_month_usd():
     return temp_setback_store.ingest_cost_last_n_days(30)
 
@@ -175,7 +256,10 @@ def estimate_admin_run_cost_usd(num_companies):
     return per_call * max(0, int(num_companies or 0))
 
 
-def _dedup_and_cap_headlines(raw, start_dt):
+def _dedup_headlines(raw, min_date_str=None, max_date_str=None, cap=None):
+    """Shared de-duplication core - same (title, date) key, same output
+    shape - for both the plain last-N-days recency fetch below and
+    the per-drop-week fetch (TASK 126)."""
     seen_keys = set()
     out = []
     for item in raw:
@@ -184,7 +268,9 @@ def _dedup_and_cap_headlines(raw, start_dt):
         if not title or published is None:
             continue
         date_str = published.strftime("%Y-%m-%d") if hasattr(published, "strftime") else str(published)
-        if date_str < start_dt.date().isoformat():
+        if min_date_str is not None and date_str < min_date_str:
+            continue
+        if max_date_str is not None and date_str > max_date_str:
             continue
         dedup_key = (title.lower(), date_str)
         if dedup_key in seen_keys:
@@ -194,25 +280,121 @@ def _dedup_and_cap_headlines(raw, start_dt):
                      "source": item.get("source") or item.get("publisher")})
 
     out.sort(key=lambda h: h["date"], reverse=True)
+    if cap is not None:
+        out = out[:cap]
+    return out
+
+
+def _dedup_and_cap_headlines(raw, start_dt):
+    out = _dedup_headlines(raw, min_date_str=start_dt.date().isoformat(), cap=MAX_HEADLINES_PER_REFRESH)
+    for i, h in enumerate(out, start=1):
+        h["id"] = f"h{i}"
+    return out
+
+
+def _merge_and_cap_headlines(priority_items, fallback_items):
+    """Dedupes `priority_items` (TASK 126's own drop-week headlines)
+    ahead of `fallback_items` (the plain recency fetch) by the same
+    (title, date) key, then caps the COMBINED list to MAX_HEADLINES_
+    PER_REFRESH, re-numbering ids - priority items are kept first when
+    trimming, so a drop-week headline is never bumped out in favour of
+    a plain recent one."""
+    seen_keys = set()
+    out = []
+    for item in list(priority_items) + list(fallback_items):
+        key = (item["title"].lower(), item["date"])
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        out.append(item)
     out = out[:MAX_HEADLINES_PER_REFRESH]
     for i, h in enumerate(out, start=1):
         h["id"] = f"h{i}"
     return out
 
 
+def _drop_week_window(week_ending):
+    start = week_ending - datetime.timedelta(days=DROP_WEEK_DAYS_BEFORE)
+    end = week_ending + datetime.timedelta(days=DROP_WEEK_DAYS_AFTER)
+    return start, end
+
+
+def _fetch_drop_week_headlines(ticker, company_name, drop_weeks, is_asx, deadline=None, log=print):
+    """{week_ending_iso: [headline dict, ...]} - up to MAX_HEADLINES_
+    PER_DROP_WEEK per week, each tagged with its own "drop_week"/
+    "drop_week_fall_pct" so _user_prompt() below can label them. Google
+    News is queried ONCE PER drop week with an explicit after:/before:
+    date-bounded query (TASK 126) - never the untargeted, undated query
+    portfolio_news_engine._fetch_google_news() normally gets for the
+    plain last-N-days recency fetch, since a drop week is usually
+    months old by the time this runs. ASX announcements are fetched
+    ONCE for the whole ticker (the underlying endpoint has no date-
+    bounded query of its own - see asx_announcements.fetch()'s own
+    docstring, just a fixed 6-month `period` window) and then filtered
+    into each drop week's own narrow window from that single pool,
+    rather than re-fetched per week.
+
+    `deadline`: same time.monotonic() budget convention as the rest of
+    this module (PER_TICKER_HEADLINE_BUDGET_SECONDS) - once passed, any
+    drop week this ticker hasn't fetched yet is skipped (logged), never
+    raising, never blocking the ticker itself."""
+    import portfolio_news_engine as pne
+
+    out = {}
+    if not drop_weeks:
+        return out
+
+    region = "AU" if is_asx else "US"
+    asx_pool = []
+    if is_asx:
+        try:
+            asx_pool = pne._fetch_asx_announcements(ticker)
+        except Exception as e:
+            log(f"[temp_setback] {ticker}: drop-week ASX announcements fetch failed ({e})")
+            asx_pool = []
+
+    for dw in drop_weeks:
+        week_ending = dw["week_ending"]
+        week_iso = week_ending.isoformat()
+        if deadline is not None and time.monotonic() > deadline:
+            log(f"[temp_setback] {ticker}: budget exhausted - skipping drop week {week_iso}")
+            continue
+        start, end = _drop_week_window(week_ending)
+        query = (f"{company_name} after:{start.isoformat()} "
+                 f"before:{(end + datetime.timedelta(days=1)).isoformat()}")
+        try:
+            raw = pne._fetch_google_news(query, region=region)
+        except Exception as e:
+            log(f"[temp_setback] {ticker}: drop-week Google News fetch failed for {week_iso} ({e})")
+            raw = []
+        if asx_pool:
+            raw = raw + asx_pool
+        week_headlines = _dedup_headlines(
+            raw, min_date_str=start.isoformat(), max_date_str=end.isoformat(),
+            cap=MAX_HEADLINES_PER_DROP_WEEK,
+        )
+        for h in week_headlines:
+            h["drop_week"] = week_iso
+            h["drop_week_fall_pct"] = dw["fall_pct"]
+        out[week_iso] = week_headlines
+    return out
+
+
 def fetch_company_headlines(ticker, company_name, now=None, deadline=None, log=print):
-    """Up to MAX_HEADLINES_PER_REFRESH deduped, dated headlines from the
-    last HEADLINE_WINDOW_DAYS days. TASK 122 (Part A1): now via
-    portfolio_news_engine.fast_headlines() - fast sources (Yahoo news,
-    ASX announcements, Google News) run in parallel with a short
-    per-source timeout, GDELT/NewsAPI only called as a conditional,
-    globally-throttled/capped last resort - instead of the old
-    _fetch_all_feeds(), which made up to 8 sequential network calls per
-    ticker (the confirmed root cause of "every ticker dropped, every
-    day" on live). Never a new fetcher of its own - see that function's
-    own docstring. Returns just the headline list (see
-    _fetch_headlines_with_stats() below for the (headlines, stats) pair
-    the parallel batch path uses for its own per-run logging).
+    """Up to MAX_HEADLINES_PER_REFRESH deduped, dated headlines - the
+    last HEADLINE_WINDOW_DAYS days PLUS (TASK 126) dated headlines from
+    the actual week(s) the price fell. TASK 122 (Part A1): the recency
+    half is via portfolio_news_engine.fast_headlines() - fast sources
+    (Yahoo news, ASX announcements, Google News) run in parallel with a
+    short per-source timeout, GDELT/NewsAPI only called as a
+    conditional, globally-throttled/capped last resort - instead of the
+    old _fetch_all_feeds(), which made up to 8 sequential network calls
+    per ticker (the confirmed root cause of "every ticker dropped,
+    every day" on live). Never a new fetcher of its own - see that
+    function's own docstring. Returns just the headline list (see
+    fetch_company_headlines_with_stats() below for the (headlines,
+    stats) pair the parallel batch path uses for its own per-run
+    logging).
 
     `deadline`: an optional time.monotonic() timestamp this ticker's own
     fetch should stop reaching for new (slow) sources after - see
@@ -223,7 +405,15 @@ def fetch_company_headlines(ticker, company_name, now=None, deadline=None, log=p
     return headlines
 
 
-def fetch_company_headlines_with_stats(ticker, company_name, now=None, deadline=None, log=print):
+def fetch_company_headlines_with_stats(ticker, company_name, now=None, deadline=None, log=print,
+                                        use_drop_weeks=True):
+    """`use_drop_weeks` (TASK 126): True (every caller except the real
+    scheduled nightly batch) always layers the new drop-week fetch on
+    top of the existing recency fetch; the nightly batch's own worker
+    (_fetch_headlines_parallel() below) passes news_window_live()
+    instead, so the real scheduled job stays on the exact old recency-
+    only behaviour until the owner sets TEMP_SETBACK_NEWS_WINDOW_LIVE -
+    see that function's own docstring for why this split is correct."""
     import portfolio_news_engine as pne
 
     now = now or _now()
@@ -235,7 +425,24 @@ def fetch_company_headlines_with_stats(ticker, company_name, now=None, deadline=
         log(f"[temp_setback] {ticker}: headline fetch raised ({e}) - using zero headlines")
         raw, stats = [], {}
 
-    return _dedup_and_cap_headlines(raw, start_dt), stats
+    recent = _dedup_and_cap_headlines(raw, start_dt)
+    if not use_drop_weeks:
+        return recent, stats
+
+    is_asx = bool(ticker and ticker.upper().endswith(".AX"))
+    weekly_rows = temp_setback_store.get_weekly_raw_closes_many([ticker]).get(ticker) or []
+    drop_weeks = find_drop_weeks(weekly_rows, now=now)
+    drop_week_headlines_by_week = _fetch_drop_week_headlines(
+        ticker, company_name, drop_weeks, is_asx, deadline=deadline, log=log)
+    drop_week_headlines = [h for week_list in drop_week_headlines_by_week.values() for h in week_list]
+
+    # Not folded into `stats` (that dict flows through _merge_source_
+    # stats() above, which treats every value as a {"calls", "timeouts",
+    # "seconds"} bucket - these two plain counts would break it). The
+    # per-run "tickers with drop-week headlines vs none" summary
+    # (_fetch_headlines_parallel() below) is derived straight from the
+    # returned headlines list's own "drop_week" tag instead.
+    return _merge_and_cap_headlines(drop_week_headlines, recent), stats
 
 
 def _refresh_classification(now=None, log=print):
@@ -384,6 +591,7 @@ def _fetch_headlines_parallel(tickers_with_names, now=None, log=print):
     results = {}
     agg_stats = {}
     zero_headline_count = 0
+    drop_week_ticker_count = 0
     items = list(tickers_with_names)
     if not items:
         return results, agg_stats
@@ -401,7 +609,14 @@ def _fetch_headlines_parallel(tickers_with_names, now=None, log=print):
     # running it.
     def _worker(ticker, name):
         deadline = time.monotonic() + PER_TICKER_HEADLINE_BUDGET_SECONDS
-        return fetch_company_headlines_with_stats(ticker, name, now, deadline, log)
+        # TASK 126: the real scheduled nightly batch (this function's
+        # only caller) stays on the exact old recency-only behaviour
+        # until the owner sets TEMP_SETBACK_NEWS_WINDOW_LIVE - see
+        # news_window_live()'s own docstring for why every OTHER
+        # caller of fetch_company_headlines_with_stats() leaves this
+        # un-gated instead.
+        return fetch_company_headlines_with_stats(
+            ticker, name, now, deadline, log, use_drop_weeks=news_window_live())
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_HEADLINE_FETCH_WORKERS)
     try:
@@ -422,6 +637,8 @@ def _fetch_headlines_parallel(tickers_with_names, now=None, log=print):
             results[ticker] = headlines
             if not headlines:
                 zero_headline_count += 1
+            if any(h.get("drop_week") for h in headlines):
+                drop_week_ticker_count += 1
             _merge_source_stats(agg_stats, stats)
         for future in not_done:
             ticker = future_to_ticker[future]
@@ -436,6 +653,12 @@ def _fetch_headlines_parallel(tickers_with_names, now=None, log=print):
     if zero_headline_count:
         log(f"[temp_setback] {zero_headline_count} of {len(items)} ticker(s) ended up with "
             "zero headlines this run - still submitted (the AI judges from the six checks alone)")
+    # TASK 126: "Log per run: tickers with drop-week headlines vs
+    # none" - only meaningful (and only ever non-zero) once
+    # TEMP_SETBACK_NEWS_WINDOW_LIVE is set, since _worker() above
+    # passes use_drop_weeks=news_window_live().
+    log(f"[temp_setback] {drop_week_ticker_count} of {len(items)} ticker(s) had drop-week "
+        f"headlines this run, {len(items) - drop_week_ticker_count} had none")
     return results, agg_stats
 
 
@@ -515,10 +738,38 @@ def _user_prompt(ctx):
         detail = (checks.get(name) or {}).get("detail", "")
         lines.append(f"  - {name}: {detail}")
     lines.append("")
+
+    headlines = ctx["headlines"]
+    drop_week_headlines = [h for h in headlines if h.get("drop_week")]
+    recent_headlines = [h for h in headlines if not h.get("drop_week")]
+
+    # TASK 126 (Director-directed, 30 Dec 2026): tell the AI which drop
+    # week each headline belongs to ("Headlines from the week of
+    # 2026-08-11, when the price fell 14%") - a fall from the 3-year
+    # high is usually months old, so these are shown as their OWN
+    # labeled group, separate from the plain last-N-days recency list
+    # below (never merged into it - the week-of label is the whole
+    # point).
+    if drop_week_headlines:
+        seen_weeks = []
+        by_week = {}
+        for h in drop_week_headlines:
+            by_week.setdefault(h["drop_week"], []).append(h)
+            if h["drop_week"] not in seen_weeks:
+                seen_weeks.append(h["drop_week"])
+        for week_iso in seen_weeks:
+            week_items = by_week[week_iso]
+            fall_pct = week_items[0].get("drop_week_fall_pct")
+            fall_text = f", when the price fell {fall_pct:.0f}%" if fall_pct is not None else ""
+            lines.append(f"Headlines from the week of {week_iso}{fall_text} (id, date, title):")
+            for h in week_items:
+                lines.append(f"  [{h['id']}] {h['date']}: {h['title']}")
+            lines.append("")
+
     lines.append(f"Dated headlines from the last {HEADLINE_WINDOW_DAYS} days (id, date, title):")
-    for h in ctx["headlines"]:
+    for h in recent_headlines:
         lines.append(f"  [{h['id']}] {h['date']}: {h['title']}")
-    if not ctx["headlines"]:
+    if not headlines:
         lines.append("  no recent headlines found - judge from the six checks alone; "
                      "do not invent a cause (cause_type may be 'insufficient_information')")
     lines.append("")
@@ -582,6 +833,87 @@ def build_cause_context(ticker, now=None, headlines=None):
     # downstream needs or expects a set specifically.
     ctx["allowed_source_ids"] = sorted({h["id"] for h in headlines})
     return ctx
+
+
+def build_cause_context_old_window(ticker, now=None):
+    """TASK 126 PART B (Director-directed, 30 Dec 2026) - the exact
+    same ctx shape build_cause_context() returns, but headlines forced
+    back to ONLY the plain last-HEADLINE_WINDOW_DAYS-days recency
+    fetch (no drop-week augmentation at all) - used ONLY by the admin-
+    only "Setback news window test" to show what the OLD window would
+    have produced for the same ticker, side by side with the new one.
+    A little duplication of build_cause_context()'s own body is
+    deliberate here: this is a throwaway "what would the old code have
+    done" comparison path, never called by the real nightly/admin
+    refresh pipelines, so it must never share logic with (or risk
+    quietly drifting the behaviour of) the real, live build_cause_
+    context() above."""
+    import portfolio_news_engine as pne
+
+    result = temp_setback_store.get_check_result(ticker)
+    if result is None or result.get("overall") != "pass":
+        return None
+    universe = temp_setback_store.get_universe()
+    company_name = (universe.get(ticker) or {}).get("company_name") or ticker
+    now = now or _now()
+    start_dt = now - datetime.timedelta(days=HEADLINE_WINDOW_DAYS)
+    try:
+        raw, _stats = pne.fast_headlines(ticker, company_name, start_dt, end_dt=now)
+    except Exception:
+        raw = []
+    headlines = _dedup_and_cap_headlines(raw, start_dt)
+    try:
+        period_end = temporary_setback.latest_known_period_end(ticker, as_of=now)
+    except Exception:
+        period_end = None
+    ctx = {
+        "ticker": ticker, "company_name": company_name, "checks": result["checks"],
+        "headlines": headlines,
+        "price": (result["checks"].get("price_fall") or {}).get("latest_close"),
+        "period_end": period_end,
+    }
+    ctx["allowed_numbers"] = driver_engine.allowed_numbers_from_prompt(_SYSTEM_PROMPT, _user_prompt(ctx))
+    ctx["allowed_source_ids"] = sorted({h["id"] for h in headlines})
+    return ctx
+
+
+def run_cause_ai_call_dry(ctx, log=print):
+    """Runs a REAL, synchronous AI call for `ctx` (same model/prompt/
+    schema as run_company_refresh()) but NEVER writes anything to
+    temp_setback_store - used ONLY by the admin-only "Setback news
+    window test" (TASK 126 PART B) to compare the old vs new headline
+    window side by side without touching the real nightly cadence's
+    own persisted state (last_good_at, price_at_refresh, saved
+    headlines, ...). Returns {"ok", "cost_usd", + either "error" or
+    "judged_lasting"/"cause_type"/"cause_sentence"}."""
+    result = ai_client.ask(_SYSTEM_PROMPT, _user_prompt(ctx), model=TEMP_SETBACK_MODEL,
+                            max_tokens=3000, feature="temp_setback_news_window_test", log=log,
+                            output_schema=_RESPONSE_SCHEMA)
+    cost_usd = ai_client.estimate_cost_usd(TEMP_SETBACK_MODEL, result.get("input_tokens"),
+                                            result.get("output_tokens"), batch=False)
+    if not result.get("ok"):
+        return {"ok": False, "error": result.get("error"), "cost_usd": cost_usd}
+    try:
+        ai_output = json.loads(result["text"])
+    except Exception as e:
+        return {"ok": False, "error": f"invalid JSON: {e}", "cost_usd": cost_usd}
+    ok, reason = validate_cause_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"])
+    if not ok:
+        return {"ok": False, "error": reason, "cost_usd": cost_usd}
+    return {
+        "ok": True, "cost_usd": cost_usd,
+        "judged_lasting": ai_output["judged_lasting"],
+        "cause_type": ai_output.get("cause_type"),
+        "cause_sentence": ai_output.get("cause_sentence"),
+    }
+
+
+def estimate_news_window_test_cost_usd(num_companies):
+    """Worst-case total $ for the admin-only "Setback news window
+    test" (TASK 126 PART B) - TWO real AI calls per ticker (old window
+    + new window, side by side), so simply double estimate_admin_run_
+    cost_usd()'s own per-ticker worst-case."""
+    return estimate_admin_run_cost_usd(num_companies) * 2
 
 
 def _validate_output_shape(ai_output):

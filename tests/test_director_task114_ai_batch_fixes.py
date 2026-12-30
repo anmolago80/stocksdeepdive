@@ -456,7 +456,7 @@ _fetch_tickers = [("SLOW.AX", "Slow Co"), ("FAST1.AX", "Fast 1"), ("FAST2.AX", "
 _fetch_log = []
 
 
-def _stats_or_slow(ticker, name, now=None, deadline=None, log=print):
+def _stats_or_slow(ticker, name, now=None, deadline=None, log=print, use_drop_weeks=True):
     if ticker == "SLOW.AX":
         time.sleep(0.3)
         return [{"id": "h1", "title": "late", "date": "2026-12-01"}], {}

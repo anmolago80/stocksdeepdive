@@ -210,6 +210,10 @@ _known_later_new_keys = {
     # new "Card extras check" admin panel's own widget key -
     # legitimate NEW key= value, same reasoning as every addition above.
     'key="admin_card_extras_run_btn"',
+    # TASK 126 (Director-directed, 30 Dec 2026): the new "Setback news
+    # window test" admin panel's own widget keys - legitimate NEW
+    # key= values, same reasoning as every addition above.
+    'key="_t126_nw_estimate_btn"', 'key="_t126_nw_run_btn"',
 }
 check("[4b] the only NEW key= are the tab selector's own ('admin_dashboard_tab') "
       "plus any known later addition - "
