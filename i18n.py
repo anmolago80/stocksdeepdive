@@ -990,6 +990,8 @@ EN = {
     "email.ai_label": "AI-written summary of the site's data - not advice",
     "push.watchdog.title": "Portfolio watchdog: {tickers}",
     "push.watchdog.body": "Tap to see what changed on StocksDeepDive.",
+    "push.watchdog_thesis.title": "{ticker}: results may challenge your thesis",
+    "push.watchdog_thesis.body": "Tap to see which thesis point the latest results affect.",
 
     # Español completion, Part 2: the personalised weekly brief
     # (weekly_brief_engine.py) - subject/heading/intro/section headings/
@@ -5938,6 +5940,8 @@ ES = {
     "email.ai_label": "Redactado por IA a partir de los datos del sitio - no es un consejo",
     "push.watchdog.title": "Vigilante de cartera: {tickers}",
     "push.watchdog.body": "Toca para ver qué cambió en StocksDeepDive.",
+    "push.watchdog_thesis.title": "{ticker}: los resultados pueden cuestionar tu tesis",
+    "push.watchdog_thesis.body": "Toca para ver qué punto de tu tesis afectan los últimos resultados.",
 
     "email.brief.subject_ai": "Tu resumen semanal de StocksDeepDive",
     "email.brief.heading": "Tu resumen semanal",

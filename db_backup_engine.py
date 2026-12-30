@@ -344,6 +344,15 @@ REBUILDABLE_TABLES = [
     "aer_plan_cache",
     "bill_check_usage",
     "buyback_summary",
+    # TASK 121E (Director-directed, owner-approved, 30 Dec 2026) -
+    # portfolio_watchdog_engine.py's own per-(ticker, report_date)
+    # dedup marker for the results-day thesis check - company-level,
+    # not a user's own data (unlike portfolio_watchdog_state, a
+    # user's own alert state, classified in USER above). Losing it
+    # just means a results event might be re-checked once more on the
+    # next run - one redundant AI call at worst, never a correctness
+    # issue.
+    "portfolio_watchdog_thesis_check",
     # TASK 123 Stage 1 (Director-directed, urgent, 28 Dec 2026) -
     # card_extras_store.py's own latest full-roster check run (owner-
     # only admin panel, re-derivable at any time by re-running the

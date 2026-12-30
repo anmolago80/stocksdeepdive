@@ -44,6 +44,7 @@ ai_client.ANSWER_LABEL, per the roadmap's own non-negotiable rule that
 every AI-written block be visibly labelled.
 """
 
+import json
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -52,12 +53,14 @@ import requests
 
 import ai_client
 import ai_gate
+import ai_usage_store
 import email_auth
 import i18n
 import portfolio_health_engine
 import portfolio_news_engine
 import portfolio_store
 import push_send
+import results_store
 
 # A Health-score move (either direction) at least this large counts as
 # material on its own, independent of portfolio_news_engine's own
@@ -74,6 +77,32 @@ HEALTH_DELTA_THRESHOLD = 6.0
 MAX_BRIEFS_PER_USER_PER_NIGHT = 8
 
 AI_FEATURE = "portfolio_watchdog"
+
+# TASK 121E (Director-directed, owner-approved, 30 Dec 2026) - results-
+# day thesis check: a SEPARATE AI feature name (own ai_usage_store
+# line, own cap) from the routine nightly brief above - this one is
+# triggered by a COMPANY EVENT (a fresh results_events row), not a
+# per-holding material-change signature, and uses the STRONGER Opus
+# model (same one top100_engine.MODEL_TOP100 uses for its own AI
+# scoring) rather than Haiku, since a results-day thesis read is a
+# one-off, higher-stakes judgment, not a routine nightly summary.
+WATCHDOG_RESULTS_AI_FEATURE = "portfolio_watchdog_results"
+WATCHDOG_RESULTS_MODEL = "claude-opus-5-5"
+
+# A SITE-WIDE hard cap, same two-layer cost-governance shape temp_
+# setback_v2_ai_engine.py/cyclical_gems_ai_engine.py already use
+# (their own per-feature monthly cap, independent of ai_gate's own
+# per-user quota) - checked via ai_usage_store's own existing per-
+# feature monthly spend read, so this needs no new cost-tracking
+# table of its own.
+WATCHDOG_RESULTS_MONTHLY_CAP_USD = 2.0
+
+# A results_events row younger than this many days is still "fresh
+# enough" to trigger a thesis check - matches results_store.recent_
+# event_for_ticker()'s own default window philosophy (results land a
+# day or two after the actual report; this module's own nightly run
+# needs to catch it within a few more).
+RESULTS_EVENT_FRESH_WITHIN_DAYS = 5
 
 
 def _data_dir():
@@ -95,7 +124,43 @@ def _conn():
             PRIMARY KEY (email, portfolio, ticker)
         )"""
     )
+    # TASK 121E (Director-directed, owner-approved, 30 Dec 2026) - one
+    # row per (ticker, report_date) results-day thesis check this
+    # module has already run - own table, never touching results_
+    # events' own "notified" flag (owned by results_engine.py's own,
+    # unrelated "a ticker you watch just reported" notification).
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS portfolio_watchdog_thesis_check (
+            ticker TEXT NOT NULL,
+            report_date TEXT NOT NULL,
+            checked_at TEXT NOT NULL,
+            any_challenged INTEGER NOT NULL,
+            PRIMARY KEY (ticker, report_date)
+        )"""
+    )
     return conn
+
+
+def _thesis_check_done(ticker, report_date):
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT any_challenged FROM portfolio_watchdog_thesis_check "
+            "WHERE ticker = ? AND report_date = ?",
+            (ticker, report_date),
+        ).fetchone()
+    return (True, bool(row[0])) if row else (False, False)
+
+
+def _record_thesis_check(ticker, report_date, any_challenged):
+    now = datetime.now(timezone.utc).isoformat()
+    with _conn() as conn:
+        conn.execute(
+            "INSERT INTO portfolio_watchdog_thesis_check "
+            "(ticker, report_date, checked_at, any_challenged) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(ticker, report_date) DO UPDATE SET "
+            "checked_at = excluded.checked_at, any_challenged = excluded.any_challenged",
+            (ticker, report_date, now, int(bool(any_challenged))),
+        )
 
 
 def _get_last_signature(email, portfolio, ticker):
@@ -374,16 +439,270 @@ def _build_prompt(ticker, h, analysis, prev_overall):
     return "\n".join(lines)
 
 
+# -----------------------------------
+# TASK 121E (Director-directed, owner-approved, 30 Dec 2026) - results-
+# day thesis check: on a ticker's own results day, compares each of
+# its "Company Potential" thesis points (the owner's own hand-written
+# research, never a user-typed field) against the fresh before/after
+# results data with Opus, and flags any point the results genuinely
+# challenge.
+# -----------------------------------
+
+def _company_potential_thesis_points(ticker):
+    """[{"group", "label", "text"}, ...] - every non-empty text-group
+    item on file for `ticker` in the Company Potential research data
+    (compounder_data.json), read DIRECTLY (this module can't import
+    app.py - see this module's own docstring) via build_compounder_
+    data's own data-dir/seed helpers, the SAME plain-JSON file app.py's
+    _load_compounder_data() reads. [] (never raises) when the file is
+    missing, unreadable, or this ticker has no Company Potential
+    coverage at all - the caller falls back to the holding's own saved
+    free-text thesis in that case (see thesis_points_for_holding())."""
+    try:
+        import build_compounder_data
+        build_compounder_data._cp_seed_from_repo_if_missing("compounder_data.json")
+        path = os.path.join(build_compounder_data._cp_data_dir(), "compounder_data.json")
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            data = json.load(f)
+        groups = (data.get("sections", {}).get("Company Potential", {})
+                  .get("text_groups", {}).get(ticker.upper(), []))
+        points = []
+        for g in groups:
+            for item in g.get("items", []):
+                text = (item.get("text") or "").strip()
+                if text:
+                    points.append({"group": g.get("title"), "label": item.get("label"), "text": text})
+        return points
+    except Exception:
+        return []
+
+
+def thesis_points_for_holding(h):
+    """The thesis points a results-day check compares against for one
+    holding `h` (portfolio_store.get_holdings()' own row shape) -
+    Company Potential's own research when it exists for this ticker
+    (richer, multi-point, the owner's own written judgment), falling
+    back to the holding's own single saved free-text "thesis" field
+    (same field the routine nightly brief already uses) as ONE point
+    when no Company Potential coverage exists yet - never an empty
+    check just because a ticker hasn't been researched yet."""
+    points = _company_potential_thesis_points(h["ticker"])
+    if points:
+        return points
+    if (h.get("thesis") or "").strip():
+        return [{"group": "Saved thesis", "label": "Thesis", "text": h["thesis"].strip()}]
+    return []
+
+
+def cost_this_month_usd():
+    """This calendar month's real spend on WATCHDOG_RESULTS_AI_FEATURE
+    alone (ai_usage_store's own existing per-feature breakdown - no
+    new cost-tracking table needed)."""
+    return ai_usage_store.usage_by_feature_this_month().get(
+        WATCHDOG_RESULTS_AI_FEATURE, {}).get("cost_usd", 0.0)
+
+
+_RESULTS_CHECK_SYSTEM_PROMPT = (
+    "You are checking whether a company's own just-reported results still support "
+    "specific, pre-existing investment thesis points an analyst wrote BEFORE those "
+    "results. For EACH thesis point given, decide: \"confirmed\" (the results support "
+    "or are consistent with this point), \"challenged\" (the results genuinely "
+    "contradict or undermine this point), or \"unclear\" (the results say nothing "
+    "either way, or there isn't enough information). Be conservative - only mark "
+    "\"challenged\" when the results actually conflict with the point, never for "
+    "ordinary short-term noise. Use ONLY the figures given below - never invent a "
+    "number. Return JSON only: points (one entry per thesis point given, each with "
+    "label, verdict, reason - one short factual sentence), overall_flag "
+    "(\"review_needed\" if ANY point is challenged, else \"ok\")."
+)
+
+_RESULTS_CHECK_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "points": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "label": {"type": "string"},
+                    "verdict": {"type": "string", "enum": ["confirmed", "challenged", "unclear"]},
+                    "reason": {"type": "string"},
+                },
+                "required": ["label", "verdict", "reason"],
+            },
+        },
+        "overall_flag": {"type": "string", "enum": ["ok", "review_needed"]},
+    },
+    "required": ["points", "overall_flag"],
+}
+
+
+def _build_results_check_prompt(ticker, points, event):
+    lines = [f"Ticker: {ticker}", f"Results reported: {event.get('report_date')}", ""]
+    what_moved = event.get("what_moved") or []
+    if what_moved:
+        lines.append("What moved since the last report:")
+        for m in what_moved[:10]:
+            lines.append(f"- {m}")
+    before, after = event.get("before") or {}, event.get("after") or {}
+    if before or after:
+        lines.append("")
+        lines.append(f"Health score before: {before.get('overall')}  ->  after: {after.get('overall')}")
+    lines.append("")
+    lines.append("Thesis points to check (each from the owner's own written research):")
+    for i, p in enumerate(points, 1):
+        lines.append(f"{i}. [{p.get('group')}] {p.get('label')}: {p.get('text')}")
+    return "\n".join(lines)
+
+
+def check_thesis_points_against_results(email, ticker, points, event, log=print):
+    """ONE Opus call covering EVERY thesis point for `ticker` at once
+    (never one call per point - this module's own nightly run could
+    easily have several results-day tickers in one night, and an N-
+    calls-per-ticker design would blow through WATCHDOG_RESULTS_
+    MONTHLY_CAP_USD far faster for no real benefit over one combined,
+    structured-output call). Gated by BOTH the site-wide monthly cap
+    (checked first - cheapest, no per-user call needed) and the SAME
+    ai_gate.check()/record() pool the routine nightly brief already
+    draws from, per this module's own "shared pool, not a separate
+    budget" design. Returns {"ok", "points": [{"label","verdict",
+    "reason"}], "overall_flag", "cost_usd", "error"}."""
+    if not points:
+        return {"ok": False, "error": "no thesis points to check", "points": [], "overall_flag": None}
+    if cost_this_month_usd() >= WATCHDOG_RESULTS_MONTHLY_CAP_USD:
+        log(f"[watchdog] results-day thesis check for {ticker} skipped - "
+            f"${WATCHDOG_RESULTS_MONTHLY_CAP_USD:.2f}/month cap reached")
+        return {"ok": False, "error": "monthly cost cap reached", "points": [], "overall_flag": None}
+    allowed, gate_msg, _tier = ai_gate.check(email, WATCHDOG_RESULTS_AI_FEATURE)
+    if not allowed:
+        return {"ok": False, "error": gate_msg, "points": [], "overall_flag": None}
+    result = ai_client.ask(
+        _RESULTS_CHECK_SYSTEM_PROMPT, _build_results_check_prompt(ticker, points, event),
+        model=WATCHDOG_RESULTS_MODEL, max_tokens=1200, feature=WATCHDOG_RESULTS_AI_FEATURE, log=log,
+        output_schema=_RESULTS_CHECK_RESPONSE_SCHEMA,
+    )
+    if result["input_tokens"] or result["output_tokens"]:
+        try:
+            ai_gate.record(email, WATCHDOG_RESULTS_AI_FEATURE, result["model"],
+                            result["input_tokens"], result["output_tokens"], result["cost_usd"])
+        except Exception:
+            pass
+    if not result["ok"]:
+        return {"ok": False, "error": result["error"], "points": [], "overall_flag": None,
+                "cost_usd": result["cost_usd"]}
+    try:
+        parsed = json.loads(result["text"])
+    except Exception as e:
+        return {"ok": False, "error": f"invalid JSON: {e}", "points": [], "overall_flag": None,
+                "cost_usd": result["cost_usd"]}
+    return {"ok": True, "points": parsed.get("points") or [], "overall_flag": parsed.get("overall_flag"),
+            "cost_usd": result["cost_usd"], "error": None}
+
+
+def run_results_day_thesis_checks(log=print):
+    """TASK 121E's own nightly entry point - for every ticker held in
+    AT LEAST ONE AI-watchdog-opted-in portfolio with a fresh (within
+    RESULTS_EVENT_FRESH_WITHIN_DAYS days), not-yet-thesis-checked
+    results event, runs ONE check_thesis_points_against_results() call
+    and, if ANY point came back "challenged", sends a bell/push alert
+    (push_send - the SAME delivery channel the routine brief already
+    uses) to every opted-in holder of that ticker, distinct from and
+    IN ADDITION TO the routine nightly brief (a results-day thesis
+    challenge is its own, more urgent signal, not folded into the
+    ordinary "what changed" email). Returns {"checked", "challenged",
+    "skipped_no_points", "skipped_cap_or_gate", "errors"}."""
+    summary = {"checked": 0, "challenged": 0, "skipped_no_points": 0,
+               "skipped_cap_or_gate": 0, "errors": 0}
+    if not ai_client.available():
+        return summary
+    owners = portfolio_store.list_portfolio_owners()
+    if not owners:
+        return summary
+
+    # ticker -> [(email, portfolio), ...] - every opted-in holder, so
+    # one results event is checked ONCE per ticker (never once per
+    # holder) but still notifies every holder who owns it.
+    holders_by_ticker = {}
+    for email, portfolio in owners:
+        for h in portfolio_store.get_holdings(email, portfolio):
+            holders_by_ticker.setdefault(h["ticker"].upper(), []).append((email, portfolio, h))
+
+    site = _cfg()["site"]
+    push_configured = push_send.is_configured()
+
+    for ticker, holder_rows in holders_by_ticker.items():
+        try:
+            event = results_store.recent_event_for_ticker(ticker, within_days=RESULTS_EVENT_FRESH_WITHIN_DAYS)
+            if not event:
+                continue
+            already_done, _ = _thesis_check_done(ticker, event["report_date"])
+            if already_done:
+                continue
+            _, _, h = holder_rows[0]
+            points = thesis_points_for_holding(h)
+            if not points:
+                summary["skipped_no_points"] += 1
+                _record_thesis_check(ticker, event["report_date"], False)
+                continue
+            # Billed to the FIRST holder's own ai_gate quota - the one
+            # call's own cost already counts fully against the site-
+            # wide WATCHDOG_RESULTS_MONTHLY_CAP_USD regardless of which
+            # user's own pool records it; this is a company-level
+            # check shared across every holder, not a per-user spend.
+            first_email = holder_rows[0][0]
+            check = check_thesis_points_against_results(first_email, ticker, points, event, log=log)
+            if not check["ok"]:
+                summary["skipped_cap_or_gate"] += 1
+                log(f"[watchdog] results-day thesis check for {ticker} skipped: {check['error']}")
+                continue
+            summary["checked"] += 1
+            any_challenged = check["overall_flag"] == "review_needed"
+            _record_thesis_check(ticker, event["report_date"], any_challenged)
+            if not any_challenged:
+                continue
+            summary["challenged"] += 1
+            if push_configured:
+                for email, portfolio, _h in holder_rows:
+                    try:
+                        _lang = email_auth.get_signup_lang(email)
+                        push_send.send_to_email(
+                            email,
+                            i18n.t("push.watchdog_thesis.title", _lang, ticker=ticker),
+                            i18n.t("push.watchdog_thesis.body", _lang, ticker=ticker),
+                            url=f"{site}/deep-dive?ticker={ticker}",
+                        )
+                    except Exception as e:
+                        log(f"[watchdog] thesis-challenge push to "
+                            f"{email_auth.log_safe_email(email)}: {e}")
+        except Exception as e:
+            summary["errors"] += 1
+            log(f"[watchdog] results-day thesis check for {ticker} failed: {e}")
+
+    return summary
+
+
 def run_nightly_watchdog(log=print):
     """Send each opted-in user one combined email (+ best-effort push) for
     every holding with a material change since its last recorded
     signature. Returns {'users_notified', 'briefs_sent',
-    'skipped_no_change', 'gate_blocked', 'errors'}."""
+    'skipped_no_change', 'gate_blocked', 'errors', 'thesis_checks'} -
+    TASK 121E (Director-directed, owner-approved, 30 Dec 2026):
+    'thesis_checks' is run_results_day_thesis_checks()'s own summary,
+    folded into this SAME nightly call (an upgrade to the existing
+    watchdog, never a separate scheduler job/feature of its own - see
+    that function's own docstring for what it does)."""
     summary = {"users_notified": 0, "briefs_sent": 0, "skipped_no_change": 0,
-               "gate_blocked": 0, "errors": 0}
+               "gate_blocked": 0, "errors": 0, "thesis_checks": {}}
     if not ai_client.available():
         log("[watchdog] AI features not configured (ANTHROPIC_API_KEY) - skipping")
         return summary
+
+    try:
+        summary["thesis_checks"] = run_results_day_thesis_checks(log=log)
+    except Exception as e:
+        log(f"[watchdog] results-day thesis checks failed: {e}")
 
     owners = portfolio_store.list_portfolio_owners()
     if not owners:

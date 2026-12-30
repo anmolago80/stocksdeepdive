@@ -37452,6 +37452,79 @@ def _render_cyclical_gems_admin_test_panel():
             st.markdown("---")
 
 
+def _watchdog_thesis_admin_run(ticker, log=print):
+    """TASK 121E (Director-directed, owner-approved, 30 Dec 2026) -
+    owner-only test: finds the MOST RECENT stored results event for
+    `ticker` (any age - unlike the real nightly run, a test doesn't
+    need a FRESH event; results_store.recent_event_for_ticker() with
+    a wide window simply finds whatever's on file), builds this
+    ticker's own Company Potential thesis points, and runs a REAL
+    check_thesis_points_against_results() call (full price, counted
+    against the SAME $2/month cap and the owner's own ai_gate quota
+    the real nightly run uses - never a separate, unlimited test
+    budget)."""
+    import portfolio_watchdog_engine as pwe
+    import results_store as rs
+    import paywall_engine
+
+    event = rs.recent_event_for_ticker(ticker, within_days=3650)
+    if not event:
+        return {"ok": False, "error": f"no stored results event on file for {ticker} at all"}
+    points = pwe.thesis_points_for_holding({"ticker": ticker, "thesis": None})
+    if not points:
+        return {"ok": False, "error": f"no Company Potential research and no saved thesis for {ticker}"}
+    owner_email = paywall_engine.current_user_email()
+    check = pwe.check_thesis_points_against_results(owner_email, ticker, points, event, log=log)
+    return {"ok": True, "event": event, "points": points, "check": check}
+
+
+def _render_watchdog_thesis_admin_test_panel():
+    """Owner-only "Portfolio watchdog - results-day thesis check" admin
+    section (TASK 121E item: admin test panel). Runs the SAME real
+    pipeline run_results_day_thesis_checks() uses nightly, for ONE
+    ticker on demand - a real Opus call, full price, counted against
+    WATCHDOG_RESULTS_MONTHLY_CAP_USD. No gate of its own - called only
+    from inside page_admin_dashboard(), after that function's own
+    owner check."""
+    if not _is_owner_for_temporary_setback_admin():
+        return
+    import portfolio_watchdog_engine as pwe
+
+    st.markdown("### Portfolio watchdog - results-day thesis check (TASK 121E)")
+    st.caption(
+        "Owner-only, on demand - finds the most recent stored results event for one ticker, "
+        "builds its Company Potential thesis points, and runs a REAL Opus comparison (full "
+        f"price, counted against the ${pwe.WATCHDOG_RESULTS_MONTHLY_CAP_USD:.2f}/month cap - "
+        f"this month so far: ${pwe.cost_this_month_usd():.4f})."
+    )
+    _wdt_ticker = st.text_input("Ticker", value="", key="admin_wdt_ticker_input").strip().upper()
+    if st.button("Run thesis check", key="admin_wdt_run_btn", disabled=not _wdt_ticker):
+        if not _is_owner_for_temporary_setback_admin():
+            st.error("This action isn't available.")
+        else:
+            with st.spinner(f"Running the results-day thesis check for {_wdt_ticker}..."):
+                st.session_state["_wdt_admin_result"] = _watchdog_thesis_admin_run(_wdt_ticker)
+
+    _wdt_result = st.session_state.get("_wdt_admin_result")
+    if _wdt_result:
+        if not _wdt_result["ok"]:
+            st.error(_wdt_result["error"])
+        else:
+            event, points, check = _wdt_result["event"], _wdt_result["points"], _wdt_result["check"]
+            st.caption(f"Results event: {event.get('report_date')} - "
+                       f"{len(points)} thesis point(s) found")
+            with st.expander("Thesis points checked"):
+                for p in points:
+                    st.write(f"[{p.get('group')}] {p.get('label')}: {p.get('text')}")
+            if not check["ok"]:
+                st.error(f"Check failed: {check['error']} (cost ${check.get('cost_usd') or 0:.4f})")
+            else:
+                st.success(f"overall_flag: {check['overall_flag']} - cost ${check['cost_usd']:.4f}")
+                for p in check["points"]:
+                    icon = "⚠️" if p.get("verdict") == "challenged" else "✅" if p.get("verdict") == "confirmed" else "❔"
+                    st.write(f"{icon} **{p.get('label')}** ({p.get('verdict')}): {p.get('reason')}")
+
+
 def _render_resubmit_pause_panel():
     """Resubmission pause toggle (3 Oct 2026, owner-directed) - owner-
     only. Flips top100_engine.set_resubmit_paused(), which holds back
@@ -41378,6 +41451,13 @@ def page_admin_dashboard():
         # Director-directed, item 9) - see _render_cyclical_gems_admin_
         # test_panel()'s own docstring. Saves nothing live.
         _render_cyclical_gems_admin_test_panel()
+
+        # --- PORTFOLIO WATCHDOG - RESULTS-DAY THESIS CHECK admin test
+        # (TASK 121E, Director-directed, owner-approved, 30 Dec 2026) -
+        # see _render_watchdog_thesis_admin_test_panel()'s own
+        # docstring. A REAL Opus call, counted against the same $2/
+        # month cap/ai_gate quota the real nightly run uses.
+        _render_watchdog_thesis_admin_test_panel()
 
         # --- INCREMENTAL OPERATING MARGIN admin test (TASK 104, Director-
         # directed, 18 Dec 2026, standing admin-test-before-public rule) -
