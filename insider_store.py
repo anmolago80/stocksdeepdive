@@ -58,6 +58,21 @@ def _conn():
             UNIQUE(ticker, source, link)
         )"""
     )
+    # TASK 127 PART D4 (Director-directed, 30 Dec 2026): guarded ALTER,
+    # same pattern fx_decision_store.py/rising_stars_store.py/blog_
+    # store.py already use - sqlite has no "ADD COLUMN IF NOT EXISTS";
+    # a no-op once the column exists. NULL = unknown/not applicable
+    # (every ASX 3Y row, and any US Form 4 row whose XML this session
+    # parsed before this column existed, or whose <reportingOwner
+    # Relationship> this parse couldn't read); 0 = a director/officer
+    # reporting owner; 1 = a reporting owner who is ONLY a 10% holder
+    # (no isDirector/isOfficer flag set) - card_extras_engine.py's own
+    # check_insider_activity() counts only 0/NULL rows in its main
+    # direction/count/value, reporting 1-rows as a separate line.
+    try:
+        conn.execute("ALTER TABLE insider_filings ADD COLUMN is_ten_percent_owner INTEGER")
+    except sqlite3.OperationalError:
+        pass
     conn.execute(
         """CREATE TABLE IF NOT EXISTS insider_fetch_log (
             ticker TEXT PRIMARY KEY,
@@ -87,7 +102,8 @@ def _now():
 # --------------------------------------------------------------------
 
 def add_filing(ticker, source, filing_type, filed_at=None, person=None,
-               action=None, quantity=None, price=None, link=None, raw_title=None):
+               action=None, quantity=None, price=None, link=None, raw_title=None,
+               is_ten_percent_owner=None):
     """UPSERT on the (ticker, source, link) uniqueness - a re-fetch of an
     announcement/filing already stored never creates a duplicate row. A
     filing whose parse failed still gets a row (person/action/quantity/
@@ -112,17 +128,18 @@ def add_filing(ticker, source, filing_type, filed_at=None, person=None,
         conn.execute(
             """INSERT INTO insider_filings
                  (ticker, source, filing_type, filed_at, person, action,
-                  quantity, price, link, raw_title, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  quantity, price, link, raw_title, created_at, is_ten_percent_owner)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(ticker, source, link) DO UPDATE SET
                  filed_at = excluded.filed_at,
                  person = COALESCE(excluded.person, person),
                  action = COALESCE(excluded.action, action),
                  quantity = COALESCE(excluded.quantity, quantity),
                  price = COALESCE(excluded.price, price),
-                 raw_title = excluded.raw_title""",
+                 raw_title = excluded.raw_title,
+                 is_ten_percent_owner = COALESCE(excluded.is_ten_percent_owner, is_ten_percent_owner)""",
             (ticker.strip().upper(), source, filing_type, filed_at, person,
-             action, quantity, price, link, raw_title, _now()),
+             action, quantity, price, link, raw_title, _now(), is_ten_percent_owner),
         )
 
 

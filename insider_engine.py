@@ -435,7 +435,8 @@ def _parse_form4(url, log=print):
     filing simply not being raw XML (the one case this already
     anticipated). This logging is what turns the next real refresh into
     an actual diagnosis instead of another silent no-op."""
-    out = {"person": None, "action": None, "quantity": None, "price": None}
+    out = {"person": None, "action": None, "quantity": None, "price": None,
+           "is_ten_percent_owner": None}
     r = None
     try:
         r = requests.get(url, headers=_SEC_UA, timeout=_TIMEOUT)
@@ -447,6 +448,24 @@ def _parse_form4(url, log=print):
         name_el = root.find(".//rptOwnerName")
         if name_el is not None and name_el.text:
             out["person"] = name_el.text.strip()[:80]
+        # TASK 127 PART D4 (Director-directed, 30 Dec 2026): the
+        # reportingOwnerRelationship block's own isDirector/isOfficer/
+        # isTenPercentOwner flags (each "0"/"1" text, sometimes
+        # entirely absent) - is_ten_percent_owner is True only when
+        # isTenPercentOwner="1" AND neither isDirector nor isOfficer is
+        # "1" (a 10% holder who is ALSO a director is still a director
+        # for this purpose, per the Director's own "directors and
+        # officers only" main-figure wording - excluding them would
+        # undercount, not just mislabel, the main direction/count/value).
+        rel_el = root.find(".//reportingOwnerRelationship")
+        if rel_el is not None:
+            def _flag(tag):
+                el = rel_el.find(tag)
+                return el is not None and (el.text or "").strip() == "1"
+            is_director = _flag("isDirector")
+            is_officer = _flag("isOfficer")
+            is_ten_pct = _flag("isTenPercentOwner")
+            out["is_ten_percent_owner"] = bool(is_ten_pct and not is_director and not is_officer)
         code_el = root.find(".//transactionCode")
         code = code_el.text.strip() if code_el is not None and code_el.text else None
         if code == "P":
@@ -577,6 +596,7 @@ def refresh_sec(ticker, log=print):
             person=parsed.get("person"), action=parsed.get("action"),
             quantity=parsed.get("quantity"), price=parsed.get("price"),
             link=link, raw_title=f"Form 4 - {parsed.get('person') or 'insider'}",
+            is_ten_percent_owner=parsed.get("is_ten_percent_owner"),
         )
     insider_store.mark_fetched(ticker)
     _update_us_buyback_summary(ticker, log=log)

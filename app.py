@@ -2050,7 +2050,17 @@ def _render_view_badge():
         # single icon, narrower than "AI settings", so a smaller shave)
         # rather than disturbing _bs/_bw/_b2, which stay exactly as
         # tuned before.
-        _b1, _bs, _ba, _bell, _bw, _b2 = st.columns([6.3, 1.6, 1.4, 0.8, 1, 1])
+        # TASK 127 PART C (Director-directed, 30 Dec 2026): the owner
+        # wants the bell to the LEFT of "Admin dashboard", not after
+        # "AI settings" where it originally landed - moved by
+        # REORDERING this same list of 6 widths (every width value
+        # stays attached to the SAME widget, so no widget's own size
+        # changes), never by touching any width number itself. Every
+        # OTHER widget keeps its own relative order (badge, Admin
+        # dashboard, AI settings, Write blog, Exit) - only the bell's
+        # own position moves, shifting Admin dashboard/AI settings
+        # rightward by the bell's own width to make room for it.
+        _b1, _bell, _bs, _ba, _bw, _b2 = st.columns([6.3, 0.8, 1.6, 1.4, 1, 1])
         with _bw:
             if st.button("Write blog", key="admin_write_blog",
                          width='stretch'):
@@ -35072,9 +35082,13 @@ def _render_card_extras_check_admin_panel():
         st.caption(
             f"Last run: {_counts['total']} companies checked · "
             f"insider activity found: {_counts['insider_found']} · "
-            f"insider not applicable (unsupported market): {_counts['insider_not_applicable']} · "
+            f"insider not applicable (unsupported market or foreign private issuer): "
+            f"{_counts['insider_not_applicable']} · "
+            f"10% holder only (excluded from the figure above, TASK 127 D4): "
+            f"{_counts['insider_ten_percent_holder_only']} · "
             f"fixed costs measurable: {_counts['fixed_costs_measurable']} · "
             f"fixed costs not measurable: {_counts['fixed_costs_not_measurable']} · "
+            f"profit fell as sales rose (TASK 127 D3): {_counts['fixed_costs_profit_fell']} · "
             f"errors: {_counts['errors']}"
         )
         st.caption(
@@ -35084,7 +35098,8 @@ def _render_card_extras_check_admin_panel():
             f"not measurable: {_counts['capital_not_measurable']} · "
             f"getting heavier: {_counts['capital_getting_heavier']} · "
             f"getting lighter: {_counts['capital_getting_lighter']} · "
-            f"includes acquisitions: {_counts['capital_acquisitions']}"
+            f"includes acquisitions: {_counts['capital_acquisitions']} · "
+            f"no inventory reported (TASK 127 D1): {_counts['capital_inventory_not_reported']}"
         )
         st.caption(
             f"Payback - Very fast: {_counts['payback_very_fast']} · "
@@ -35110,12 +35125,22 @@ def _render_card_extras_check_admin_panel():
         if insider is None:
             insider_cell = "-"
             source_cell = "-"
+            ten_pct_cell = "-"
         else:
             insider_cell = (
                 f"{insider['direction']} ({insider['count']}, "
                 f"{insider['total_value']:+.0f}, {insider['most_recent_date'] or '-'})"
             )
             source_cell = insider["source"]
+            # TASK 127 PART D4 (Director-directed, 30 Dec 2026): a
+            # reporting owner who is ONLY a 10% holder (e.g. a passive
+            # index fund), shown separately so it never inflates the
+            # main "Insider (90d)" column above.
+            ten_pct = insider.get("ten_percent_holder")
+            ten_pct_cell = (
+                f"{ten_pct['direction']} ({ten_pct['count']}, {ten_pct['total_value']:+.0f})"
+                if ten_pct else ""
+            )
         ctg = r.get("capital_to_grow") or {}
         payback = ctg.get("payback") or {}
         growth = ctg.get("growth") or {}
@@ -35123,6 +35148,7 @@ def _render_card_extras_check_admin_panel():
         _rows.append({
             "Ticker": r["ticker"],
             "Insider (90d)": insider_cell,
+            "10% holder only": ten_pct_cell,
             "Source": source_cell,
             "Fixed costs": r.get("fixed_costs_label") or "-",
             "Reason": r.get("fixed_costs_reason") or "-",
@@ -35137,6 +35163,17 @@ def _render_card_extras_check_admin_panel():
             "Payback reason": payback.get("reason") or "-",
             "Growth flag": growth_cell,
             "CIP reported": "Yes" if ctg.get("cip_reported") else "No",
+            # TASK 127 PART D1 (Director-directed, 30 Dec 2026): "No"
+            # only when capital-to-grow is itself measurable but had no
+            # inventory row at all (treated as 0, not not-measurable) -
+            # blank when capital-to-grow isn't measurable anyway (the
+            # inventory question doesn't even arise), so this column
+            # never implies a false "no inventory" for an unrelated
+            # not-measurable reason.
+            "Inventory reported": (
+                "" if ctg.get("band") == card_extras_engine.CAPITAL_NOT_MEASURABLE
+                else ("Yes" if ctg.get("inventory_reported") else "No")
+            ),
             "Acquisitions": "Yes" if ctg.get("acquisitions") else "",
             "Error": r.get("error") or "",
         })
@@ -36512,6 +36549,67 @@ def _render_task122_live_check_admin_panel():
                 st.write("Driver changes: " + ("; ".join(_res.get("driver_log") or []) or "none"))
             else:
                 st.write(f"Reason: {_res.get('error')}")
+
+    st.markdown("#### C5. Headline relevance check (TASK 127)")
+    st.caption(
+        "Owner-only, on demand - runs the SAME relevance-filtered headline fetch cyclical_gems/"
+        "temp_setback V2 now use (portfolio_news_engine.fetch_all_feeds_relevance_filtered()) "
+        "for 3 fixed tickers (VALE, BHP.AX, CSL.AX), showing exactly what was fetched vs kept "
+        "vs dropped. No AI call - never writes anything."
+    )
+    if st.button("Run headline relevance check", key="_t127_hrc_button"):
+        with st.spinner("Fetching real headlines (no AI call)..."):
+            st.session_state["_t127_hrc_result"] = _run_task127_headline_relevance_check()
+    _t127_hrc_result = st.session_state.get("_t127_hrc_result")
+    if _t127_hrc_result:
+        st.caption(f"Last run: {_t127_hrc_result['run_at_utc']} UTC")
+        for row in _t127_hrc_result["rows"]:
+            st.write(f"**{row['ticker']}** ({row['company_name']}): fetched {row['fetched']}, "
+                     f"kept {row['kept']}")
+            if row["kept_titles"]:
+                st.write("Kept: " + "; ".join(row["kept_titles"][:10]))
+            if row["dropped_titles"]:
+                st.write("Dropped: " + "; ".join(row["dropped_titles"][:10]))
+
+
+def _run_task127_headline_relevance_check():
+    """PART B (TASK 127, Director-directed, 30 Dec 2026, owner-only) -
+    "Headline relevance check": for 3 fixed, representative tickers
+    (VALE - the common-word-root case that triggered this task;
+    BHP.AX and CSL.AX - two distinctive-root controls), runs the SAME
+    portfolio_news_engine.fetch_all_feeds_relevance_filtered() call
+    cyclical_gems/temp_setback V2 now use for their real headline
+    fetch, and separately reports what the OLD (unfiltered, bare-
+    ticker-root) fetch would have returned - so the owner can see
+    fetched vs kept vs dropped titles side by side. No AI call, no
+    write to any store - a pure fetch-and-compare."""
+    import portfolio_news_engine as pne
+
+    run_at = datetime.now(timezone.utc)
+    targets = [("VALE", "Vale S.A."), ("BHP.AX", "BHP Group"), ("CSL.AX", "CSL Limited")]
+    start_dt = run_at - timedelta(days=30)
+    rows = []
+    for ticker, company_name in targets:
+        try:
+            all_items = list(pne._fetch_yf_news(ticker)) + pne._fetch_asx_announcements(ticker)
+            for q in pne._queries_for_relevance_filtered_fetch(company_name, ticker):
+                all_items += pne._fetch_gdelt(q, start_dt, run_at, max_records=150)
+                all_items += pne._fetch_google_news(q, region="AU" if ticker.upper().endswith(".AX") else "US")
+                all_items += pne._fetch_newsapi(q, from_dt=start_dt)
+        except Exception as e:
+            rows.append({"ticker": ticker, "company_name": company_name, "fetched": 0, "kept": 0,
+                         "kept_titles": [], "dropped_titles": [], "error": str(e)})
+            continue
+        kept_items = pne.relevant_headlines(all_items, company_name, ticker)
+        kept_titles = {(i.get("title") or "").strip() for i in kept_items}
+        dropped_titles = [(i.get("title") or "").strip() for i in all_items
+                           if (i.get("title") or "").strip() and (i.get("title") or "").strip() not in kept_titles]
+        rows.append({
+            "ticker": ticker, "company_name": company_name,
+            "fetched": len(all_items), "kept": len(kept_items),
+            "kept_titles": sorted(kept_titles), "dropped_titles": sorted(set(dropped_titles)),
+        })
+    return {"rows": rows, "run_at_utc": run_at.strftime("%Y-%m-%d %H:%M:%S")}
 
 
 def _render_temporary_setback_admin_test_panel():

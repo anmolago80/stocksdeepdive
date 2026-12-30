@@ -255,7 +255,10 @@ _r = cee.check_capital_to_grow(
     "REVFELL", as_of_date=_AS_OF,
     bundle=_bundle(_revfell_income, _revfell_balance, cols=["2020-12-31", "2024-12-31"]))
 check("H1: revenue fell overall -> Not measurable", _r["band"] == cee.CAPITAL_NOT_MEASURABLE)
-check("H2: reason says revenue flat or down", "revenue flat or down" in _r["reason"])
+check("H2: reason says sales barely grew (TASK 127 PART D2 - supersedes the old "
+      "'revenue flat or down' wording, which this exact flat-revenue fixture now "
+      "falls under as a subset: growth under 10% of the starting year)",
+      "sales barely grew" in _r["reason"])
 
 
 print()

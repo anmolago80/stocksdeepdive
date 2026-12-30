@@ -362,17 +362,26 @@ check("[7c] run_as_of_test_v2() REFUSES the AI call (step2 ok=False) when no sou
 # ======================================================================
 print("PART 8: as-of test uses no later data")
 
-_late_item = {"title": "Late news", "published": datetime.datetime(2016, 2, 20, tzinfo=datetime.timezone.utc)}
-_early_item = {"title": "Early news", "published": datetime.datetime(2016, 2, 10, tzinfo=datetime.timezone.utc)}
+# TASK 127 PART B (Director-directed, 30 Dec 2026): fetch_company_
+# headlines_as_of() now also runs results through relevant_headlines()
+# (a title-relevance filter - see that function's own docstring), and
+# builds its own query list via _queries_for_relevance_filtered_fetch()
+# rather than the plain _queries() mocked here before - these 2 fixture
+# titles now actually mention the company so they still survive that
+# filter; this test is about the DATE check, not relevance, and was
+# never meant to exercise either of this task's own new fixes.
+_late_item = {"title": "ABC Co posts late news", "published": datetime.datetime(2016, 2, 20, tzinfo=datetime.timezone.utc)}
+_early_item = {"title": "ABC Co posts early news", "published": datetime.datetime(2016, 2, 10, tzinfo=datetime.timezone.utc)}
 with mock.patch("portfolio_news_engine._fetch_gdelt", return_value=[_late_item, _early_item]), \
-     mock.patch("portfolio_news_engine._queries", return_value=["q1"]):
+     mock.patch("portfolio_news_engine._queries_for_relevance_filtered_fetch", return_value=["q1"]):
     headlines3, searchable3 = v2ai.fetch_company_headlines_as_of(
         "ABC", "ABC Co", datetime.date(2016, 2, 15), log=lambda *a, **k: None)
 check("[8a] a headline published AFTER the as-of date is filtered out, even though GDELT itself "
       "returned it (defensive double-check, not just trusting the source's own date filter)",
-      all(h["date"] <= "2016-02-15" for h in headlines3) and "Late news" not in [h["title"] for h in headlines3])
+      all(h["date"] <= "2016-02-15" for h in headlines3)
+      and "ABC Co posts late news" not in [h["title"] for h in headlines3])
 check("[8b] a headline published ON/BEFORE the as-of date is kept",
-      "Early news" in [h["title"] for h in headlines3])
+      "ABC Co posts early news" in [h["title"] for h in headlines3])
 
 
 # ======================================================================

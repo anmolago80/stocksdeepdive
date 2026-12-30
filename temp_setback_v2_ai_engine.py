@@ -23,6 +23,7 @@ batch, Industries' own batch, or V1's own Step 2 pipeline.
 import concurrent.futures
 import datetime
 import json
+import re
 import time
 
 import ai_gate
@@ -111,17 +112,23 @@ def estimate_admin_run_batch_cost_usd(num_companies):
     return per_call * max(0, int(num_companies or 0))
 
 
-def fetch_company_headlines(ticker, company_name, now=None):
+def fetch_company_headlines(ticker, company_name, now=None, log=print):
     """Same free fetchers as V1's own temp_setback_ai_engine.fetch_
-    company_headlines() (portfolio_news_engine._fetch_all_feeds()) -
-    for the REAL nightly batch only, never the as-of test below (which
-    needs date-bounded search, see fetch_company_headlines_as_of())."""
+    company_headlines() - for the REAL nightly batch only, never the
+    as-of test below (which needs date-bounded search, see fetch_
+    company_headlines_as_of()).
+
+    TASK 127 PART B (Director-directed, 30 Dec 2026): via portfolio_
+    news_engine.fetch_all_feeds_relevance_filtered() (the "<ROOT>
+    stock" query + a title-relevance filter), never the plain _fetch_
+    all_feeds() V1 and the portfolio news page still use - see that
+    function's own module-level comment for the full rationale."""
     import portfolio_news_engine as pne
 
     now = now or _now()
     start_dt = now - datetime.timedelta(days=HEADLINE_WINDOW_DAYS)
     try:
-        raw = pne._fetch_all_feeds(ticker, company_name, start_dt)
+        raw = pne.fetch_all_feeds_relevance_filtered(ticker, company_name, start_dt, log=log)
     except Exception:
         raw = []
     return _dedupe_headlines(raw, start_dt)
@@ -166,13 +173,22 @@ def fetch_company_headlines_as_of(ticker, company_name, as_of_date, window_days=
     Returns (headlines, searchable) - searchable=False means every
     GDELT query raised (the source itself is unreachable/broken right
     now), and the caller must REFUSE to run the AI rather than fall
-    back to fetch_company_headlines()'s own always-current fetchers."""
+    back to fetch_company_headlines()'s own always-current fetchers.
+
+    TASK 127 PART B (Director-directed, 30 Dec 2026): the bare-
+    ticker-root query becomes "<ROOT> stock" (pne._queries_for_
+    relevance_filtered_fetch(), never the bare root pne._queries()
+    itself still uses for the portfolio news page) and every GDELT
+    result is passed through pne.relevant_headlines() before the
+    existing as-of-date double-check below - same rationale as fetch_
+    company_headlines()'s own fix just above; see that function's own
+    docstring and portfolio_news_engine.py's module-level comment."""
     import portfolio_news_engine as pne
 
     window_days = window_days or HEADLINE_WINDOW_DAYS
     end_dt = datetime.datetime.combine(as_of_date, datetime.time(23, 59, 59), tzinfo=datetime.timezone.utc)
     start_dt = end_dt - datetime.timedelta(days=window_days)
-    queries = pne._queries(company_name, ticker)
+    queries = pne._queries_for_relevance_filtered_fetch(company_name, ticker)
     raw = []
     searchable = False
     for q in queries:
@@ -182,6 +198,9 @@ def fetch_company_headlines_as_of(ticker, company_name, as_of_date, window_days=
             raw.extend(items or [])
         except Exception as e:
             log(f"[temp_setback_v2] {ticker}: GDELT 'as of' query failed: {e}")
+    fetched_count = len(raw)
+    raw = pne.relevant_headlines(raw, company_name, ticker)
+    log(f"[temp_setback_v2] {ticker}: headlines fetched {fetched_count}, kept {len(raw)}")
     # Defensive double-check: never let a headline dated AFTER as_of_date
     # through, even if GDELT itself returned one (clock skew, a feed
     # bug, etc.) - the as-of test's own "no later data" guarantee must
@@ -318,6 +337,110 @@ def _fmt_num(v, suffix=""):
     return f"{v:.1f}{suffix}" if isinstance(v, (int, float)) else "not available"
 
 
+# TASK 127 PART A (Director-directed, owner-approved, 30 Dec 2026) -
+# live admin rejections (CSL.AX 23.6, OCL.AX 1.54, WMS 3.68) traced to
+# ONE root cause: _numbers_block_text() used to write big money values
+# as raw floats (operating income TTM, market value lost) or as a
+# comma-grouped raw figure baked into a check's own `detail` string
+# (revenue, from temporary_setback.py - never touched here, that
+# string is shared with the original, non-V2 pipeline). The AI
+# naturally writes these back human-style ("23.6bn", "1.54 billion"),
+# which the old validator rejected outright - nothing in the allowed-
+# numbers list was anywhere near a bare "23.6" at that scale.
+_SCALE_SUFFIXES = {
+    "billion": 1_000_000_000, "bn": 1_000_000_000,
+    "million": 1_000_000, "m": 1_000_000,
+    "thousand": 1_000, "k": 1_000,
+}
+# Longest-name-first so "billion"/"million"/"thousand" each match in
+# full before the regex could instead stop at a shorter alternative.
+_SCALE_WORD_PATTERN = "|".join(sorted(_SCALE_SUFFIXES, key=len, reverse=True))
+_SCALED_NUMBER_RE = re.compile(
+    rf"(?<!\d)(-?\d+(?:\.\d+)?)\s*({_SCALE_WORD_PATTERN})\b", re.IGNORECASE)
+
+
+def _humanize_money(v, currency=None):
+    """Renders a raw money value the way a human (and the AI) naturally
+    would - "23.6bn", "638m", "72.1bn" - matching the Director's own
+    exact examples: 0 decimals once the scaled figure is >=100, else 1
+    decimal. `currency` (optional, a code like "AUD") is prefixed only
+    when actually known - every current caller passes None (no
+    currency field is threaded through this pipeline yet), matching
+    every one of the Director's own examples, none of which show one."""
+    if not isinstance(v, (int, float)):
+        return "not available"
+    sign = "-" if v < 0 else ""
+    av = abs(v)
+    cur = f"{currency} " if currency else ""
+    if av >= 1_000_000_000:
+        scaled, unit = av / 1_000_000_000, "bn"
+    elif av >= 1_000_000:
+        scaled, unit = av / 1_000_000, "m"
+    elif av >= 1_000:
+        scaled, unit = av / 1_000, "k"
+    else:
+        return f"{cur}{sign}{av:.0f}"
+    digits = f"{scaled:.0f}" if scaled >= 100 else f"{scaled:.1f}"
+    return f"{cur}{sign}{digits}{unit}"
+
+
+def _humanize_money_in_detail(detail_text):
+    """Reformats any raw comma-grouped money figure (>=1,000) inside an
+    existing check `detail` string (temporary_setback.py's own f-string
+    output, e.g. "TTM revenue 23,600,000,000 vs prior TTM 22,100,000,000
+    (+6.8%)") into the same human-unit form _humanize_money() produces.
+    Never touches temporary_setback.py itself - that detail text is
+    shared with the original, non-V2 pipeline (see this module's own
+    docstring on never touching check_operating_leverage()-class shared
+    logic) - only how the V2 prompt PRESENTS a copy of it."""
+    def _replace(m):
+        raw = m.group(0).replace(",", "")
+        try:
+            v = float(raw)
+        except ValueError:
+            return m.group(0)
+        if abs(v) < 1000:
+            return m.group(0)
+        return _humanize_money(v)
+    return re.sub(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?", _replace, detail_text or "")
+
+
+def _mask_scaled_numbers(text):
+    """Replaces every scale-suffixed number ("23.6bn") with blanks of
+    the same length, so driver_engine.allowed_numbers_from_prompt()'s
+    own plain-number scan (which has no notion of a scale suffix) can
+    never pick up the bare "23.6" inside "23.6bn" as an unconditionally
+    allowed plain number - that bare digit string means something
+    1-billion-times smaller than what it's actually part of, and must
+    be validated at its real scale (see _validate_no_invented_
+    numbers() below), never treated as interchangeable with it."""
+    return _SCALED_NUMBER_RE.sub(lambda m: " " * len(m.group(0)), text or "")
+
+
+def _allowed_numbers_and_scaled(system_prompt, user_prompt):
+    """Returns (allowed_numbers, allowed_scaled_values):
+    - allowed_numbers: driver_engine's own shared extraction, run on
+      the prompt with every scale-suffixed number MASKED OUT first -
+      so a bare, unitless figure in the AI's own output is checked
+      against ONLY what the prompt actually stated bare (never against
+      a scale-suffixed figure's own leading digits).
+    - allowed_scaled_values: the REAL (scaled) value of every scale-
+      suffixed number actually in the prompt - operating income TTM,
+      market value lost, revenue, exactly the 3 real Director-reported
+      rejections - for _validate_no_invented_numbers()'s own scale-
+      aware check below to match the AI's own "23.6bn"-style figures
+      against, at their real magnitude."""
+    combined = (system_prompt or "") + " " + (user_prompt or "")
+    masked_system = _mask_scaled_numbers(system_prompt)
+    masked_user = _mask_scaled_numbers(user_prompt)
+    allowed_numbers = driver_engine.allowed_numbers_from_prompt(masked_system, masked_user)
+    allowed_scaled_values = [
+        float(m.group(1)) * _SCALE_SUFFIXES[m.group(2).lower()]
+        for m in _SCALED_NUMBER_RE.finditer(combined)
+    ]
+    return allowed_numbers, allowed_scaled_values
+
+
 def _numbers_block_text(numbers):
     fall = numbers.get("fall") or {}
     biz = numbers.get("business") or {}
@@ -341,8 +464,8 @@ def _numbers_block_text(numbers):
     for name in ("price_fall", "still_profitable", "good_growth", "margins_intact",
                  "sound_finances", "enough_history"):
         detail = (biz.get("checks", {}).get(name) or {}).get("detail", "")
-        lines.append(f"  - {name}: {detail}")
-    lines.append(f"  - operating income TTM: {_fmt_num(biz.get('operating_income_ttm'))}")
+        lines.append(f"  - {name}: {_humanize_money_in_detail(detail)}")
+    lines.append(f"  - operating income TTM: {_humanize_money(biz.get('operating_income_ttm'))}")
     lines.append(f"  - FCF by year: {biz.get('fcf_last_3_years')}")
     lines.append(f"  - revenue CAGR: {_fmt_num(biz.get('revenue_cagr_pct'), '%')}/yr, "
                  f"latest FY growth {_fmt_num(biz.get('latest_fy_growth_pct'), '%')}")
@@ -361,7 +484,7 @@ def _numbers_block_text(numbers):
         lines.append("COMMODITY EXPOSURE: none found")
     lines.append("")
     mvl = numbers.get("market_value_lost")
-    lines.append(f"MARKET VALUE LOST IN THE FALL: {mvl if mvl is not None else 'not available'}")
+    lines.append(f"MARKET VALUE LOST IN THE FALL: {_humanize_money(mvl) if mvl is not None else 'not available'}")
     lines.append("")
     lines.append("DO NOT REPEAT (already known to the reader - the company's own Top 200 card text):")
     if dnr.get("dimension_notes"):
@@ -420,7 +543,8 @@ def build_v2_context(ticker, now=None, headlines=None, as_of=None, industry_clas
     }
     system_prompt = _SYSTEM_PROMPT
     user_prompt = _user_prompt(ctx)
-    ctx["allowed_numbers"] = driver_engine.allowed_numbers_from_prompt(system_prompt, user_prompt)
+    ctx["allowed_numbers"], ctx["allowed_scaled_values"] = _allowed_numbers_and_scaled(
+        system_prompt, user_prompt)
     ctx["allowed_source_ids"] = sorted({h["id"] for h in headlines})
     return ctx
 
@@ -457,8 +581,28 @@ def _validate_output_shape(ai_output):
     return True, None
 
 
-def _validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
+def _validate_no_invented_numbers(ai_output, allowed_numbers, allowed_scaled_values=None, tolerance=0.01):
+    """TASK 127 PART A (Director-directed, 30 Dec 2026): a number
+    immediately followed by a scale word (bn/billion/m/million/k/
+    thousand) is checked at its REAL scale against allowed_scaled_
+    values (the raw operating income/market value lost/revenue
+    figures the prompt is actually given - see _allowed_numbers_and_
+    scaled()'s own docstring), never as its own bare leading digits
+    against the ordinary allowed_numbers list - that bare digit string
+    on its own means something 1000x/1,000,000x/1,000,000,000x smaller
+    than what it's actually part of. The matched span is masked out of
+    `text` before the plain-number scan runs, so "23.6bn"'s own "23.6"
+    is never ALSO (incorrectly) checked as an unscaled number - this
+    is what makes a genuinely BARE, unitless "23.6" (when the real
+    fact was only ever given as "23.6bn") correctly still fail: it was
+    never masked, so it reaches the ordinary scan below and finds
+    nothing resembling a bare 23.6 in allowed_numbers (which itself
+    was built from the prompt with every scale-suffixed figure masked
+    out the same way - see that function's own docstring). The
+    tolerance and small-integer rule for the ordinary (unscaled) scan
+    are byte-identical to before this task - neither changed."""
     allowed = list(allowed_numbers or [])
+    allowed_scaled = list(allowed_scaled_values or [])
     texts = [ai_output.get("trigger_sentence", ""), ai_output.get("trigger_other_text", ""),
              ai_output.get("scope_sentence", ""), ai_output.get("damage_sentence", ""),
              ai_output.get("can_absorb_sentence", ""), ai_output.get("earning_power_sentence", ""),
@@ -468,7 +612,17 @@ def _validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
             texts.append(s.get("signal", ""))
             texts.append(s.get("expected_timing", ""))
     for text in texts:
-        for match in driver_engine._NUMBER_RE.findall(driver_engine._strip_thousands_commas(text or "")):
+        text = text or ""
+        masked = text
+        for match in _SCALED_NUMBER_RE.finditer(text):
+            raw_n = float(match.group(1))
+            scale = _SCALE_SUFFIXES[match.group(2).lower()]
+            scaled_n = raw_n * scale
+            if not any(abs(scaled_n - a) <= max(tolerance * abs(a), tolerance) for a in allowed_scaled):
+                return False, f'{match.group(0)} (in: "{text.strip()}")'
+            start, end = match.span()
+            masked = masked[:start] + " " * (end - start) + masked[end:]
+        for match in driver_engine._NUMBER_RE.findall(driver_engine._strip_thousands_commas(masked)):
             n = float(match)
             if 0 <= n <= 3 and n == int(n):
                 continue
@@ -476,7 +630,7 @@ def _validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
                 # TASK 124 PART F: the containing sentence, not just the
                 # bare number, so a rejection can be judged without
                 # re-running the batch to find it.
-                return False, f'{match} (in: "{(text or "").strip()}")'
+                return False, f'{match} (in: "{text.strip()}")'
     return True, None
 
 
@@ -488,11 +642,11 @@ def _validate_source_ids(ai_output, allowed_source_ids):
     return True, None
 
 
-def validate_v2_output(ai_output, allowed_numbers, allowed_source_ids):
+def validate_v2_output(ai_output, allowed_numbers, allowed_source_ids, allowed_scaled_values=None):
     ok, reason = _validate_output_shape(ai_output)
     if not ok:
         return False, reason
-    ok, reason = _validate_no_invented_numbers(ai_output, allowed_numbers)
+    ok, reason = _validate_no_invented_numbers(ai_output, allowed_numbers, allowed_scaled_values)
     if not ok:
         return False, f"invented number: {reason}"
     ok, reason = _validate_source_ids(ai_output, allowed_source_ids)
@@ -517,7 +671,8 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
                                                     model=TEMP_SETBACK_V2_MODEL)
         return {"ok": False, "error": error, "cost_usd": cost_usd}
 
-    ok, reason = validate_v2_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"])
+    ok, reason = validate_v2_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"],
+                                     ctx.get("allowed_scaled_values"))
     if not ok:
         log(f"[temp_setback_v2] {ticker} rejected: {reason}")
         temp_setback_store.save_v2_explanation_attempt(ticker, False, error=reason)
@@ -880,7 +1035,8 @@ def run_as_of_test_v2(tickers, as_of_date, log=print):
             "price": (step1.get("checks") or {}).get("price_fall", {}).get("latest_close"),
             "period_end": period_end,
         }
-        ctx["allowed_numbers"] = driver_engine.allowed_numbers_from_prompt(_SYSTEM_PROMPT, _user_prompt(ctx))
+        ctx["allowed_numbers"], ctx["allowed_scaled_values"] = _allowed_numbers_and_scaled(
+            _SYSTEM_PROMPT, _user_prompt(ctx))
         ctx["allowed_source_ids"] = sorted({h["id"] for h in headlines})
 
         # TASK 119 (Director-directed, urgent, 26 Dec 2026): pass the
@@ -907,7 +1063,8 @@ def run_as_of_test_v2(tickers, as_of_date, log=print):
             entry["step2"] = {"ok": False, "error": f"invalid JSON: {e}", "cost_usd": as_of_cost_usd}
             out[ticker] = entry
             continue
-        ok, reason = validate_v2_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"])
+        ok, reason = validate_v2_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"],
+                                     ctx.get("allowed_scaled_values"))
         if not ok:
             entry["step2"] = {"ok": False, "error": reason, "cost_usd": as_of_cost_usd}
             out[ticker] = entry

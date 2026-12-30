@@ -104,7 +104,7 @@ def estimate_admin_run_cost_usd(num_companies):
     return per_call * max(0, int(num_companies or 0))
 
 
-def fetch_company_headlines(ticker, company_name, now=None, as_of=None):
+def fetch_company_headlines(ticker, company_name, now=None, as_of=None, log=print):
     """Up to MAX_HEADLINES_PER_REFRESH deduped, dated headlines from the
     HEADLINE_WINDOW_DAYS before `as_of` (defaults to `now`/today) up to
     AND INCLUDING `as_of` - via portfolio_news_engine.py's own already-
@@ -112,7 +112,15 @@ def fetch_company_headlines(ticker, company_name, now=None, as_of=None):
     engine.fetch_company_headlines(). `as_of`: the admin as-of test's own
     "only... news published by then" rule (item 9) - every OTHER caller
     (the real nightly job) passes None, meaning "as of now", so this is
-    a strict superset of that function's old behaviour."""
+    a strict superset of that function's old behaviour.
+
+    TASK 127 PART B (Director-directed, 30 Dec 2026): the owner's own
+    live VALE test confirmed a bare common-word ticker root ("VALE")
+    pulls in unrelated news - now via portfolio_news_engine.fetch_all_
+    feeds_relevance_filtered() (the "<ROOT> stock" query + a title-
+    relevance filter) instead of the plain _fetch_all_feeds() every
+    OTHER caller of that function (the portfolio news page) still
+    uses unchanged."""
     import portfolio_news_engine as pne
 
     as_of_date = _as_of_date_from(as_of, now)
@@ -121,7 +129,7 @@ def fetch_company_headlines(ticker, company_name, now=None, as_of=None):
         tzinfo=datetime.timezone.utc,
     )
     try:
-        raw = pne._fetch_all_feeds(ticker, company_name, start_dt)
+        raw = pne.fetch_all_feeds_relevance_filtered(ticker, company_name, start_dt, log=log)
     except Exception:
         raw = []
 

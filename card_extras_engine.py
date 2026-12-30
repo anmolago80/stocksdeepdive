@@ -87,6 +87,38 @@ any existing card, scoring, scheduler, or Deep Dive code. It is
 called ONLY from the new owner-only "Card extras check" admin panel
 (app.py, Code verification -> Feature tests) and from card_extras_
 store.py's own persistence of that panel's last full-check run.
+
+TASK 127 PART D (Director-directed, 30 Dec 2026) - 5 fixes to the
+above, from the owner's own 226-company export:
+  D1. Missing inventory (software/services companies - ADBE/NOW/UBER/
+      INTU/PEGA et al.) is no longer "not measurable": treated as 0
+      for every fiscal year when net PP&E/receivables/payables ARE all
+      present, tracked via `inventory_reported` - a missing net PP&E/
+      receivables/payables still is.
+  D2. A figure (main or either half) computed off revenue growth under
+      10% is "Not measurable - sales barely grew" rather than an
+      absurd cents/$1 or payback-years number - a tiny denominator
+      (MGX.AX/GWA.AX/PBYI/NCK.AX/KGN.AX/TDW/PNR) was the whole cause;
+      payback cascades the same way it already does for every other
+      "capital to grow isn't measurable" path.
+  D3. _fixed_costs_label()'s own display mapping (cyclical_gems_
+      engine.check_operating_leverage() itself untouched): a NEGATIVE
+      incremental margin is its own "Profit fell as sales rose" band,
+      never "Low".
+  D4. check_insider_activity()'s US/Form-4 path now separates
+      directors/officers (the main direction/count/value) from a
+      reporting owner who is ONLY a 10% holder (BLKB/SLDE/ACT) -
+      insider_store.py's new is_ten_percent_owner column, populated by
+      insider_engine.py's _parse_form4() reading Form 4's own
+      reportingOwnerRelationship flags; surfaced as a separate `ten_
+      percent_holder` dict, never folded into the main figure. ASX
+      Appendix 3Y is unaffected (already directors-only by definition).
+  D5. A US-listed foreign private issuer (ABEV/BBVA/GSK/NVO/INFY et
+      al. - 20-F filers, no Form 3/4/5 obligation) gets NO insider
+      line at all (None, like an unsupported market), detected via
+      _is_foreign_private_issuer() - the SAME listing-currency-USD/
+      statement-currency-not-USD signal auto_compounder_engine.
+      _adr_share_factor() already uses to detect a US-listed ADR.
 """
 import datetime
 from datetime import timedelta, timezone
@@ -104,6 +136,13 @@ INSIDER_WINDOW_DAYS = 90
 FIXED_COSTS_HIGH = "High"
 FIXED_COSTS_MEDIUM = "Medium"
 FIXED_COSTS_LOW = "Low"
+# TASK 127 PART D3 (Director-directed, 30 Dec 2026): a NEGATIVE
+# incremental margin (profit fell between the low- and high-revenue
+# year, even though revenue itself rose) is its own red band, never
+# "Low" - "Low" means profit still rose, just by a small amount per
+# extra $1 of sales. check_operating_leverage() itself (cyclical_gems_
+# engine.py) is unchanged; this is a display-mapping-only fix.
+FIXED_COSTS_PROFIT_FELL = "Profit fell as sales rose"
 FIXED_COSTS_NOT_MEASURABLE = "Not measurable"
 
 CAPITAL_VERY_LOW = "Very low"
@@ -130,6 +169,15 @@ _CAPITAL_BAND_ORDER = {CAPITAL_VERY_LOW: 0, CAPITAL_LOW: 1, CAPITAL_MEDIUM: 2, C
 
 CAPITAL_TO_GROW_LOOKBACK_YEARS = 5
 CAPITAL_TO_GROW_MIN_YEARS_APART = 3
+# TASK 127 PART D2 (Director-directed, 30 Dec 2026): a figure (the main
+# capital-to-grow cents/$1, or either half) computed off a revenue
+# change smaller than this fraction of the starting year's revenue is
+# "Not measurable - sales barely grew" rather than a real number - a
+# tiny denominator (e.g. MGX.AX/GWA.AX/PBYI/NCK.AX/KGN.AX/TDW/PNR, all
+# live cases the Director named) turns an ordinary-sized NTA change
+# into an absurd cents/$1 or payback-years figure despite there being
+# no real "extra $1 of sales" to measure against.
+CAPITAL_TO_GROW_MIN_REVENUE_GROWTH_PCT = 0.10
 # Acquisitions-distort-the-numbers flag: goodwill+intangibles growth
 # exceeding this fraction of the revenue increase over the same period.
 CAPITAL_ACQUISITION_GOODWILL_PCT_OF_REVENUE_DELTA = 0.20
@@ -173,25 +221,110 @@ def _market_for_ticker(ticker):
     return None
 
 
-def check_insider_activity(ticker, market=None):
+def _is_foreign_private_issuer(ticker, info):
+    """TASK 127 PART D5 (Director-directed, 30 Dec 2026) - True for a
+    US-listed (no exchange-suffix) ticker whose LISTING currency is
+    USD but whose STATEMENTS are reported in a different, non-USD
+    currency: the exact same currency-mismatch signal auto_compounder_
+    engine._adr_share_factor() already uses to detect a US-listed ADR
+    (see that function's own docstring) - reused here for its
+    DETECTION condition only, without any of its own share-ratio/
+    fx_decision refinements (Stage 1 only needs to know THAT the
+    statements are foreign, never to correct a share count with it). A
+    foreign private issuer (20-F filer) has no Form 3/4/5 Section 16
+    insider-disclosure obligation, unlike a US domestic filer - showing
+    "None" there (as a bare absence-of-filings read would) misreads a
+    structural non-disclosure as "checked, found nothing". Matches
+    every one of the Director's own named examples (ABEV/BRL, BBVA/
+    EUR, GSK/GBP, NVO/DKK, INFY/INR) - a genuine US domestic filer's
+    own financialCurrency is always USD, so this never fires for one,
+    whatever else its info looks like."""
+    if not ticker or "." in ticker or not info:
+        return False
+    currency = (info.get("currency") or "").upper()
+    fin_currency = (info.get("financialCurrency") or "").upper()
+    return currency == "USD" and bool(fin_currency) and fin_currency != "USD"
+
+
+def _summarize_insider_rows(rows, source_label):
+    """{"direction", "count", "total_value", "most_recent_date",
+    "source"} for a (possibly empty) list of qualifying filing rows -
+    shared by check_insider_activity()'s own main directors/officers
+    aggregate and its separate 10%-holder-only aggregate (TASK 127
+    PART D4), so the two can never compute "count"/"total_value"/
+    direction two different ways."""
+    if not rows:
+        return {"direction": "None", "count": 0, "total_value": 0.0,
+                "most_recent_date": None, "source": source_label}
+    has_buy = any(r["action"] == "BUY" for r in rows)
+    has_sell = any(r["action"] == "SELL" for r in rows)
+    if has_buy and has_sell:
+        direction = "Mixed"
+    elif has_buy:
+        direction = "Buying"
+    else:
+        direction = "Selling"
+    total_value = 0.0
+    for r in rows:
+        if r.get("quantity") is not None and r.get("price") is not None:
+            v = r["quantity"] * r["price"]
+            total_value += v if r["action"] == "BUY" else -v
+    persons = {r["person"] for r in rows if r.get("person")}
+    count = len(persons) if persons else len(rows)
+    most_recent_date = max(r["filed_at"][:10] for r in rows)
+    return {
+        "direction": direction, "count": count,
+        "total_value": round(total_value, 2),
+        "most_recent_date": most_recent_date, "source": source_label,
+    }
+
+
+def check_insider_activity(ticker, market=None, info=None, bundle=None):
     """{"direction": "Buying"/"Selling"/"Mixed"/"None", "count": int,
-    "total_value": float, "most_recent_date": str|None, "source": str}
-    for a market _market_for_ticker() (or the caller's own already-
-    known `market`) positively identifies as ASX or US - None for
-    every other market (show nothing, never guess). `count` is the
-    number of DISTINCT insiders who filed within the window (falling
-    back to the number of qualifying filings when `person` wasn't
-    parseable on any of them); `total_value` is net BUY value minus
-    SELL value, in the ticker's own reporting currency (same
-    convention as insider_store.net_insider_value_12m())."""
+    "total_value": float, "most_recent_date": str|None, "source": str,
+    "ten_percent_holder": dict|None} for a market _market_for_ticker()
+    (or the caller's own already-known `market`) positively identifies
+    as ASX or US - None for every other market, AND for a US ticker
+    _is_foreign_private_issuer() identifies as a 20-F filer (show
+    nothing, never guess). `count` is the number of DISTINCT insiders
+    who filed within the window (falling back to the number of
+    qualifying filings when `person` wasn't parseable on any of them);
+    `total_value` is net BUY value minus SELL value, in the ticker's
+    own reporting currency (same convention as insider_store.net_
+    insider_value_12m()).
+
+    TASK 127 PART D4 (Director-directed, 30 Dec 2026): the main
+    direction/count/value above covers ONLY directors and officers
+    (US Form 4's own reportingOwnerRelationship flags, parsed by
+    insider_engine.py's _parse_form4() - see insider_store.py's own
+    is_ten_percent_owner column comment) - a reporting owner who is
+    ONLY a 10% holder (never also a director/officer) is excluded from
+    it and surfaced instead as `ten_percent_holder`, a _summarize_
+    insider_rows()-shaped dict or None when there were none, so a
+    passive index fund's trade (BLKB/SLDE/ACT, the Director's own live
+    cases) never inflates the main company-insider figure. Every ASX
+    3Y filing is already a director disclosure by definition (this
+    module's own docstring), so `ten_percent_holder` is always None
+    for market == "ASX" - the is_ten_percent_owner column is US/Form-4
+    only, set by insider_engine.py's own parser."""
     market = market or _market_for_ticker(ticker)
     if market not in ("ASX", "US"):
         return None
+    if market == "US":
+        if info is None:
+            try:
+                b = bundle if bundle is not None else fundamentals_data.get_bundle(ticker)
+                info = b.get("info") or {}
+            except Exception:
+                info = {}
+        if _is_foreign_private_issuer(ticker, info):
+            return None
     rows = insider_store.filings_for(ticker, months=4)
     cutoff = (datetime.datetime.now(timezone.utc) - timedelta(days=INSIDER_WINDOW_DAYS)).strftime("%Y-%m-%d")
     source_label = "ASX Appendix 3Y" if market == "ASX" else "US SEC Form 4"
 
     qualifying = []
+    ten_pct_only = []
     for r in rows:
         if r.get("filed_at") is None or r["filed_at"][:10] < cutoff:
             continue
@@ -201,36 +334,15 @@ def check_insider_activity(ticker, market=None):
             continue
         if r.get("action") not in ("BUY", "SELL"):
             continue
+        if market == "US" and r.get("is_ten_percent_owner"):
+            ten_pct_only.append(r)
+            continue
         qualifying.append(r)
 
-    if not qualifying:
-        return {"direction": "None", "count": 0, "total_value": 0.0,
-                "most_recent_date": None, "source": source_label}
-
-    has_buy = any(r["action"] == "BUY" for r in qualifying)
-    has_sell = any(r["action"] == "SELL" for r in qualifying)
-    if has_buy and has_sell:
-        direction = "Mixed"
-    elif has_buy:
-        direction = "Buying"
-    else:
-        direction = "Selling"
-
-    total_value = 0.0
-    for r in qualifying:
-        if r.get("quantity") is not None and r.get("price") is not None:
-            v = r["quantity"] * r["price"]
-            total_value += v if r["action"] == "BUY" else -v
-
-    persons = {r["person"] for r in qualifying if r.get("person")}
-    count = len(persons) if persons else len(qualifying)
-    most_recent_date = max(r["filed_at"][:10] for r in qualifying)
-
-    return {
-        "direction": direction, "count": count,
-        "total_value": round(total_value, 2),
-        "most_recent_date": most_recent_date, "source": source_label,
-    }
+    result = _summarize_insider_rows(qualifying, source_label)
+    result["ten_percent_holder"] = (
+        _summarize_insider_rows(ten_pct_only, source_label) if ten_pct_only else None)
+    return result
 
 
 def _fixed_costs_label(result):
@@ -248,6 +360,10 @@ def _fixed_costs_label(result):
             f"High fixed costs - each extra $1 of sales added "
             f"~{incr:.0f}c of profit")
     incr = result["incremental_operating_margin_pct"]
+    if incr < 0:
+        return FIXED_COSTS_PROFIT_FELL, (
+            f"Profit fell as sales rose - each extra $1 of sales "
+            f"REDUCED profit by ~{abs(incr):.0f}c")
     if incr >= 15:
         return FIXED_COSTS_MEDIUM, (
             f"Medium fixed costs - each extra $1 of sales added "
@@ -367,6 +483,7 @@ def _cascaded_not_measurable_extras(capital_reason):
         "payback": _cascaded_not_measurable_payback(capital_reason),
         "growth": {"flag": False, "evidence": None},
         "cip_reported": False,
+        "inventory_reported": False,
     }
 
 
@@ -484,8 +601,19 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
             _series_by_date_any(cashflow, _DEPRECIATION_CASHFLOW_CANDIDATES) if cashflow is not None else {}
         )
 
+        # TASK 127 PART D1 (Director-directed, 30 Dec 2026): a company
+        # that reports no inventory AT ALL (software/service companies
+        # such as ADBE/NOW/UBER/INTU/PEGA, per the Director's own 226-
+        # company export) is not "not measurable" for lacking one -
+        # inventory becomes 0 for every fiscal year, same treatment as
+        # a missing construction-in-progress row above, tracked
+        # separately via `inventory_reported`. Net PP&E/receivables/
+        # payables are still REQUIRED - a company missing any of those
+        # three stays not measurable, unchanged.
+        inventory_reported = bool(inventory_by_date)
+
         for name, series in (
-            ("net PP&E", net_ppe_by_date), ("inventory", inventory_by_date),
+            ("net PP&E", net_ppe_by_date),
             ("accounts receivable", ar_by_date), ("accounts payable", ap_by_date),
         ):
             if not series:
@@ -495,13 +623,15 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
 
         common_dates = sorted(
             d for d in revenue_by_date
-            if d in net_ppe_by_date and d in inventory_by_date and d in ar_by_date and d in ap_by_date
+            if d in net_ppe_by_date and d in ar_by_date and d in ap_by_date
+            and (not inventory_reported or d in inventory_by_date)
             and revenue_by_date[d] is not None and net_ppe_by_date[d] is not None
-            and inventory_by_date[d] is not None and ar_by_date[d] is not None and ap_by_date[d] is not None
+            and (not inventory_reported or inventory_by_date[d] is not None)
+            and ar_by_date[d] is not None and ap_by_date[d] is not None
         )
         common_dates = common_dates[-CAPITAL_TO_GROW_LOOKBACK_YEARS:]
         if len(common_dates) < 2:
-            _reason = "Not measurable - fewer than 2 fiscal years on file with all 4 balance-sheet items"
+            _reason = "Not measurable - fewer than 2 fiscal years on file with all required balance-sheet items"
             return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
                     **_cascaded_not_measurable_extras(_reason)}
 
@@ -509,8 +639,14 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
             v = cip_by_date.get(d)
             return v if v is not None else 0.0
 
+        def inventory(d):
+            if not inventory_reported:
+                return 0.0
+            v = inventory_by_date.get(d)
+            return v if v is not None else 0.0
+
         def nta(d):
-            return net_ppe_by_date[d] - cip(d) + inventory_by_date[d] + ar_by_date[d] - ap_by_date[d]
+            return net_ppe_by_date[d] - cip(d) + inventory(d) + ar_by_date[d] - ap_by_date[d]
 
         earliest, latest = common_dates[0], common_dates[-1]
         if (latest.year - earliest.year) < CAPITAL_TO_GROW_MIN_YEARS_APART:
@@ -520,8 +656,17 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
                     **_cascaded_not_measurable_extras(_reason)}
 
         rev_earliest, rev_latest = revenue_by_date[earliest], revenue_by_date[latest]
-        if rev_latest <= rev_earliest:
-            _reason = "Not measurable - revenue flat or down"
+        # TASK 127 PART D2 (Director-directed, 30 Dec 2026): a tiny
+        # revenue change is a tiny denominator, which turns an
+        # ordinary-sized NTA change into an absurd cents/$1 figure
+        # (MGX.AX/GWA.AX/PBYI/NCK.AX/KGN.AX/TDW, all live cases the
+        # Director named) - revenue growth under 10% of the starting
+        # year is "Not measurable - sales barely grew", not a number,
+        # whatever its own sign. This replaces the old "revenue flat or
+        # down" check entirely - growth under 10% already covers flat
+        # (0%) and down (negative) as its own subset.
+        if rev_earliest <= 0 or (rev_latest - rev_earliest) < CAPITAL_TO_GROW_MIN_REVENUE_GROWTH_PCT * rev_earliest:
+            _reason = "Not measurable - sales barely grew"
             return {"band": CAPITAL_NOT_MEASURABLE, "reason": _reason,
                     **_cascaded_not_measurable_extras(_reason)}
 
@@ -530,14 +675,20 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
         released_capital = main_cents < 0
         band = CAPITAL_VERY_LOW if released_capital else _capital_band_for_cents(main_cents)
         reason = _capital_to_grow_reason(band, main_cents, released_capital)
+        if not inventory_reported:
+            reason += " - no inventory reported"
 
         mid_index = len(common_dates) // 2
         middle = common_dates[mid_index]
 
         def half_cents(d_from, d_to):
-            if revenue_by_date[d_to] <= revenue_by_date[d_from]:
+            # TASK 127 PART D2: a half whose own revenue grew less than
+            # 10% shows "n/a" (None), same reasoning as the main figure
+            # above - never a figure computed off a near-zero denominator.
+            rev_from, rev_to = revenue_by_date[d_from], revenue_by_date[d_to]
+            if rev_from <= 0 or (rev_to - rev_from) < CAPITAL_TO_GROW_MIN_REVENUE_GROWTH_PCT * rev_from:
                 return None
-            return ((nta(d_to) - nta(d_from)) / (revenue_by_date[d_to] - revenue_by_date[d_from])) * 100
+            return ((nta(d_to) - nta(d_from)) / (rev_to - rev_from)) * 100
 
         first_half_cents = half_cents(earliest, middle) if middle != earliest else None
         second_half_cents = half_cents(middle, latest) if middle != latest else None
@@ -592,7 +743,8 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
         years = [
             {"date": d.isoformat(), "revenue": revenue_by_date[d],
              "operating_profit": operating_income_by_date.get(d), "net_ppe": net_ppe_by_date[d],
-             "construction_in_progress": cip_by_date.get(d), "inventory": inventory_by_date[d],
+             "construction_in_progress": cip_by_date.get(d),
+             "inventory": inventory_by_date.get(d) if inventory_reported else 0.0,
              "accounts_receivable": ar_by_date[d], "accounts_payable": ap_by_date[d], "nta": nta(d),
              "capex": capex_by_date.get(d), "depreciation": dep_by_date.get(d)}
             for d in common_dates
@@ -604,6 +756,7 @@ def check_capital_to_grow(ticker, as_of_date=None, bundle=None):
             "second_half_cents": round(second_half_cents, 1) if second_half_cents is not None else None,
             "trend": trend, "acquisitions": acquisitions, "years": years, "payback": payback,
             "growth": {"flag": growth_flag, "evidence": growth_evidence}, "cip_reported": cip_reported,
+            "inventory_reported": inventory_reported,
         }
     except Exception as e:
         _reason = f"Not measurable - error: {e}"
@@ -621,7 +774,7 @@ def check_company(ticker, market=None, as_of_date=None, bundle=None):
     raises - a bad ticker must never abort the admin panel's own
     full-roster loop)."""
     try:
-        insider = check_insider_activity(ticker, market=market)
+        insider = check_insider_activity(ticker, market=market, bundle=bundle)
     except Exception as e:
         insider = None
         insider_error = str(e)
@@ -679,10 +832,16 @@ def run_full_check(log=print):
     card_extras_store.clear_all()
     counts = {
         "total": len(roster), "insider_found": 0, "insider_not_applicable": 0,
+        # TASK 127 PART D4/D5 (Director-directed, 30 Dec 2026).
+        "insider_ten_percent_holder_only": 0,
         "fixed_costs_measurable": 0, "fixed_costs_not_measurable": 0,
+        # TASK 127 PART D3.
+        "fixed_costs_profit_fell": 0,
         "capital_very_low": 0, "capital_low": 0, "capital_medium": 0, "capital_high": 0,
         "capital_not_measurable": 0, "capital_getting_heavier": 0, "capital_getting_lighter": 0,
         "capital_acquisitions": 0,
+        # TASK 127 PART D1.
+        "capital_inventory_not_reported": 0,
         "payback_very_fast": 0, "payback_fast": 0, "payback_moderate": 0, "payback_slow": 0,
         "payback_poor": 0, "payback_not_paying_back": 0, "payback_too_early": 0,
         "payback_not_measurable": 0,
@@ -710,12 +869,17 @@ def run_full_check(log=print):
             counts["errors"] += 1
         if result["insider"] is None:
             counts["insider_not_applicable"] += 1
-        elif result["insider"]["direction"] != "None":
-            counts["insider_found"] += 1
+        else:
+            if result["insider"]["direction"] != "None":
+                counts["insider_found"] += 1
+            if result["insider"].get("ten_percent_holder"):
+                counts["insider_ten_percent_holder_only"] += 1
         if result["fixed_costs"]["label"] == FIXED_COSTS_NOT_MEASURABLE:
             counts["fixed_costs_not_measurable"] += 1
         else:
             counts["fixed_costs_measurable"] += 1
+            if result["fixed_costs"]["label"] == FIXED_COSTS_PROFIT_FELL:
+                counts["fixed_costs_profit_fell"] += 1
         ctg = result["capital_to_grow"]
         if ctg["band"] == CAPITAL_NOT_MEASURABLE:
             counts["capital_not_measurable"] += 1
@@ -727,6 +891,8 @@ def run_full_check(log=print):
                 counts["capital_getting_lighter"] += 1
             if ctg.get("acquisitions"):
                 counts["capital_acquisitions"] += 1
+            if not ctg.get("inventory_reported"):
+                counts["capital_inventory_not_reported"] += 1
         payback = ctg.get("payback") or {}
         if payback.get("band") == PAYBACK_NOT_MEASURABLE:
             counts["payback_not_measurable"] += 1

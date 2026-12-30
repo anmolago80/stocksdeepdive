@@ -517,7 +517,13 @@ check("[19b] ...but keeps an older, already-public fiscal year",
       "2022-12-31" in [c for c in _trunc["income"].columns])
 
 # fetch_company_headlines() with as_of never returns a headline dated after as_of.
-with mock.patch("portfolio_news_engine._fetch_all_feeds", return_value=[
+# TASK 127 PART B (Director-directed, 30 Dec 2026): fetch_company_
+# headlines() now calls portfolio_news_engine.fetch_all_feeds_
+# relevance_filtered() (the "<ROOT> stock" query + a title-relevance
+# filter), never the plain _fetch_all_feeds() - a real, deliberate
+# call-site change (see that function's own docstring), not a
+# regression; mocking the NEW name here is the update this calls for.
+with mock.patch("portfolio_news_engine.fetch_all_feeds_relevance_filtered", return_value=[
     {"title": "Old news", "published": datetime.datetime(2023, 6, 1, tzinfo=datetime.timezone.utc), "link": "x"},
     {"title": "Future news", "published": datetime.datetime(2023, 7, 1, tzinfo=datetime.timezone.utc), "link": "y"},
 ]):

@@ -527,6 +527,74 @@ def _fetch_all_feeds(ticker, name, start_dt, end_dt=None):
 
 
 # --------------------------------------------------------------------------- #
+# TASK 127 PART B (Director-directed, owner-approved, 30 Dec 2026) - a root
+# cause confirmed by the owner's own live cyclical_gems VALE test: _queries()
+# above searches the bare ticker root ("VALE") as its own, second query -
+# when that root happens to be a common word (a surname, a place name, a
+# sports club), it pulls in every unrelated story that merely contains it.
+# _NON_DISTINCTIVE_WORDS already excludes OBVIOUS English words (TASK 1b's
+# own "GOLD" fix), but can never enumerate every real-world name collision
+# ("VALE" isn't an English word, so it was never on that list, and never
+# could be without the list growing unboundedly).
+#
+# Fix, for cyclical_gems_ai_engine.py and temp_setback_v2_ai_engine.py's own
+# headline fetch ONLY - _fetch_all_feeds()/_queries() above are UNCHANGED,
+# so the portfolio news page (and V1's own temp_setback_ai_engine.py, which
+# never called _queries() to begin with) are completely untouched:
+#   1. The bare-ticker-root query becomes "<ROOT> stock" - never the bare
+#      root alone - biasing the search itself toward financial content.
+#   2. Every result (however it was found) is passed through relevant_
+#      headlines() below - a second, independent filter requiring the
+#      headline's own TITLE to mention the company's own distinctive name
+#      word(s) or the ticker root - reusing _is_relevant() (the SAME
+#      relevance check the portfolio page's own severity classifier
+#      already uses) rather than re-deriving the logic a second time.
+# Never drops a ticker to zero - this returns whatever survives (possibly
+# an empty list); each caller's own "never drop a ticker" handling is
+# unchanged by this filter.
+# --------------------------------------------------------------------------- #
+
+def _queries_for_relevance_filtered_fetch(name, ticker):
+    """Same shape as _queries() but the bare ticker root query becomes
+    "<ROOT> stock" - never the bare root alone."""
+    qs = []
+    if name:
+        qs.append(name)
+    root = ticker.split(".")[0]
+    if root and root.upper() not in {q.upper() for q in qs}:
+        qs.append(f"{root} stock")
+    return qs
+
+
+def relevant_headlines(items, name, ticker):
+    """Drops any item whose own TITLE mentions neither the company
+    name's distinctive word(s) nor the ticker root - reuses _is_
+    relevant()'s own exact check (thesis_drivers=[], since neither
+    caller here has any to pass)."""
+    return [item for item in items
+            if _is_relevant(item.get("title") or "", name, ticker, [], item.get("source"))]
+
+
+def fetch_all_feeds_relevance_filtered(ticker, name, start_dt, end_dt=None, log=print):
+    """cyclical_gems_ai_engine.py/temp_setback_v2_ai_engine.py's own
+    headline fetch (regular, current-news path) - see this section's
+    own module-level comment above for the full rationale. Logs
+    "fetched X, kept Y" per call, per the Director's own "Log fetched
+    vs kept per run" instruction."""
+    end_dt = end_dt or _now()
+    region = "AU" if ticker.upper().endswith(".AX") else "US"
+    items = list(_fetch_yf_news(ticker))
+    items += _fetch_asx_announcements(ticker)
+    for q in _queries_for_relevance_filtered_fetch(name, ticker):
+        items += _fetch_gdelt(q, start_dt, end_dt, max_records=150)
+        items += _fetch_google_news(q, region=region)
+        items += _fetch_newsapi(q, from_dt=start_dt)
+    kept = relevant_headlines(items, name, ticker)
+    log(f"[portfolio_news_engine] {name or ticker}: headlines fetched {len(items)}, kept {len(kept)}")
+    return kept
+
+
+# --------------------------------------------------------------------------- #
 # TASK 122 (Director-directed, urgent, 27 Dec 2026) Part A - a NEW, additive
 # headline-fetch orchestration used by temp_setback_ai_engine.py and
 # industries_ai_engine.py ONLY (see each module's own fast_headlines() call
@@ -799,7 +867,13 @@ SEVERITY_DEFS = [
      "raises.", "Adds a little back when thesis-relevant."),
 ]
 _NAME_STOPWORDS = {"the", "ltd", "limited", "inc", "corp", "corporation",
-                    "group", "holdings", "company", "co", "plc"}
+                    "group", "holdings", "company", "co", "plc",
+                    # TASK 127 PART B (Director-directed, 30 Dec 2026):
+                    # "S.A." (the legal suffix, e.g. "Vale S.A.") - the
+                    # Director's own exact list of legal suffixes to
+                    # strip ("S.A./Ltd/Inc/plc/Group") was missing only
+                    # this one; the rest were already here.
+                    "s.a"}
 
 # 1b fix: fund/company boilerplate AND plain-English common words - neither
 # can be used on their own to establish relevance, and neither is used as a
