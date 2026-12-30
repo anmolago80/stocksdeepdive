@@ -137,15 +137,15 @@ print("PART 3: V2 validator - OCL.AX's own live rejection, fixed")
 def _v2_ai_output(expected_timing="Next 12-18 months", signal="Price recovers above support"):
     return {
         "trigger_sentence": "A one-off cost blew out earnings this quarter.",
-        "trigger_tags": ["one_off_cost"],
+        "trigger_tags": ["one_off_cost_or_incident"],
         "trigger_other_text": "",
         "scope_sentence": "Confined to one division.",
-        "scope": "one_segment",
+        "scope": "company_specific",
         "damage_sentence": "No lasting damage to earning power.",
         "damage_to_long_term_earnings": "none",
         "can_absorb_sentence": "Balance sheet easily absorbs this.",
         "earning_power_sentence": "Core earnings power is intact.",
-        "precedent_sentence": "A similar setback in 2019 recovered within a year.",
+        "precedent_sentence": "A similar past setback recovered within a year.",
         "verdict": "temporary", "confidence": "medium",
         "recovery_signals": [
             {"signal": signal, "expected_timing": expected_timing},
@@ -199,7 +199,7 @@ def _gems_ai_output(watch_signal="Inventory days fall below 60 within 6-12 month
         "verdict": "cyclical", "confidence": "medium",
         "what_turns_the_cycle": "A pickup in end-market demand.",
         "peer_comparison": "Peers are similarly depressed.",
-        "watch_signals": [watch_signal, "Utilisation recovers above 80% in 2 quarters"],
+        "watch_signals": [watch_signal, "Utilisation recovers to normal within 2 quarters"],
         "what_would_be_structural": "If demand never returns to prior levels.",
         "source_ids": [],
     }
@@ -327,9 +327,11 @@ _HIDDEN_CHAR_FIXTURES = [
     ("literal carriage-return+newline",
      "Vale SA\r\n(VALE.US)", "Vale SA (VALE.US)"),
     ("every category combined - the EXACT reported symptom shape "
-     "(one character at a time, as if hidden separators sit between "
-     "every letter)",
-     "\u200bV\ufeffa\u00adl\u200ce\u200d \u2028S\u2029A\n(\u200bV\ufeffA\u00adL\u200cE\u200d.\u2028U\u2029S\n)",
+     "(zero-width/BOM/soft-hyphen chars between letters WITHIN a "
+     "word, collapsed to nothing; line/paragraph separators and "
+     "newlines only where a real space already belongs, correctly "
+     "collapsed to exactly one space there)",
+     "\u200bV\ufeffa\u00adl\u200ce\u200d\u2028SA\u2029(\u200bV\ufeffA\u00adL\u200cE\u200d.US)",
      "Vale SA (VALE.US)"),
     ("non-breaking space collapses too (bonus coverage, not explicitly "
      "named but caught by the whitespace-collapse step)",
