@@ -658,6 +658,16 @@ def _cfg():
         # whose window finishes today.
         "signal_cohort_hour": int(os.environ.get("SIGNAL_COHORT_UTC_HOUR", "4")),
 
+        # TASK 121D (Director-directed, owner-approved, 30 Dec 2026) -
+        # the Signal scorecard's own nightly update (new-position
+        # capture, price/membership refresh, index-price copy). SAME
+        # hour as signal_record_hour (03:00 UTC default), not +1 like
+        # signal_cohort_hour - this job is called immediately AFTER
+        # _run_signal_record_job_if_due() in _loop()'s own sequence,
+        # so it always sees tonight's freshly-written signal_record
+        # rows on the SAME tick that writes them, never a night late.
+        "signal_scorecard_hour": int(os.environ.get("SIGNAL_SCORECARD_UTC_HOUR", "3")),
+
         # TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec
         # 2026) - nightly safety-net re-run of the insider 10%-holder
         # backfill (insider_engine.run_full_backfill_ten_percent_owner_
@@ -3564,6 +3574,47 @@ def _run_signal_cohort_job_if_due(state, now, cfg, log, log_error=None):
         _release_job_lock("signal_cohort")
 
 
+def _run_signal_scorecard_job_if_due(state, now, cfg, log, log_error=None):
+    """TASK 121D (Director-directed, owner-approved, 30 Dec 2026) - the
+    Signal scorecard's own nightly update: own hour (signal_scorecard_
+    hour), own lock ("signal_scorecard"), own wall-clock-daily attempts
+    cap, EXACT same restart-safe shape as _run_signal_record_job_if_
+    due()/_run_signal_cohort_job_if_due() above (last_signal_scorecard_
+    date set ONLY after the job returns without raising)."""
+    log_error = log_error or log
+    today = now.strftime("%Y-%m-%d")
+    if (now.hour < cfg["signal_scorecard_hour"]) or (state.get("last_signal_scorecard_date") == today):
+        return
+    _ssc_attempts = state.get("signal_scorecard_attempts", {})
+    _n_ssc_today = _ssc_attempts.get(today, 0)
+    if _n_ssc_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Signal scorecard job for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
+    if not _acquire_job_lock("signal_scorecard", log):
+        log("[scheduler] Signal scorecard job skipped - another process already holds the lock")
+        return
+    try:
+        state = _load_state()
+        state["signal_scorecard_attempts"] = {today: _n_ssc_today + 1}
+        _save_state(state)
+        _mark_job_started("signal_scorecard", today, datetime.now(timezone.utc))
+        log(f"[scheduler] Signal scorecard job due for {today} "
+            f"[attempt {_n_ssc_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
+        import signal_scorecard_job
+        _record_job("signal_scorecard", log,
+                    lambda lg: signal_scorecard_job.run_nightly_scorecard_update(today, log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_signal_scorecard_date"] = today
+        _save_state(state)
+        _clear_job_started("signal_scorecard")
+    except Exception as e:
+        log_error(f"[scheduler] Signal scorecard job failed: {e}")
+    finally:
+        _release_job_lock("signal_scorecard")
+
+
 def _run_insider_backfill_job_if_due(state, now, cfg, log, log_error=None):
     """TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec 2026)
     - nightly safety-net re-run of insider_engine.run_full_backfill_
@@ -3832,6 +3883,9 @@ _INTERRUPTIBLE_JOB_NAMES = (
     # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
     # same shape, own job.
     "signal_cohort",
+    # TASK 121D (Director-directed, owner-approved, 30 Dec 2026): the
+    # Signal scorecard's own nightly update - same shape, own job.
+    "signal_scorecard",
     # TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec
     # 2026): nightly safety-net insider backfill - same wall-clock-
     # daily attempts-cap shape as "signal_record"/"signal_cohort"
@@ -3920,6 +3974,9 @@ _INTERRUPTED_JOB_ATTEMPTS_KEY = {
     # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
     # same shape, own job.
     "signal_cohort": "signal_cohort_attempts",
+    # TASK 121D (Director-directed, owner-approved, 30 Dec 2026): same
+    # shape, own job.
+    "signal_scorecard": "signal_scorecard_attempts",
     # TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec
     # 2026): same shape, own job.
     "insider_backfill": "insider_backfill_attempts",
@@ -3964,6 +4021,9 @@ def _interrupted_job_next_run_hour_minute(job_name, cfg):
         # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
         # same shape as "signal_record" above.
         "signal_cohort": (cfg["signal_cohort_hour"], 0),
+        # TASK 121D (Director-directed, owner-approved, 30 Dec 2026):
+        # same shape as "signal_record" above.
+        "signal_scorecard": (cfg["signal_scorecard_hour"], 0),
         # TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec
         # 2026): same shape as "signal_record" above.
         "insider_backfill": (cfg["insider_backfill_hour"], 0),
@@ -6481,6 +6541,14 @@ def _loop(log):
                 # docstring for the attempts-cap/safe-marking-order
                 # shape (identical to _run_commodities_job_if_due()).
                 _run_signal_record_job_if_due(state, now, cfg, log, log_error=_log_error)
+
+                # TASK 121D (Director-directed, owner-approved, 30 Dec
+                # 2026): the Signal scorecard's own nightly update -
+                # called RIGHT AFTER signal_record above (same hour,
+                # same tick) so it always reads tonight's freshly-
+                # written signal_record rows, own lock, same restart-
+                # safe shape.
+                _run_signal_scorecard_job_if_due(state, now, cfg, log, log_error=_log_error)
 
                 # TASK 121A2 (Director-directed, urgent, 27 Dec 2026,
                 # PART A4): monthly cohort results - own hour (1h

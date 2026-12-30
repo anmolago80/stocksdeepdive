@@ -91,6 +91,7 @@ import commodities_render
 import commodities_store
 import industries_config
 import industries_render
+import signal_scorecard_render
 import industries_store
 import estimate_revision_render
 import temp_setback_render
@@ -4296,6 +4297,17 @@ def _render_app_nav_items(lang, current=None, key_prefix="nav", layout="row"):
             ("industries", "\U0001F3ED", i18n.t("nav.industries", lang),
              i18n.t("nav.more_industries_desc", lang), "/industries")
         )
+    # TASK 121D (Director-directed, owner-approved, 30 Dec 2026):
+    # owner-only until SIGNAL_SCORECARD_PUBLIC is set - same gate
+    # shape as Commodities/Industries above. Plain text, not an i18n
+    # key, since this page is owner-only by default and EN-only (no
+    # Spanish copy requested in the spec).
+    if (signal_scorecard_render.SIGNAL_SCORECARD_PUBLIC
+            or ai_gate.is_owner(paywall_engine.current_user_email())):
+        _more_items.append(
+            ("signal_scorecard", "\U0001F4CA", "Signal scorecard",
+             "Buy-and-hold track record of Top 200 shortlisting", "/signal-scorecard")
+        )
     # 3rd Amendment to Part 5: order is Results Calendar, Track record,
     # Methodology, About (the amendment's own verbatim order - was
     # Calendar/Methodology/About with Track record tacked on separately).
@@ -4596,6 +4608,14 @@ def _render_mobile_bottom_nav(lang, current=None):
         _sheet_items.append(
             ("industries", "\U0001F3ED", i18n.t("nav.industries", lang),
              i18n.t("nav.more_industries_desc", lang), "/industries")
+        )
+    # TASK 121D (Director-directed, owner-approved, 30 Dec 2026): same
+    # SIGNAL_SCORECARD_PUBLIC/owner gate as the desktop "More" entry.
+    if (signal_scorecard_render.SIGNAL_SCORECARD_PUBLIC
+            or ai_gate.is_owner(paywall_engine.current_user_email())):
+        _sheet_items.append(
+            ("signal_scorecard", "\U0001F4CA", "Signal scorecard",
+             "Buy-and-hold track record of Top 200 shortlisting", "/signal-scorecard")
         )
     # TASK 108C (Director-directed, 24 Dec 2026): Temporary setback's
     # own standalone sheet entry removed - it is now a tab inside the
@@ -27442,6 +27462,26 @@ def page_industries():
         industries_render.render_cards_view(lang=_industries_lang)
 
 
+def page_signal_scorecard():
+    """TASK 121D (Director-directed, owner-approved, 30 Dec 2026) -
+    the Signal scorecard: owner-only until SIGNAL_SCORECARD_PUBLIC=1,
+    same gate shape as page_industries()'s own INDUSTRIES_PUBLIC
+    check. Never shown on cards or in any Top 200 tab - a standalone
+    page under "More"."""
+    _content_page_shell("\U0001F4CA Signal scorecard", current="signal_scorecard")
+    _bump_page_view("signal_scorecard")
+
+    if not signal_scorecard_render.SIGNAL_SCORECARD_PUBLIC:
+        _owner_ok = ai_gate.is_owner(paywall_engine.current_user_email())
+        if not _owner_ok:
+            st.error("This page isn't available.")
+            return
+
+    _scorecard_lang = st.session_state.get("lang", "en")
+    _as_of = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    signal_scorecard_render.render_scorecard_page(_as_of, lang=_scorecard_lang)
+
+
 def page_temporary_setback():
     """TASK 108C (Director-directed, 24 Dec 2026) - the standalone
     Temporary setback page/top-menu entry is gone; "Temporary setback"
@@ -34235,6 +34275,8 @@ _ADMIN_JOB_LABELS = {
     # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A8).
     "signal_record": "Signal record (nightly history)",
     "signal_cohort": "Signal cohort results (monthly)",
+    # TASK 121D (Director-directed, owner-approved, 30 Dec 2026).
+    "signal_scorecard": "Signal scorecard (nightly position update)",
     # TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec 2026).
     "insider_backfill": "Insider 10%-holder backfill (nightly safety net)",
 }
@@ -42585,6 +42627,12 @@ PG_COMMODITIES = st.Page(page_commodities, title="Commodities", url_path="commod
 # above - page_industries() carries its own owner-only check, unless
 # INDUSTRIES_PUBLIC is set.
 PG_INDUSTRIES = st.Page(page_industries, title="Industries", url_path="industries")
+# Signal scorecard (TASK 121D, Director-directed, owner-approved, 30
+# Dec 2026): registered like Industries above - page_signal_
+# scorecard() carries its own owner-only check, unless SIGNAL_
+# SCORECARD_PUBLIC is set.
+PG_SIGNAL_SCORECARD = st.Page(page_signal_scorecard, title="Signal scorecard",
+                              url_path="signal-scorecard")
 # Temporary setback (TASK 108C, Director-directed, 24 Dec 2026): kept
 # registered at the SAME url_path purely so an old link never 404s -
 # page_temporary_setback() does nothing but redirect into the Top 200
@@ -42619,6 +42667,7 @@ PG_ADMIN_DASHBOARD = st.Page(page_admin_dashboard, title="Admin dashboard",
 _nav = st.navigation(
     [PG_HOME, PG_DEEP_DIVE, PG_COMPARISON, PG_RESEARCH, PG_SCANNER,
      PG_RESULTS_CALENDAR, PG_PORTFOLIO, PG_TOOLS, PG_TOP100, PG_COMMODITIES, PG_INDUSTRIES,
+     PG_SIGNAL_SCORECARD,
      PG_TEMPORARY_SETBACK, PG_CURRENCY_RISK,
      PG_METHODOLOGY,
      PG_ABOUT, PG_MODEL_HISTORY, PG_PRIVACY, PG_HOW_AI_IS_USED, PG_BLOG_ADMIN,

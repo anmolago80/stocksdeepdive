@@ -109,6 +109,8 @@ _SCHEMA_MODULES = [
     ("portfolio_health_engine", "_health_runs_conn"),
     # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A1).
     ("signal_record_store", "_conn"),
+    # TASK 121D (Director-directed, owner-approved, 30 Dec 2026).
+    ("signal_scorecard_store", "_conn"),
 ]
 
 
@@ -212,6 +214,10 @@ _HISTORY_EXPECTED = {
     # A4) - the nightly signal record's own 4 tables.
     "signal_record", "signal_record_index_close",
     "signal_ex_member_tracking", "signal_cohort_result",
+    # TASK 121D (Director-directed, owner-approved, 30 Dec 2026) - the
+    # Signal scorecard's own 3 tables.
+    "signal_scorecard_position", "signal_scorecard_price",
+    "signal_scorecard_index_price",
 }
 check("BACKUP_TABLES['HISTORY'] is exactly the Director's named set",
       set(dbe.BACKUP_TABLES["HISTORY"]) == _HISTORY_EXPECTED)

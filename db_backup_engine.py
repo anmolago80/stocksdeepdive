@@ -248,6 +248,16 @@ BACKUP_TABLES = {
         # missed night can never be reconstructed after the fact).
         "signal_record", "signal_record_index_close",
         "signal_ex_member_tracking", "signal_cohort_result",
+        # TASK 121D (Director-directed, owner-approved, 30 Dec 2026) -
+        # the Signal scorecard's own position/price/index tables. Same
+        # reasoning: a position's own entry fact/signals and its daily
+        # price history are never re-derivable once signal_record's
+        # own 2-year-retained rows have aged past them (see signal_
+        # scorecard_store.py's own module docstring for the full
+        # explanation of why this is a SEPARATE table, not built on
+        # signal_record).
+        "signal_scorecard_position", "signal_scorecard_price",
+        "signal_scorecard_index_price",
     ],
     # The AI engine's own scored output - top100_scores. "prompt" (the
     # large input text sent to the model) is NULLed in the BACKUP COPY
