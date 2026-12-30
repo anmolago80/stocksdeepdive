@@ -578,6 +578,18 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # needs. No scheduling cadence, retry count, or job-selection
     # logic changed.
     "TASK 121B",
+    # TASK 129 PART D4 (Director-directed, owner-approved, 30 Dec 2026)
+    # - insider 10%-holder backfill: scheduler_engine.start() now also
+    # spawns a 2nd, independent daemon thread ("sdd-insider-backfill")
+    # right after its own "sdd-scheduler" thread, inside the SAME
+    # guarded, once-per-process block - calling insider_engine.
+    # backfill_ten_percent_owner_flags() (a one-off, idempotent SEC
+    # re-fetch for stored Form 4 rows missing the is_ten_percent_owner
+    # flag), gated by SCHEDULER_ENABLED the same way the recurring job
+    # loop already is, wrapped in its own try/except so a failure there
+    # can never affect the real scheduler thread. No existing
+    # scheduling cadence, retry count, or job-selection logic changed.
+    "TASK 129",
 ]
 
 # TASK 120 (Director-directed, 27 Dec 2026, PART A3) legitimately (and
