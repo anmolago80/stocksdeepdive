@@ -96,6 +96,8 @@ _SCHEMA_MODULES = [
     ("insurance_engine", "_conn"), ("metrics_store", "_conn"),
     ("newsletter_store", "_conn"), ("portfolio_news_engine", "_conn"),
     ("portfolio_store", "_conn"), ("portfolio_watchdog_engine", "_conn"),
+    # TASK 133 PART B6 (Director-directed, owner-approved, 31 Dec 2026).
+    ("owner_alerts_store", "_conn"),
     ("positions_store", "_conn"), ("push_store", "_conn"),
     ("quote_snapshot_store", "_conn"), ("results_store", "_conn"),
     ("rising_stars_store", "_conn"),

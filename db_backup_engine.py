@@ -225,6 +225,13 @@ BACKUP_TABLES = {
         "bill_checks", "bill_check_history",
         "typical_deal_rates",
         "portfolio_watchdog_state",
+        # TASK 133 PART B3 (Director-directed, owner-approved, 31 Dec
+        # 2026) - portfolio_watchdog_thesis_edit (portfolio_watchdog_
+        # engine.py): a user's OWN edited thesis points for one
+        # holding - never re-derivable once edited (the whole point
+        # of B3 is that it survives/overrides a compounder_data.json
+        # rebuild), same bucket as portfolio_watchdog_state above.
+        "portfolio_watchdog_thesis_edit",
     ],
     # Score/snapshot/pool/health-run HISTORY - the site's own track
     # record, real to lose, not re-fetchable the way a cache is. Sent
@@ -335,6 +342,12 @@ REBUILDABLE_TABLES = [
     # today's count to 0, allowing a few extra pushes at worst, never
     # a correctness issue.
     "dependency_check_alert_log",
+    # TASK 133 PART B6 (Director-directed, owner-approved, 31 Dec
+    # 2026) - owner_alerts_store.py's own admin-bell alert feed.
+    # Losing it just means the owner loses old alert text - never a
+    # 2nd source of truth for anything a score/ranking/Deep Dive
+    # touches, and nothing is reconstructed FROM it.
+    "owner_alerts",
     # Director fix round (28 Dec 2026) - the lazily-created "since
     # when has nothing arrived" staleness marker (is_red()'s own
     # _first_seen_at()). Losing it just resets that reference point
