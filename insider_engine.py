@@ -732,7 +732,22 @@ def backfill_ten_percent_owner_flags(limit=BACKFILL_TEN_PERCENT_MAX_PER_RUN, log
         if not link:
             continue
         parse_url = _parse_url_from_stored_link(link)
-        time.sleep(0.11)  # same SEC rate-limit pacing as refresh_sec()
+        # TASK 130 PART 1 FIX round 2 (Director-directed, owner-approved,
+        # 30 Dec 2026): slowed from 0.11s (refresh_sec()'s own pacing,
+        # left UNCHANGED there) to 0.25s - the backfill's own cross-
+        # process lock (see scheduler_engine.start()'s own call site)
+        # now stops it from racing ITSELF across processes, but it can
+        # still legitimately overlap in time with a DIFFERENT real SEC
+        # caller - the nightly insider refresh (refresh_sec(), looping
+        # over many tickers, each at its own 0.11s pacing) - since
+        # neither job holds the OTHER's lock. Two independent callers
+        # each pacing at ~9 req/s could together still exceed SEC's own
+        # <=10 req/s guidance if they overlap; slowing ONLY this
+        # backfill (never refresh_sec() itself, which every ticker's
+        # own on-demand/nightly refresh depends on staying responsive)
+        # leaves headroom for both to run at once without the backfill
+        # alone ever pushing the COMBINED rate over the limit.
+        time.sleep(0.25)
         parsed = _parse_form4(parse_url, log=log)
         if parsed.get("is_ten_percent_owner") is None:
             continue

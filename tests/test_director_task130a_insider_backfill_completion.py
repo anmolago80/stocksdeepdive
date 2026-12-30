@@ -145,15 +145,23 @@ check("[2c] ZERO network calls made - correctly short-circuits rather than "
 
 
 # ======================================================================
-# PART 3: rate limit kept - the SAME per-row SEC pacing (time.sleep(0.11))
-# still fires once per row across the WHOLE multi-batch run.
+# PART 3: rate limit kept - the SAME per-row SEC pacing still fires
+# once per row across the WHOLE multi-batch run. TASK 130 PART 1 FIX
+# round 2 (Director-directed, owner-approved, 30 Dec 2026): slowed
+# from 0.11s to 0.25s - this backfill's own cross-process lock stops
+# it racing ITSELF, but it can still legitimately overlap with the
+# nightly insider refresh (refresh_sec(), left at its own UNCHANGED
+# 0.11s pacing) since neither job holds the other's lock; slowing only
+# this backfill leaves headroom so the two together can never push the
+# COMBINED SEC request rate over its own <=10 req/s guidance.
 # ======================================================================
 print()
 print("PART 3: rate limit kept across multiple batches")
 
-check("[3a] time.sleep(0.11) called exactly once per row processed in PART 1 "
-      "(5 rows) - the SEC rate-limit pacing survives the new batching loop",
-      _sleep_calls == [0.11] * 5)
+check("[3a] time.sleep(0.25) called exactly once per row processed in PART 1 "
+      "(5 rows) - the (slowed) SEC rate-limit pacing survives the new "
+      "batching loop",
+      _sleep_calls == [0.25] * 5)
 
 
 # ======================================================================
