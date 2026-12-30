@@ -193,6 +193,9 @@ with mock.patch.object(server.research_snapshot_render, "_load_research_data",
           getattr(_resp_off, "status_code", 200) == 200)
     check("C2: wall OFF - no noindex header", "x-robots-tag" not in {
         k.lower() for k in _resp_off.headers.keys()})
+    check("C2b (TASK 121C Director fix, 28 Dec 2026): wall OFF - cache header "
+          "stays 'public, max-age=1800' (genuinely public content)",
+          _resp_off.headers.get("cache-control") == "public, max-age=1800")
 
     os.environ["SIGNIN_WALL_LIVE"] = "1"
     _resp_blocked = server.research_snapshot_page(
@@ -215,6 +218,10 @@ with mock.patch.object(server.research_snapshot_render, "_load_research_data",
           getattr(_resp_shared, "status_code", 200) == 200)
     check("C7: that response carries noindex while the wall is on",
           _resp_shared.headers.get("x-robots-tag") == "noindex")
+    check("C7b (TASK 121C Director fix, 28 Dec 2026): a share-token-"
+          "authorized response is 'private, no-store' too (personalized "
+          "by the token presented, never shared-cacheable)",
+          _resp_shared.headers.get("cache-control") == "private, no-store")
 
     _tok_other = share_link_store.create_link("research_snapshot", item_key="BHP.AX", expiry_days=7)
     _resp_wrong_tok = server.research_snapshot_page(
@@ -233,6 +240,9 @@ with mock.patch.object(server.research_snapshot_render, "_load_research_data",
     check("C10: a signed-in visitor's response STILL carries noindex (noindex is tied to the "
           "wall being live, not to who's viewing)",
           _resp_signed_in.headers.get("x-robots-tag") == "noindex")
+    check("C10b (TASK 121C Director fix, 28 Dec 2026): a signed-in "
+          "visitor's response is 'private, no-store' too",
+          _resp_signed_in.headers.get("cache-control") == "private, no-store")
 
     os.environ.pop("SIGNIN_WALL_LIVE", None)
 print("[section_c_research_snapshot_gate] OK\n")
@@ -306,11 +316,19 @@ check("C16: page_research() wires the new per-ticker control with the right page
 print("[section_c3_research_share_link_control] OK\n")
 
 # ======================================================================
-# SECTION D: /s/<ticker> stays untouched
+# SECTION D: /s/<ticker> - UPDATED by TASK 121C (Director-directed,
+# owner-approved, 28 Dec 2026). At TASK 60b's own time this route was
+# deliberately left ungated (D1/D2 below documented that decision);
+# TASK 121C explicitly REVERSES it - every /s/<ticker> page is now
+# gated the same way /s/universe/<slug> and /s/research/<slug> already
+# were, per the Director's own spec. D1/D2 now assert the NEW, correct
+# behaviour instead of the old one - see tests/test_director_
+# task121c_snapshot_signin_gate.py for the full gate test suite.
 # ======================================================================
 _snapshot_src = inspect.getsource(server.snapshot_page)
-check("D1: snapshot_page() (/s/<ticker>) was NOT given any signin_wall reference",
-      "signin_wall" not in _snapshot_src)
+check("D1 (TASK 121C): snapshot_page() (/s/<ticker>) DOES now reference "
+      "signin_wall - the gate TASK 121C added",
+      "signin_wall" in _snapshot_src)
 
 import snapshot_store
 
@@ -328,10 +346,11 @@ with mock.patch.object(server.snapshot_store, "get_snapshot",
 
     os.environ["SIGNIN_WALL_LIVE"] = "1"
     _resp_ticker = server.snapshot_page("CSL.AX", _FakeTickerRequest())
-    check("D2: wall ON, signed out - /s/<ticker> still serves normally (never gated)",
-          getattr(_resp_ticker, "status_code", 200) == 200)
+    check("D2 (TASK 121C): wall ON, signed out - /s/<ticker> now REDIRECTS "
+          "(302) instead of serving normally - this is the intentional fix",
+          getattr(_resp_ticker, "status_code", 200) == 302)
     os.environ.pop("SIGNIN_WALL_LIVE", None)
-print("[section_d_ticker_snapshot_unchanged] OK\n")
+print("[section_d_ticker_snapshot_now_gated_by_task_121c] OK\n")
 
 # No research-note text embedded in the /s/<ticker> renderer at all -
 # confirmed by source inspection of the renderer module itself (not

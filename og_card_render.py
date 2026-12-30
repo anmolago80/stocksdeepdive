@@ -157,24 +157,18 @@ def _fmt_money(v, ticker=None):
 
 
 def render_ticker_card(ticker, public, generated_at, moat=None):
-    """The mock's own AFTER card: brand, data-date stamp, ticker +
-    company + type, valuation badge, the four numbers (price, fair
-    value, value score, quality), the MOS bar, and the footer line -
-    every field read from `public` (snapshot_store.public_view()'s own
-    output - the SAME dict the research/deep-dive pages already read,
-    so this card can never show a number the page itself doesn't). No
-    field is treated as required: any missing value renders as "–"
-    (an em dash) rather than raising - a partially-stale/incomplete
-    snapshot still produces a card, just with a gap where a number would
-    be, never a 500 (server.py's own /og/ route additionally wraps this
-    whole call in a try/except -> render_default_card() belt-and-braces,
-    per the instruction's own fail-safe requirement)."""
+    """TASK 121C Director fix (28 Dec 2026, owner decision): this card
+    is fetched by social-media link-preview crawlers, which carry no
+    sign-in state at all - there is no way to gate it the way /s/
+    <ticker> itself now is. The owner's own fix instead strips the
+    card down to ticker + company name (+ type) + site branding ONLY -
+    no valuation badge, no price/fair value/value score/quality, no
+    margin-of-safety bar, no date stamp (none of those are on that
+    exhaustive allow-list). `public`/`generated_at`/`moat` are still
+    accepted (unchanged call signature, nothing else in server.py
+    needs to change) but are otherwise UNUSED now except for the two
+    identity fields actually drawn."""
     img, d = _base_card()
-
-    stamp = f"data: {_fmt_date(generated_at)}" if generated_at else ""
-    if stamp:
-        _sw = d.textlength(stamp, font=_font(22))
-        d.text((CARD_W - 56 - _sw, 56), stamp, font=_font(22), fill=_FAINT)
 
     d.text((56, 148), ticker, font=_font(88), fill=_TEXT)
 
@@ -183,64 +177,6 @@ def render_ticker_card(ticker, public, generated_at, moat=None):
     name_line = " · ".join(x for x in (company, ctype) if x)
     if name_line:
         d.text((56, 256), name_line, font=_font(30), fill=_MUTED)
-
-    label = (public.get("valuation_label") or "").strip()
-    if label:
-        badge_text = label.upper()
-        _bf = _font(36)
-        _bw = d.textlength(badge_text, font=_bf)
-        bx1 = CARD_W - 56
-        bx0 = bx1 - _bw - 44
-        by0, by1 = 168, 168 + 56
-        d.rounded_rectangle((bx0, by0, bx1, by1), radius=14, outline=_TEAL_DARK, width=4, fill=_BADGE_BG)
-        d.text((bx0 + 22, by0 + 10), badge_text, font=_bf, fill=_TEAL)
-
-    def _kv(x, k_text, v_text, v_color):
-        d.text((x, 340), k_text, font=_font(24), fill=_MUTED)
-        d.text((x, 366), v_text, font=_font(52), fill=v_color)
-
-    price = public.get("price")
-    fair_value = public.get("intrinsic_value")
-    value_score = public.get("value_score")
-    quality = public.get("quality")
-    _kv(56, "Price", _fmt_money(price, ticker=ticker), _TEXT)
-    _kv(322, "Fair value", _fmt_money(fair_value, ticker=ticker), _TEAL)
-    _kv(588, "Value score",
-        f"{value_score:.1f}" if isinstance(value_score, (int, float)) else "–", _GREEN)
-    _kv(854, "Quality",
-        f"{quality:.0f}" if isinstance(quality, (int, float)) else "–", _TEXT)
-
-    mos_pct = public.get("mos_pct")
-    mos_unreliable = bool(public.get("dcf_unreliable_symmetric"))
-    if mos_unreliable:
-        # TASK B (MOS% display rule): the bar-fill math below assumes a
-        # real percentage (0-100 clamp) - meaningless for a flagged
-        # value, so this skips the bar/fill entirely and shows the
-        # localized "Model unreliable" label in its place.
-        d.text((56, 492), "Margin of safety", font=_font(24), fill=_MUTED)
-        d.text((56, 522 + 6), i18n.t("mos.model_unreliable", lang="en"), font=_font(24), fill=_MUTED)
-    elif isinstance(mos_pct, (int, float)):
-        d.text((56, 492), "Margin of safety", font=_font(24), fill=_MUTED)
-        track_x0, track_x1 = 56, CARD_W - 56
-        track_y0, track_y1 = 522, 522 + 32
-        d.rounded_rectangle((track_x0, track_y0, track_x1, track_y1), radius=16, fill=_TRACK_BG)
-        fill_frac = max(0.0, min(mos_pct, 100.0)) / 100.0
-        if fill_frac > 0:
-            fill_w = (track_x1 - track_x0) * fill_frac
-            _fill_img = Image.new("RGB", (max(int(fill_w), 1), track_y1 - track_y0))
-            _fd = ImageDraw.Draw(_fill_img)
-            for i in range(_fill_img.width):
-                t = i / max(_fill_img.width - 1, 1)
-                r = round(_TEAL_DEEP[0] + (_GREEN[0] - _TEAL_DEEP[0]) * t)
-                g = round(_TEAL_DEEP[1] + (_GREEN[1] - _TEAL_DEEP[1]) * t)
-                b = round(_TEAL_DEEP[2] + (_GREEN[2] - _TEAL_DEEP[2]) * t)
-                _fd.line([(i, 0), (i, _fill_img.height)], fill=(r, g, b))
-            _mask = Image.new("L", _fill_img.size, 0)
-            ImageDraw.Draw(_mask).rounded_rectangle(
-                (0, 0, _fill_img.width - 1, _fill_img.height - 1), radius=16, fill=255)
-            img.paste(_fill_img, (track_x0, track_y0), _mask)
-        label_x = track_x0 + (track_x1 - track_x0) * min(fill_frac + 0.02, 0.92)
-        d.text((label_x, track_y0 + 6), f"{mos_pct:+.0f}%", font=_font(24), fill=_GREEN)
 
     d.text((56, CARD_H - 46), FOOTER_TEXT, font=_font(22), fill=_FAINT)
     return _to_png_bytes(img)
@@ -277,52 +213,19 @@ def render_blog_card(title):
 
 
 def render_research_ticker_card(ticker, company_name, fair_value, generated_at=None):
-    """The hand-covered Rational Compounder research card
-    (`/og/research/{ticker}.png`) - a DELIBERATELY DIFFERENT layout from
-    render_ticker_card() above, not that function with different
-    numbers spliced in. render_ticker_card()'s valuation-label badge,
-    value score, quality, and margin-of-safety bar are all outputs of
-    the AUTOMATED nightly-scan valuation model (resolver_engine's
-    intrinsic value) - they have no hand-built equivalent, and showing
-    them next to a hand-built research fair value would misrepresent
-    what this page's content actually is (see server.py's own
-    _research_ticker_lookup() docstring for the bug this fixes: a
-    research page must never advertise the automated model's numbers).
-    This card shows only what the hand-built workbook itself can
-    support: identity (ticker, company) and its own Fair Value "DCF"
-    figure, tagged RESEARCH rather than a cheap/expensive judgement the
-    workbook doesn't make in that form.
-
-    `fair_value` is None for a hand-covered ticker with no Fair Value
-    entry in the workbook yet - per the task's own instruction, the
-    card then renders WITHOUT a fair value at all (the stat block is
-    omitted entirely, not shown as an em-dash placeholder standing in
-    for a number - there's a real difference between "not modelled" and
-    "briefly unavailable" and this card should never blur the two)."""
+    """TASK 121C Director fix (28 Dec 2026, owner decision): same
+    reasoning as render_ticker_card()'s own fix just above - a social-
+    media crawler fetching this card carries no sign-in state, so the
+    card itself is stripped to ticker + company name + site branding
+    ONLY. The RESEARCH badge and the hand-built Fair Value figure are
+    both gone - `fair_value`/`generated_at` are still accepted
+    (unchanged call signature) but no longer drawn at all."""
     img, d = _base_card()
-
-    stamp = f"data: {_fmt_date(generated_at)}" if generated_at else ""
-    if stamp:
-        _sw = d.textlength(stamp, font=_font(22))
-        d.text((CARD_W - 56 - _sw, 56), stamp, font=_font(22), fill=_FAINT)
 
     d.text((56, 148), ticker, font=_font(88), fill=_TEXT)
 
     if company_name:
         d.text((56, 256), company_name, font=_font(30), fill=_MUTED)
-
-    badge_text = "RESEARCH"
-    _bf = _font(36)
-    _bw = d.textlength(badge_text, font=_bf)
-    bx1 = CARD_W - 56
-    bx0 = bx1 - _bw - 44
-    by0, by1 = 168, 168 + 56
-    d.rounded_rectangle((bx0, by0, bx1, by1), radius=14, outline=_TEAL_DARK, width=4, fill=_BADGE_BG)
-    d.text((bx0 + 22, by0 + 10), badge_text, font=_bf, fill=_TEAL)
-
-    if isinstance(fair_value, (int, float)):
-        d.text((56, 340), "Fair value (hand-built research)", font=_font(24), fill=_MUTED)
-        d.text((56, 366), _fmt_money(fair_value, ticker=ticker), font=_font(64), fill=_TEAL)
 
     d.text((56, CARD_H - 46), FOOTER_TEXT, font=_font(22), fill=_FAINT)
     return _to_png_bytes(img)

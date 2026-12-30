@@ -457,6 +457,12 @@ async def lifespan(app: FastAPI):
     # Fix 9 cleanup right above.
     with suppress(Exception):
         nightly_scan.cleanup_sector_universe_pollution()
+    # TASK 121C Director fix (28 Dec 2026): one-off (but harmless-to-
+    # repeat) cleanup of pre-fix OG card cache files - see _og_cleanup_
+    # prefix_version_cache()'s own docstring. Same "never allowed to
+    # stop the site serving" rule as the two cleanups just above.
+    with suppress(Exception):
+        _og_cleanup_prefix_version_cache()
     # Commit 1 (23 Sep 2026, owner-reported): one-off, marker-file-
     # guarded cleanup of any ASX containment-chain/derived-universe
     # scan (All Ordinaries/ASX 300/200/100/50/20/ASX Small Ordinaries)
@@ -2661,6 +2667,15 @@ def snapshot_index(request: Request):
     base_url = _base_url(request)
     path = request.url.path.rstrip("/") or "/"
     lang = "es" if path == "/es/s" else "en"
+    # TASK 121C Director fix (28 Dec 2026): every scanned ticker's own
+    # score, listed in one place - the Director's own owner decision
+    # gates this the same way as /s/<ticker>. No single ticker to send
+    # a blocked visitor to, so (same reasoning as universe_snapshot_
+    # page()'s own redirect) this sends them to the nearest existing
+    # equivalent that already has its own real sign-in prompt: /scanner
+    # (a many-tickers-ranked view, S&P 500 public while signed out).
+    if signin_wall.wall_live() and not _signed_in_email(request):
+        return RedirectResponse(f"/{'es/' if lang == 'es' else ''}scanner", status_code=302)
     _count_view("snapshot_index", lang=lang)
     rows = snapshot_store.all_snapshots()
     hreflang_alternates = [
@@ -2668,9 +2683,10 @@ def snapshot_index(request: Request):
         ("es", f"{base_url}/es/s/"),
         ("x-default", f"{base_url}/s/"),
     ]
+    _cache = "private, no-store" if signin_wall.wall_live() else "public, max-age=900"
     return _html(snapshot_render.render_index(
         rows, base_url, lang=lang, hreflang_alternates=hreflang_alternates),
-        cache="public, max-age=900")
+        cache=_cache)
 
 
 @app.get("/s/{ticker}", include_in_schema=False)
@@ -2698,10 +2714,36 @@ def snapshot_page(ticker: str, request: Request):
     if not snap:
         return _html(snapshot_render.render_snapshot_not_found(base, ticker, lang=lang),
                     status=404, cache="no-store")
+    # TASK 121C (Director-directed, owner-approved, 28 Dec 2026): gated
+    # like the Research snapshot page once the wall is live - a signed-
+    # out visitor is redirected to the interactive /deep-dive?ticker=
+    # <ticker> page (never an error; that page already shows its own
+    # real inline sign-in prompt for this exact ticker - app.py's
+    # page_deep_dive() gate, _signin_wall_blocked("deep_dive", ticker) +
+    # _render_signin_wall_prompt(), which `return`s immediately after
+    # rendering the prompt with no price/score/financial data below
+    # it). Deliberately NO share-token bypass here (unlike research_
+    # snapshot_page()'s own "research_snapshot" page_key) - this route
+    # never had one before, and the Director's own spec says "no
+    # exemptions" with no mention of one; a judgment call, flagged in
+    # the report for Director review. No separate owner check either -
+    # an owner IS signed in once actually signed in, same reasoning as
+    # universe_snapshot_page()'s and research_snapshot_page()'s own
+    # gates in this file.
+    if signin_wall.wall_live() and not _signed_in_email(request):
+        _redirect_qs = f"ticker={ticker}" + ("&lang=es" if lang == "es" else "")
+        return RedirectResponse(f"/deep-dive?{_redirect_qs}", status_code=302)
     _count_view("snapshot", ticker=ticker, lang=lang)
+    # TASK 121C Director fix (28 Dec 2026): once the wall is live, this
+    # exact response only reaches a visitor BECAUSE they are signed in
+    # (or the wall is off) - "public, max-age=1800" would let a shared/
+    # CDN cache hand that signed-in-only render to a later signed-out
+    # visitor. Only the wall-OFF case (every visitor sees the same
+    # content regardless of sign-in state) is genuinely public.
+    _cache = "private, no-store" if signin_wall.wall_live() else "public, max-age=1800"
     return _html(snapshot_render.render_snapshot(
         snap, base, lang=lang, hreflang_alternates=hreflang_alternates),
-        cache="public, max-age=1800")
+        cache=_cache)
 
 
 # SEO Commit C (18 Sep 2026, mocks/seo_snapshots_mock2.html, frame 1):
@@ -2750,9 +2792,17 @@ def universe_snapshot_page(slug: str, request: Request):
     if not payload:
         return _html(blog_render.render_not_found(base, lang=lang), status=404, cache="no-store")
     _count_view(f"universe_snapshot_{slug}", lang=lang)
+    # TASK 121C Director fix (28 Dec 2026): a PUBLIC universe's scan is
+    # genuinely the same for every visitor and stays cacheable; reaching
+    # this line for a NON-public universe required being signed in, so
+    # THAT render must never be cached/handed to a later signed-out
+    # visitor by a shared/CDN cache - same reasoning as snapshot_page()'s
+    # own fix just above.
+    _personalized = signin_wall.wall_live() and not signin_wall.scanner_universe_is_public(universe)
+    _cache = "private, no-store" if _personalized else "public, max-age=1800"
     return _html(
         universe_snapshot_render.render_universe_snapshot(universe, payload, base, lang=lang),
-        cache="public, max-age=1800")
+        cache=_cache)
 
 
 # SEO Commit D (18 Sep 2026, mocks/seo_snapshots_mock2.html, frame 2):
@@ -2800,9 +2850,14 @@ def research_snapshot_page(slug: str, request: Request):
             return RedirectResponse(f"/research?{_redirect_qs}", status_code=302)
     _count_view(f"research_snapshot_{slug}", lang=lang)
     _extra_headers = {"X-Robots-Tag": "noindex"} if signin_wall.wall_live() else None
+    # TASK 121C Director fix (28 Dec 2026): already "no-store" while the
+    # wall is live (never cached at all), tightened to "private,
+    # no-store" to match snapshot_page()'s/universe_snapshot_page()'s
+    # own fix - this render can be reached via sign-in OR a per-visitor
+    # share token, so it must never sit in a SHARED cache either way.
     return _html(
         research_snapshot_render.render_research_snapshot(ticker, data, base, lang=lang),
-        cache="public, max-age=1800" if not signin_wall.wall_live() else "no-store",
+        cache="public, max-age=1800" if not signin_wall.wall_live() else "private, no-store",
         extra_headers=_extra_headers)
 
 
@@ -2830,6 +2885,20 @@ def research_snapshot_page(slug: str, request: Request):
 
 _OG_CACHE_DIRNAME = "og_cache"
 _OG_CACHE_HEADERS = "public, max-age=43200"  # 12h - long-ish per the instruction; well inside the once-a-day regen window
+
+# TASK 121C Director fix (28 Dec 2026): a per-ticker card rendered
+# EARLIER THE SAME UTC DAY (with the numbers this task just stripped)
+# would otherwise keep being served from _og_read_or_render()'s own
+# once-a-day cache hit straight through this exact deploy, until the
+# day rolls over - plus another 12h on top of that from _OG_CACHE_
+# HEADERS at any browser/CDN that already fetched it. Prefixing the
+# cache KEY (not just bumping a version inside the PNG) makes a pre-
+# fix file un-findable under its new name - a cache MISS, not a stale
+# HIT - the instant this deploy lands, no matter how fresh that old
+# file's mtime is. Ticker and research cards only (per the Director's
+# own instruction) - the default/blog cards never carried numbers, so
+# neither was ever part of this bug.
+_OG_CARD_VERSION_PREFIX = "v2-"
 
 
 def _og_data_dir():
@@ -2914,6 +2983,36 @@ def _og_read_or_render_content_keyed(name, render_fn):
     return png
 
 
+def _og_cleanup_prefix_version_cache():
+    """TASK 121C Director fix (28 Dec 2026) - removes every pre-fix
+    ticker/research OG card PNG left in og_cache/ from before cards
+    were versioned (see _OG_CARD_VERSION_PREFIX's own comment for the
+    bug this closes). Only "_default.png" and "blog__*.png" are left
+    alone - neither ever carried per-ticker numbers, so neither was
+    ever part of this bug. Safe to run on every single restart
+    forever, not just the first one: the files this removes can never
+    be re-created once every ticker/research call site writes under
+    the v2- prefix instead, so a second (or hundredth) run after the
+    first real cleanup is just an empty no-op loop - no marker file
+    needed, unlike the genuinely-non-idempotent one-off fixes nearby
+    in lifespan() below. Called from lifespan() wrapped in `with
+    suppress(Exception):`, same "never allowed to stop the site
+    serving" rule as every other startup step there."""
+    removed = 0
+    for fname in os.listdir(_og_cache_dir()):
+        if not fname.endswith(".png"):
+            continue
+        if fname == "_default.png" or fname.startswith("blog__") or fname.startswith(_OG_CARD_VERSION_PREFIX):
+            continue
+        try:
+            os.remove(os.path.join(_og_cache_dir(), fname))
+            removed += 1
+        except OSError:
+            pass
+    if removed:
+        log.info("og card cache cleanup: removed %d pre-fix ticker/research PNG(s)", removed)
+
+
 def _og_default_png():
     return _og_read_or_render("_default", og_card_render.render_default_card)
 
@@ -2990,7 +3089,7 @@ def og_ticker_card(ticker: str):
                     pub = snapshot_store.public_view(_snap.get("data") or {})
                     return og_card_render.render_ticker_card(
                         _ticker, pub, _snap.get("generated_at"), moat=_snap.get("moat"))
-                png = _og_read_or_render(ticker, _render)
+                png = _og_read_or_render(f"{_OG_CARD_VERSION_PREFIX}{ticker}", _render)
     except Exception:
         log.exception("ticker OG card render failed for ticker=%s", ticker)
         try:
@@ -3104,7 +3203,7 @@ def og_research_ticker_card_versioned(ticker: str, token: str):
                     return og_card_render.render_research_ticker_card(_ticker, _name, _fv, _gen)
 
                 png = _og_read_or_render_content_keyed(
-                    f"research__{_og_safe_name(ticker)}__{ctx['token']}", _render)
+                    f"{_OG_CARD_VERSION_PREFIX}research__{_og_safe_name(ticker)}__{ctx['token']}", _render)
     except Exception:
         log.exception("research OG card render failed for ticker=%s token=%s", ticker, token)
         try:
