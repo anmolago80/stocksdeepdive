@@ -30,6 +30,30 @@ wait to get there. No other yfinance request path is touched; a test
 that mocks/patches yfinance itself (the overwhelming majority of this
 suite's own fixture-based tests) is completely unaffected either way.
 """
+# TASK 128 (Director-directed, 30 Dec 2026, root cause found via the
+# Director's own investigation) - any test that `import app`s (directly
+# or transitively) starts app.py's own REAL background scheduler thread
+# at module level (_start_background_scheduler() -> scheduler_engine.
+# start_with_retry(), unconditional, not gated on anything test-aware).
+# SCHEDULER_ENABLED defaults to "true" in production (scheduler_engine.
+# py's own _cfg()), so a test run that happens to cross a real job's own
+# due time (e.g. the 03:00 UTC signal_record job) lets that REAL worker
+# thread take the REAL cross-process job-lock file on the shared
+# RAILWAY_VOLUME_MOUNT_PATH this sweep's own tests share - a concurrent
+# test in the SAME sweep run that then calls that job's own "is it due"
+# helper directly sees "another process already holds the lock" and
+# fails. This is the confirmed root cause of both test_director_
+# task121a_signal_record's own Fix-b..g failures (reproducible only
+# after 03:00 UTC) and the sweep's own broader "parallel-sweep flakes"
+# (a different test each time, whichever one happens to touch a job
+# that's due right when the real scheduler thread's own tick fires).
+# setdefault (not a plain assignment) - a test that explicitly sets
+# this itself (before this file ever runs, or via os.environ.setdefault
+# order) is never overridden; see this file's own module docstring for
+# why this runs ONLY under tests/run_sweep.sh, never in production.
+import os as _t128_os
+_t128_os.environ.setdefault("SCHEDULER_ENABLED", "false")
+
 try:
     from yfinance.data import YfData
 
