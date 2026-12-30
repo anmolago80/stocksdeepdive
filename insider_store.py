@@ -204,6 +204,40 @@ def sec_filings_missing_ten_percent_flag(limit=50):
     return [dict(r) for r in rows]
 
 
+def count_sec_filings_missing_ten_percent_flag():
+    """TASK 132 (Director-directed, urgent, 30 Dec 2026) - the TOTAL
+    count of NULL is_ten_percent_owner rows (never capped by a LIMIT,
+    unlike sec_filings_missing_ten_percent_flag() itself) - used by
+    insider_engine.run_full_backfill_ten_percent_owner_flags() to size
+    its own hard ceiling on SEC requests for one run."""
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM insider_filings "
+            "WHERE source = 'sec' AND is_ten_percent_owner IS NULL AND link IS NOT NULL"
+        ).fetchone()
+    return row[0] if row else 0
+
+
+def get_ten_percent_owner_flag(ticker, link):
+    """TASK 132 (Director-directed, urgent, 30 Dec 2026) - the CURRENT
+    is_ten_percent_owner value for one exact (ticker, source='sec',
+    link) row, read straight back from the table - used by insider_
+    engine.backfill_ten_percent_owner_flags() to verify a write
+    actually landed (True/False) rather than trusting the parse
+    result alone counted as "updated". None if the row is missing
+    (shouldn't happen for a link this function's own caller just
+    upserted) OR if the column is still genuinely NULL."""
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT is_ten_percent_owner FROM insider_filings "
+            "WHERE ticker = ? AND source = 'sec' AND link = ?",
+            (ticker.strip().upper() if ticker else ticker, link),
+        ).fetchone()
+    if row is None or row[0] is None:
+        return None
+    return bool(row[0])
+
+
 def get_foreign_issuer_flag(ticker):
     """True/False (cached), or None if never checked yet -
     insider_engine.is_foreign_private_issuer_sec()'s own cache read."""

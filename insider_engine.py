@@ -673,6 +673,13 @@ def refresh_sec(ticker, log=print):
 
 BACKFILL_TEN_PERCENT_MAX_PER_RUN = 30
 
+# TASK 132 (Director-directed, urgent, 30 Dec 2026) - run_full_
+# backfill_ten_percent_owner_flags()'s own hard ceiling floor: a run
+# never makes more than max(2 x the NULL-row count at its own start,
+# this floor) SEC requests, whatever happens - see that function's
+# own docstring for why this exists alongside the "stalled" check.
+_BACKFILL_HARD_CEILING_FLOOR = 500
+
 
 def _parse_url_from_stored_link(link):
     """Reconstructs refresh_sec()'s own raw-XML parse_url from a
@@ -758,7 +765,16 @@ def backfill_ten_percent_owner_flags(limit=BACKFILL_TEN_PERCENT_MAX_PER_RUN, log
             price=row.get("price"), link=link, raw_title=row.get("raw_title"),
             is_ten_percent_owner=parsed.get("is_ten_percent_owner"),
         )
-        updated += 1
+        # TASK 132 (Director-directed, urgent, 30 Dec 2026): a row only
+        # counts as genuinely "updated" once it's been RE-READ back
+        # from the store and confirmed no longer NULL - never trusted
+        # from the parse result alone. This is the exact signal run_
+        # full_backfill_ten_percent_owner_flags()'s own "stalled" check
+        # needs to actually stop the loop if a write for some reason
+        # isn't landing, rather than looping on a write the row count
+        # never reflects.
+        if insider_store.get_ten_percent_owner_flag(row["ticker"], link) is not None:
+            updated += 1
     if rows:
         log(f"[insider_engine] backfill_ten_percent_owner_flags: "
             f"{updated} of {len(rows)} checked filing(s) updated")
@@ -778,25 +794,65 @@ def run_full_backfill_ten_percent_owner_flags(batch_size=BACKFILL_TEN_PERCENT_MA
     far more than 30) waiting for a FUTURE deploy to pick back up -
     which could be days away.
 
-    Stops (and logs so) EARLY if a whole batch makes ZERO progress
-    despite rows still being NULL - a permanently-unparseable filing (a
-    dead link, a non-XML response) would otherwise spin this loop
-    forever, since it can never resolve to non-NULL on its own. Those
-    rows are simply retried on the NEXT run (a later deploy, or the new
-    nightly safety-net job - scheduler_engine._run_insider_backfill_
-    job_if_due()) - the same "keep retrying forever, never blocked
-    forever" contract every other best-effort SEC fetch in this module
-    already has, just never inside a single unbounded loop.
+    Stops (and logs so) EARLY if a whole batch makes ZERO VERIFIED
+    progress despite rows still being NULL - a permanently-
+    unparseable filing (a dead link, a non-XML response) would
+    otherwise spin this loop forever, since it can never resolve to
+    non-NULL on its own. Those rows are simply retried on the NEXT run
+    (a later deploy, or the new nightly safety-net job - scheduler_
+    engine._run_insider_backfill_job_if_due()) - the same "keep
+    retrying forever, never blocked forever" contract every other
+    best-effort SEC fetch in this module already has, just never
+    inside a single unbounded loop.
+
+    TASK 132 (Director-directed, urgent, 30 Dec 2026): a row only
+    counts as "progress" once backfill_ten_percent_owner_flags() has
+    RE-READ it back and confirmed the flag is no longer NULL - never
+    trusted from the parse result alone (confirmed live, 30 Dec 2026:
+    "30 of 30 checked filing(s) updated" repeating every ~4s for 24+
+    minutes with the owner's own 226-ticker export still showing every
+    row empty - whatever the true cause, "updated" must mean "verified
+    changed", never "a write was attempted"). ALSO bounded by a hard
+    ceiling - max(2 x the NULL-row count measured at this call's own
+    start, _BACKFILL_HARD_CEILING_FLOOR) total SEC requests - a second,
+    independent safety net that stops the run even in a scenario the
+    stalled check alone wouldn't catch (e.g. a row that keeps reading
+    as genuinely updated forever without the overall NULL count ever
+    reaching 0, which would otherwise hammer SEC indefinitely).
 
     Logs each batch (via backfill_ten_percent_owner_flags()'s own log
     line) plus one final summary line - "backfill complete: N updated,
     0 left" on success, or a "stalled" line naming how many rows are
     still NULL when progress stops early. Returns (total_updated,
     stalled: bool)."""
+    null_count_at_start = insider_store.count_sec_filings_missing_ten_percent_flag()
+    # TASK 132 (Director-directed, urgent, 30 Dec 2026): a HARD ceiling
+    # on SEC requests for ONE call of this function, independent of
+    # the "stalled" check above - a safety net against the backlog
+    # genuinely being far larger than expected, or any other scenario
+    # that keeps finding NULL rows to retry without the stalled check
+    # ever tripping (e.g. a row that parses to a real value on EVERY
+    # attempt but whose write never sticks for some reason not yet
+    # understood - the stalled check alone would never catch that,
+    # since `updated` would keep reading >0 forever). Floor of 500 so
+    # a genuinely small backlog still gets a reasonable number of
+    # retry attempts, not just double its own tiny size.
+    max_requests = max(2 * null_count_at_start, _BACKFILL_HARD_CEILING_FLOOR)
     total_updated = 0
+    total_requests = 0
     while True:
-        updated = backfill_ten_percent_owner_flags(limit=batch_size, log=log)
+        if total_requests >= max_requests:
+            log(f"[insider_engine] backfill_ten_percent_owner_flags: hard ceiling "
+                f"reached ({total_requests}/{max_requests} SEC requests this run) - "
+                f"stopping; will retry on the next run")
+            return total_updated, True
+        remaining_before = insider_store.count_sec_filings_missing_ten_percent_flag()
+        if not remaining_before:
+            break
+        this_batch_size = min(batch_size, remaining_before, max_requests - total_requests)
+        updated = backfill_ten_percent_owner_flags(limit=this_batch_size, log=log)
         total_updated += updated
+        total_requests += this_batch_size
         remaining = insider_store.sec_filings_missing_ten_percent_flag(limit=1)
         if not remaining:
             break
