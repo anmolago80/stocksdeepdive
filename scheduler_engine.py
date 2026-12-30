@@ -6846,9 +6846,39 @@ def start(log=print):
         # job loop.
         if os.environ.get("SCHEDULER_ENABLED", "true").strip().lower() not in ("false", "0", "no"):
             def _run_insider_ten_percent_backfill():
+                # TASK 130 PART 1 FIX (Director-directed, owner-approved,
+                # 30 Dec 2026, confirmed live): the SAME "insider_backfill"
+                # cross-process job lock _run_insider_backfill_job_if_due()
+                # already uses - this deploy-time thread fires in BOTH of
+                # start()'s own real call sites (server.py's FastAPI
+                # lifespan AND app.py's own Streamlit script execution,
+                # per this function's own docstring - two SEPARATE OS
+                # processes), and nothing previously stopped both from
+                # racing the SAME batch of NULL rows at the SAME time.
+                # Confirmed live: both processes' own per-row SEC
+                # fetches interleaved, roughly DOUBLING the real request
+                # rate this module's own 0.11s/request pacing is tuned
+                # for (SEC's <=10 req/s guidance) - SEC answered every
+                # request with 429, which run_full_backfill_ten_percent_
+                # owner_flags() correctly read as "a whole batch made
+                # zero progress" and reported "stalled", when the real
+                # cause was this unprotected race, not a genuinely
+                # unparseable filing. Acquiring the lock here means only
+                # ONE of the two processes ever runs a given attempt;
+                # the other skips it this time (same "another process
+                # already holds the lock" shape every other job already
+                # has) rather than doubling up and tripping SEC's own
+                # rate limiter.
                 try:
                     import insider_engine
-                    insider_engine.run_full_backfill_ten_percent_owner_flags(log=log)
+                    if not _acquire_job_lock("insider_backfill", log):
+                        log("[scheduler_engine] insider 10%-owner backfill (deploy-time) "
+                            "skipped - another process already holds the lock")
+                        return
+                    try:
+                        insider_engine.run_full_backfill_ten_percent_owner_flags(log=log)
+                    finally:
+                        _release_job_lock("insider_backfill")
                 except Exception as e:
                     log(f"[scheduler_engine] insider 10%-owner backfill failed: {e}")
             threading.Thread(target=_run_insider_ten_percent_backfill, daemon=True,
