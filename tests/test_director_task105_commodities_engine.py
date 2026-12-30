@@ -40,6 +40,15 @@ import commodities_config as cc
 import commodities_engine as ce
 import commodities_store as store
 
+# TASK 126 Director fix (30 Dec 2026): commodities_engine.price_age_
+# days() always checks against the REAL wall clock, so a hardcoded
+# "latest price" date goes stale (COMMODITIES_STALE_PRICE_DAYS=10) a
+# fixed number of days after it's written, independent of when the
+# sweep actually runs. Pin it relative to real "now" instead so these
+# fixtures never age out.
+_FRESH_DATE = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+
 passed = 0
 failed = 0
 
@@ -97,7 +106,7 @@ class _FakeTicker:
     def history(self, period, interval, auto_adjust=False):
         if interval == "1wk":
             return _FakeHistDF(_weekly_dates, [float(v) for v in _weekly])
-        return _FakeHistDF(["2026-12-18"], [150.5])
+        return _FakeHistDF([_FRESH_DATE], [150.5])
 
 
 with mock.patch("yfinance.Ticker", _FakeTicker):
@@ -168,7 +177,7 @@ check("[2a] a commodity with an error/no price shows 'Price not available', neve
 
 _dense_dates = [f"2026-{(i//4)+1:02d}-{(i%4)*7+1:02d}" for i in range(60)]
 _dense_prices = [100.0 + i for i in range(60)]
-store.save_prices("lithium", "LIT", True, _dense_dates, _dense_prices, "2026-12-18", 159.0)
+store.save_prices("lithium", "LIT", True, _dense_dates, _dense_prices, _FRESH_DATE, 159.0)
 stats = ce.price_stats("lithium")
 check(f"[2b] a well-populated commodity reports available=True with real m1/y1/range stats - got {stats}",
       stats["available"] is True and stats["m1_pct"] is not None and stats["is_proxy"] is True
@@ -359,7 +368,7 @@ print("PART 9: run_commodity_refresh() / _ingest_ai_text()")
 
 store.save_prices("aluminium", "ALI=F", False,
                    [f"2026-{(i//4)+1:02d}-{(i%4)*7+1:02d}" for i in range(60)],
-                   [2700.0 + i for i in range(60)], "2026-12-18", 2755.0)
+                   [2700.0 + i for i in range(60)], _FRESH_DATE, 2755.0)
 store.save_commentary_attempt("aluminium", True, good_fields={
     "summary": "old summary", "what_changed": "old change", "card_tailwind": "old t",
     "card_headwind": "old h", "what_would_change": ["old wwc 1", "old wwc 2"],
@@ -455,7 +464,7 @@ os.environ["COMMODITIES_AI_LIVE"] = "1"
 
 store.save_prices("gold", "GC=F", False,
                    [f"2026-{(i//4)+1:02d}-{(i%4)*7+1:02d}" for i in range(60)],
-                   [2600.0 + i for i in range(60)], "2026-12-18", 2660.0)
+                   [2600.0 + i for i in range(60)], _FRESH_DATE, 2660.0)
 
 with mock.patch.object(ce.cc, "COMMODITIES", [cc.COMMODITIES_BY_KEY["gold"]]), \
      mock.patch("portfolio_news_engine._fetch_gdelt",
@@ -553,7 +562,7 @@ check("[11i-above-zero] that batch-priced cost is genuinely above zero",
 # commodity's ingest.
 store.save_prices("copper", "HG=F", False,
                    [f"2026-{(i//4)+1:02d}-{(i%4)*7+1:02d}" for i in range(60)],
-                   [4.0 + i * 0.01 for i in range(60)], "2026-12-18", 4.60)
+                   [4.0 + i * 0.01 for i in range(60)], _FRESH_DATE, 4.60)
 with mock.patch.object(ce.cc, "COMMODITIES",
                         [cc.COMMODITIES_BY_KEY["copper"], cc.COMMODITIES_BY_KEY["lithium"]]), \
      mock.patch("portfolio_news_engine._fetch_gdelt",

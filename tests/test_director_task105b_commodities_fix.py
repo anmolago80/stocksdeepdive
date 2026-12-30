@@ -41,6 +41,16 @@ import commodities_engine as ce
 import commodities_store as store
 import driver_engine
 
+# TASK 126 Director fix (30 Dec 2026): commodities_engine.price_age_
+# days() always checks against the REAL wall clock (never the `now=`
+# this file injects into build_refresh_context() for its own, separate
+# window logic), so a hardcoded "latest price" date goes stale
+# (COMMODITIES_STALE_PRICE_DAYS=10) a fixed number of days after it's
+# written, independent of when the sweep actually runs. Pin it
+# relative to real "now" instead so this fixture never ages out.
+_FRESH_DATE = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+
 passed = 0
 failed = 0
 
@@ -150,7 +160,7 @@ print("PART 2B: Director's own repro - gold at $4,321.50")
 
 _weekly_dates = [f"2025-{(i // 4) + 1:02d}-{(i % 4) * 7 + 1:02d}" for i in range(60)]
 _weekly_prices = [4000.0 + i * 5.0 for i in range(60)]
-store.save_prices("gold", "GC=F", False, _weekly_dates, _weekly_prices, "2026-12-18", 4321.5)
+store.save_prices("gold", "GC=F", False, _weekly_dates, _weekly_prices, _FRESH_DATE, 4321.5)
 
 with mock.patch.object(ce, "fetch_commodity_headlines", return_value=[
         {"id": "h1", "title": "Central banks keep adding gold", "date": "2026-12-10",
