@@ -590,6 +590,19 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # can never affect the real scheduler thread. No existing
     # scheduling cadence, retry count, or job-selection logic changed.
     "TASK 129",
+    # TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec 2026)
+    # - insider backfill completion: insider_engine.run_full_backfill_
+    # ten_percent_owner_flags() (loops batches until none remain, or
+    # stalls safely), a new "insider_backfill_hour" cfg key, a new
+    # _run_insider_backfill_job_if_due() nightly safety-net job (same
+    # restart-safe shape as signal_record/signal_cohort), its own
+    # entries in _INTERRUPTIBLE_JOB_NAMES/_INTERRUPTED_JOB_ATTEMPTS_
+    # KEY/_interrupted_job_next_run_hour_minute(), and scheduler_
+    # engine.start()'s own deploy-time thread now calling the new
+    # keep-going function instead of the old single-batch one. No
+    # existing scheduling cadence, retry count, or job-selection logic
+    # changed.
+    "TASK 130",
 ]
 
 # TASK 120 (Director-directed, 27 Dec 2026, PART A3) legitimately (and

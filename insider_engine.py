@@ -750,6 +750,51 @@ def backfill_ten_percent_owner_flags(limit=BACKFILL_TEN_PERCENT_MAX_PER_RUN, log
     return updated
 
 
+def run_full_backfill_ten_percent_owner_flags(batch_size=BACKFILL_TEN_PERCENT_MAX_PER_RUN, log=print):
+    """TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec 2026) -
+    runs backfill_ten_percent_owner_flags() repeatedly, batch_size rows
+    at a time (same SEC rate-limit pacing each batch already uses),
+    until no NULL is_ten_percent_owner rows remain, rather than the
+    single-batch-per-call design above. Root cause this replaces:
+    confirmed live, 30 Dec 2026 - the backfill only ever ran ONCE per
+    process start (scheduler_engine.start()'s own guarded block) and
+    hit its own per-run cap ("30 of 30 checked filing(s) updated"),
+    leaving the remaining stale rows (the owner's 226-ticker export had
+    far more than 30) waiting for a FUTURE deploy to pick back up -
+    which could be days away.
+
+    Stops (and logs so) EARLY if a whole batch makes ZERO progress
+    despite rows still being NULL - a permanently-unparseable filing (a
+    dead link, a non-XML response) would otherwise spin this loop
+    forever, since it can never resolve to non-NULL on its own. Those
+    rows are simply retried on the NEXT run (a later deploy, or the new
+    nightly safety-net job - scheduler_engine._run_insider_backfill_
+    job_if_due()) - the same "keep retrying forever, never blocked
+    forever" contract every other best-effort SEC fetch in this module
+    already has, just never inside a single unbounded loop.
+
+    Logs each batch (via backfill_ten_percent_owner_flags()'s own log
+    line) plus one final summary line - "backfill complete: N updated,
+    0 left" on success, or a "stalled" line naming how many rows are
+    still NULL when progress stops early. Returns (total_updated,
+    stalled: bool)."""
+    total_updated = 0
+    while True:
+        updated = backfill_ten_percent_owner_flags(limit=batch_size, log=log)
+        total_updated += updated
+        remaining = insider_store.sec_filings_missing_ten_percent_flag(limit=1)
+        if not remaining:
+            break
+        if updated == 0:
+            log(f"[insider_engine] backfill_ten_percent_owner_flags: stalled - "
+                f"at least 1 filing still NULL but the last batch made no "
+                f"progress; will retry on the next run")
+            return total_updated, True
+    log(f"[insider_engine] backfill_ten_percent_owner_flags: backfill complete: "
+        f"{total_updated} updated, 0 left")
+    return total_updated, False
+
+
 # --------------------------------------------------------------------
 # Public API
 # --------------------------------------------------------------------

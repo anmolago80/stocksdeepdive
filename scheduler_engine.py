@@ -657,6 +657,17 @@ def _cfg():
         # are already saved before this job ever looks for a cohort
         # whose window finishes today.
         "signal_cohort_hour": int(os.environ.get("SIGNAL_COHORT_UTC_HOUR", "4")),
+
+        # TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec
+        # 2026) - nightly safety-net re-run of the insider 10%-holder
+        # backfill (insider_engine.run_full_backfill_ten_percent_owner_
+        # flags()), in case the deploy-time run (scheduler_engine.
+        # start()'s own thread) stalled on a permanently-unparseable
+        # row, or new Form 4 filings arrived since without the flag.
+        # 05:00 UTC - after every other nightly job above, on the same
+        # "own lock, same hour as several others is fine" precedent as
+        # backup/volume_check/top100.
+        "insider_backfill_hour": int(os.environ.get("INSIDER_BACKFILL_UTC_HOUR", "5")),
     }
 
 
@@ -3553,6 +3564,54 @@ def _run_signal_cohort_job_if_due(state, now, cfg, log, log_error=None):
         _release_job_lock("signal_cohort")
 
 
+def _run_insider_backfill_job_if_due(state, now, cfg, log, log_error=None):
+    """TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec 2026)
+    - nightly safety-net re-run of insider_engine.run_full_backfill_
+    ten_percent_owner_flags(), own hour (insider_backfill_hour), own
+    lock ("insider_backfill"), own wall-clock-daily attempts cap, EXACT
+    same restart-safe shape as _run_signal_record_job_if_due()/_run_
+    signal_cohort_job_if_due() above. Needed because the deploy-time
+    run (scheduler_engine.start()'s own thread) only ever fires once
+    per process - a row that stalls there (a permanently-unparseable
+    filing) or a new Form 4 fetched since without the flag would
+    otherwise wait for the NEXT deploy, which could be days away. A
+    no-op in the common case: once the backlog is genuinely exhausted,
+    run_full_backfill_ten_percent_owner_flags() finds 0 rows on its own
+    very first batch and returns immediately."""
+    log_error = log_error or log
+    today = now.strftime("%Y-%m-%d")
+    if (now.hour < cfg["insider_backfill_hour"]) or (state.get("last_insider_backfill_date") == today):
+        return
+    _ib_attempts = state.get("insider_backfill_attempts", {})
+    _n_ib_today = _ib_attempts.get(today, 0)
+    if _n_ib_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Insider backfill job for {today} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
+    if not _acquire_job_lock("insider_backfill", log):
+        log("[scheduler] Insider backfill job skipped - another process already holds the lock")
+        return
+    try:
+        state = _load_state()
+        state["insider_backfill_attempts"] = {today: _n_ib_today + 1}
+        _save_state(state)
+        _mark_job_started("insider_backfill", today, datetime.now(timezone.utc))
+        log(f"[scheduler] Insider backfill job due for {today} "
+            f"[attempt {_n_ib_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
+        import insider_engine
+        _record_job("insider_backfill", log,
+                    lambda lg: insider_engine.run_full_backfill_ten_percent_owner_flags(log=lg),
+                    log_error=log_error)
+        state = _load_state()
+        state["last_insider_backfill_date"] = today
+        _save_state(state)
+        _clear_job_started("insider_backfill")
+    except Exception as e:
+        log_error(f"[scheduler] Insider backfill job failed: {e}")
+    finally:
+        _release_job_lock("insider_backfill")
+
+
 # 17 Sep 2026 (restart-resilience fix): how long after the scan hour a
 # catch-up scan is still allowed to fire for that night - see
 # _catchup_reference_night() below for the exact window check. Kept
@@ -3773,6 +3832,11 @@ _INTERRUPTIBLE_JOB_NAMES = (
     # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
     # same shape, own job.
     "signal_cohort",
+    # TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec
+    # 2026): nightly safety-net insider backfill - same wall-clock-
+    # daily attempts-cap shape as "signal_record"/"signal_cohort"
+    # above.
+    "insider_backfill",
 )
 
 _INTERRUPTED_JOB_WHAT_IS_LEFT = {
@@ -3856,6 +3920,9 @@ _INTERRUPTED_JOB_ATTEMPTS_KEY = {
     # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
     # same shape, own job.
     "signal_cohort": "signal_cohort_attempts",
+    # TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec
+    # 2026): same shape, own job.
+    "insider_backfill": "insider_backfill_attempts",
 }
 
 
@@ -3897,6 +3964,9 @@ def _interrupted_job_next_run_hour_minute(job_name, cfg):
         # TASK 121A2 (Director-directed, urgent, 27 Dec 2026, PART A4):
         # same shape as "signal_record" above.
         "signal_cohort": (cfg["signal_cohort_hour"], 0),
+        # TASK 130 PART 1 (Director-directed, owner-approved, 30 Dec
+        # 2026): same shape as "signal_record" above.
+        "insider_backfill": (cfg["insider_backfill_hour"], 0),
     }[job_name]
 
 
@@ -6418,6 +6488,13 @@ def _loop(log):
                 # already saved), own lock, same restart-safe shape.
                 _run_signal_cohort_job_if_due(state, now, cfg, log, log_error=_log_error)
 
+                # TASK 130 PART 1 (Director-directed, owner-approved,
+                # 30 Dec 2026): nightly safety-net re-run of the
+                # insider 10%-holder backfill - own hour, own lock,
+                # same restart-safe shape, a no-op once the backlog is
+                # genuinely exhausted.
+                _run_insider_backfill_job_if_due(state, now, cfg, log, log_error=_log_error)
+
                 # Top 100 tab, Commit 1: nightly selection + AI-scoring
                 # batch poll/submit - one-calendar-scan-day-per-run
                 # guard, its own lock (never colliding with backup/
@@ -6737,36 +6814,41 @@ def start(log=print):
         _scheduler_thread = threading.Thread(
             target=_loop, args=(log,), daemon=True, name="sdd-scheduler")
         _scheduler_thread.start()
-        # TASK 129 PART D4 (Director-directed, 30 Dec 2026): one-off,
-        # safe-to-re-run backfill for stored SEC Form 4 rows missing
-        # the is_ten_percent_owner flag TASK 127 PART D4 added (see
-        # insider_engine.backfill_ten_percent_owner_flags()'s own
-        # docstring for the full root cause/design). Runs in its OWN
-        # daemon thread, entirely separate from _loop above - a
-        # one-off SEC-fetch pass has nothing to do with the recurring
-        # job loop's own lock/heartbeat machinery, and must never be
-        # able to block or delay it starting. Wrapped in its own
-        # try/except so a failure here (a network hiccup, an
-        # unexpected SEC response shape) can never affect the
-        # scheduler thread this same guarded block just started -
-        # this call only ever fires once per process (guarded by the
-        # SAME `with _scheduler_start_lock` + early-return above this
-        # function already uses), which in practice means once per
-        # deploy (a fresh process on every deploy) without needing any
-        # separate "has this run before" state of its own - a backlog
-        # bigger than one run's own cap simply continues on the NEXT
-        # deploy, same as this function's own re-entrant-safe design.
-        # Gated by SCHEDULER_ENABLED the SAME way _loop()'s own real job
-        # execution already is (never by whether THIS function's own
-        # thread-creation succeeds, which is unconditional) - a plain
-        # import of this module during a test run must never make a
-        # real SEC network attempt, exactly the same reasoning TASK 128
-        # already established for the recurring job loop.
+        # TASK 129 PART D4 (Director-directed, 30 Dec 2026), TASK 130
+        # PART 1 (Director-directed, owner-approved, 30 Dec 2026): one-
+        # off, safe-to-re-run backfill for stored SEC Form 4 rows
+        # missing the is_ten_percent_owner flag TASK 127 PART D4 added
+        # (see insider_engine.run_full_backfill_ten_percent_owner_
+        # flags()'s own docstring for the full root cause/design -
+        # TASK 130 PART 1 replaced the single-batch call here with the
+        # keep-going-until-done one, since live confirmed the single-
+        # batch version hit its own cap and left most of the backlog
+        # waiting for a future deploy). Runs in its OWN daemon thread,
+        # entirely separate from _loop above - a one-off SEC-fetch pass
+        # has nothing to do with the recurring job loop's own lock/
+        # heartbeat machinery, and must never be able to block or delay
+        # it starting. Wrapped in its own try/except so a failure here
+        # (a network hiccup, an unexpected SEC response shape) can
+        # never affect the scheduler thread this same guarded block
+        # just started - this call only ever fires once per process
+        # (guarded by the SAME `with _scheduler_start_lock` + early-
+        # return above this function already uses), which in practice
+        # means once per deploy (a fresh process on every deploy); the
+        # new nightly job below (_run_insider_backfill_job_if_due()) is
+        # this run's own safety net for whatever's still stuck (a
+        # permanently-unparseable filing) or new (a filing fetched
+        # since). Gated by SCHEDULER_ENABLED the SAME way _loop()'s own
+        # real job execution already is (never by whether THIS
+        # function's own thread-creation succeeds, which is
+        # unconditional) - a plain import of this module during a test
+        # run must never make a real SEC network attempt, exactly the
+        # same reasoning TASK 128 already established for the recurring
+        # job loop.
         if os.environ.get("SCHEDULER_ENABLED", "true").strip().lower() not in ("false", "0", "no"):
             def _run_insider_ten_percent_backfill():
                 try:
                     import insider_engine
-                    insider_engine.backfill_ten_percent_owner_flags(log=log)
+                    insider_engine.run_full_backfill_ten_percent_owner_flags(log=log)
                 except Exception as e:
                     log(f"[scheduler_engine] insider 10%-owner backfill failed: {e}")
             threading.Thread(target=_run_insider_ten_percent_backfill, daemon=True,
