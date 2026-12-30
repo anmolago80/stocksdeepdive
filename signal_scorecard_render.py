@@ -20,7 +20,9 @@ SIGNAL_SCORECARD_PUBLIC - unset/false (default): owner-only, same
 truthy convention as INDUSTRIES_PUBLIC/COMMODITIES_PUBLIC.
 """
 import os
+from datetime import datetime
 
+import pandas as pd
 import streamlit as st
 
 import signal_scorecard_engine as sse
@@ -85,12 +87,26 @@ def build_enriched_positions(period, as_of_date):
     return out
 
 
+_TABLE_COLUMNS = ["", "Companies", "Avg return", "vs index", "% beat index",
+                  "Worst", "Volatility", "% lost >20%", "Note"]
+
+
+def _fmt_first_results(date_str):
+    """"28 Jan 2027" from an ISO "YYYY-MM-DD" string."""
+    return datetime.strptime(date_str, "%Y-%m-%d").strftime("%d %b %Y")
+
+
 def _render_table(title, rows_dict, help_text=None):
+    """TASK 133 PART A2 (Director-directed, owner-approved, 31 Dec
+    2026) - always renders the table's own heading and columns, even
+    with zero rows (an explicit pd.DataFrame(columns=...) so Streamlit
+    shows the column headers rather than a blank, schema-less box)."""
     st.markdown(f"#### {title}")
     if help_text:
         st.caption(help_text)
     display_rows = [_row_to_display(label, agg) for label, agg in rows_dict.items()]
-    st.dataframe(display_rows, width='stretch', hide_index=True)
+    df = pd.DataFrame(display_rows, columns=_TABLE_COLUMNS)
+    st.dataframe(df, width='stretch', hide_index=True)
 
 
 def render_scorecard_page(as_of_date, lang="en"):
@@ -113,13 +129,22 @@ def render_scorecard_page(as_of_date, lang="en"):
     period = period_keys[period_labels.index(chosen_label)]
 
     enriched = build_enriched_positions(period, as_of_date)
-    total_positions = len(sss.all_positions())
+    all_positions = sss.all_positions()
+    total_positions = len(all_positions)
     st.caption(f"{len(enriched)} of {total_positions} position(s) are eligible for the "
                f"{PERIOD_LABELS[period]} period as of {as_of_date}.")
 
-    if not enriched:
-        st.info("No positions are eligible for this period yet.")
-        return
+    # TASK 133 PART A2 (Director-directed, owner-approved, 31 Dec
+    # 2026) - always render all 7 tables (empty or partially filled),
+    # never a single "no positions yet" line in their place. When
+    # there's at least one position, show the date this period's
+    # own tables first become eligible for ANY of them (earliest
+    # entry_date + the period length) - a date in the future when
+    # no position has held long enough yet, in the past once some do.
+    if all_positions:
+        earliest_entry = min(p["entry_date"] for p in all_positions)
+        first_results = sse.first_results_date(earliest_entry, period)
+        st.caption(f"First results: {_fmt_first_results(first_results)}")
 
     _render_table("1. By how many of the 6 signals agreed at entry",
                   sse.table_by_signal_count_buckets(enriched))
@@ -135,6 +160,8 @@ def render_scorecard_page(as_of_date, lang="en"):
                   sse.table_by_estimate_direction(enriched))
 
     with st.expander("Every position in this period"):
+        if not enriched:
+            st.caption("No positions are eligible for this period yet.")
         for item in sorted(enriched, key=lambda p: p["position"]["ticker"]):
             pos = item["position"]
             st.write(

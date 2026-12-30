@@ -37,6 +37,18 @@ Each call:
 Idempotent and safe to call again for the same `date` (every
 underlying save is an upsert) - same convention as every other nightly
 job in this codebase.
+
+TASK 133 PART A1 (Director-directed, owner-approved, 31 Dec 2026) -
+run_nightly_scorecard_update() no longer processes just the ONE date
+it's called with. It catches up on EVERY signal_record date not yet
+processed, from the earliest saved night (28 Dec 2026, the first
+night signal_record itself has data) through the date it's called
+with, in chronological order - so a ticker shown in the Top 200 on
+the very first saved night gets entry_date 28 Dec (its own real first
+night) rather than whatever night this job first happened to run.
+signal_scorecard_store.get/set_last_processed_date() tracks progress
+so a restart or a missed night is caught up automatically on the next
+call, never reprocessing an already-done night and never skipping one.
 """
 
 import concurrent.futures
@@ -188,16 +200,58 @@ def copy_index_prices(date, log=print):
     return copied
 
 
+def _dates_to_catch_up(date, log=print):
+    """TASK 133 PART A1 - every signal_record date not yet processed
+    by the scorecard, up to and including `date`, in ascending order.
+    Starts from the earliest saved night the very first time this
+    job ever runs (last_processed_date is None); otherwise starts
+    strictly after the last processed date, so nothing is reprocessed."""
+    last_processed = sss.get_last_processed_date()
+    if last_processed is None:
+        candidates = srs.distinct_full_row_dates()
+    else:
+        candidates = [d for d in srs.distinct_full_row_dates(since_date=last_processed)
+                      if d > last_processed]
+    due = [d for d in candidates if d <= date]
+    skipped_future = len(candidates) - len(due)
+    if skipped_future:
+        log(f"[signal_scorecard] {skipped_future} signal_record date(s) after {date} "
+            f"found but not yet due - will be caught up on a later run")
+    return due
+
+
 def run_nightly_scorecard_update(date, log=print):
     """The job's own single entry point - see this module's own
-    docstring for the exact 4-part sequence. Returns a dict for the
-    admin Nightly jobs table row."""
-    log(f"[signal_scorecard] running nightly scorecard update for {date}")
-    new_positions = create_new_positions(date, log=log)
-    price_stats = update_prices_and_membership(date, log=log)
-    index_prices_copied = copy_index_prices(date, log=log)
-    return {
-        "new_positions": new_positions,
-        "index_prices_copied": index_prices_copied,
-        **price_stats,
-    }
+    docstring for the exact catch-up sequence. Processes every not-
+    yet-processed signal_record date up to and including `date`, in
+    order, marking each one done (signal_scorecard_store.set_last_
+    processed_date()) only after its own 4-part update fully
+    succeeds. Returns a combined dict (summed across every date
+    processed this call) for the admin Nightly jobs table row."""
+    due_dates = _dates_to_catch_up(date, log=log)
+    if not due_dates:
+        log(f"[signal_scorecard] nothing to catch up for {date} - already up to date")
+        return {"dates_processed": 0, "new_positions": 0, "index_prices_copied": 0,
+                "priced_from_record": 0, "priced_from_fallback": 0, "no_price": 0,
+                "still_in": 0, "dropped_out": 0}
+
+    totals = {"dates_processed": 0, "new_positions": 0, "index_prices_copied": 0,
+              "priced_from_record": 0, "priced_from_fallback": 0, "no_price": 0,
+              "still_in": 0, "dropped_out": 0}
+    for d in due_dates:
+        log(f"[signal_scorecard] running nightly scorecard update for {d} "
+            f"(catching up to {date})" if d != date else
+            f"[signal_scorecard] running nightly scorecard update for {d}")
+        new_positions = create_new_positions(d, log=log)
+        price_stats = update_prices_and_membership(d, log=log)
+        index_prices_copied = copy_index_prices(d, log=log)
+        totals["dates_processed"] += 1
+        totals["new_positions"] += new_positions
+        totals["index_prices_copied"] += index_prices_copied
+        for k, v in price_stats.items():
+            totals[k] += v
+        # Marked done only AFTER this date's own update fully succeeded -
+        # a crash mid-catch-up resumes from this exact date next time,
+        # never silently skipping it.
+        sss.set_last_processed_date(d)
+    return totals

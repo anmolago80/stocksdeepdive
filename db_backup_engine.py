@@ -351,6 +351,16 @@ REBUILDABLE_TABLES = [
     # to "now" on next use, briefly delaying a stale-report red flag
     # by a few days at worst - never a correctness issue either.
     "dependency_check_watch",
+    # TASK 133 PART A1 (Director-directed, owner-approved, 31 Dec
+    # 2026) - signal_scorecard_job.py's own catch-up progress marker
+    # (the last signal_record date it has fully processed). Losing it
+    # just resets the job to catch up from the EARLIEST saved night
+    # again on its next run - idempotent and safe (every position/
+    # price write it repeats is itself an upsert), never a correctness
+    # issue or a 2nd source of truth for any position's own real data
+    # (those stay in the HISTORY-classified signal_scorecard_* tables
+    # above).
+    "signal_scorecard_job_state",
     "aer_plan_cache",
     "bill_check_usage",
     "buyback_summary",

@@ -139,7 +139,49 @@ def _conn():
             PRIMARY KEY (market, date)
         )"""
     )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS signal_scorecard_job_state (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )"""
+    )
     return conn
+
+
+LAST_PROCESSED_DATE_KEY = "last_processed_date"
+
+
+def get_last_processed_date():
+    """TASK 133 PART A1 (Director-directed, owner-approved, 31 Dec
+    2026) - the most recent signal_record date the scorecard job has
+    fully processed, or None if it has never run. Used by signal_
+    scorecard_job.py's own catch-up loop to find every scan night
+    still owed, starting from the EARLIEST saved night the first time
+    it ever runs."""
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT value FROM signal_scorecard_job_state WHERE key = ?",
+            (LAST_PROCESSED_DATE_KEY,))
+        row = cur.fetchone()
+        return row[0] if row else None
+    finally:
+        conn.close()
+
+
+def set_last_processed_date(date):
+    """Set ONLY after a date's own 4-part update has fully succeeded -
+    never before, so a crash mid-run is retried from the same date on
+    the next call, never silently skipped."""
+    conn = _conn()
+    try:
+        conn.execute(
+            "INSERT INTO signal_scorecard_job_state (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (LAST_PROCESSED_DATE_KEY, date))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _now_iso():

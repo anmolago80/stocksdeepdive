@@ -89,6 +89,19 @@ def period_eligible(entry_date, as_of_date, period):
     return as_of_date >= end_date
 
 
+def first_results_date(earliest_entry_date, period):
+    """TASK 133 PART A2 (Director-directed, owner-approved, 31 Dec
+    2026) - the date `period` first becomes eligible for ANY position,
+    given the single earliest entry_date across every position
+    (never per-position - one shared "First results" date for the
+    whole page, so every table's own empty state points at the same
+    day). Returns None if there are no positions at all yet (nothing
+    to add months to)."""
+    if earliest_entry_date is None:
+        return None
+    return sre._add_months(earliest_entry_date, PERIOD_MONTHS[period])
+
+
 def compute_position_period_return(entry_price, price_history, entry_date, period):
     """{"return_pct", "worst_drawdown_pct"} for ONE position over
     `period`, or None if the position's own price history doesn't yet
