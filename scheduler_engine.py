@@ -196,6 +196,18 @@ except Exception as _e:
     admin_metrics_store = None
     _log_guarded_import_failure("admin_metrics_store", _e)
 
+# TASK 134 (Director-directed, owner-approved, 31 Dec 2026) - same
+# guarded-import shape as admin_metrics_store above; check_and_alert_
+# job_health() below already treats a missing module defensively
+# (owner_alerts_store.add_alert() itself never raises), but a plain
+# AttributeError on `None.alert_job_failure` would still be worse
+# than this guard - never actually expected to fire in production.
+try:
+    import owner_alerts_store
+except Exception as _e:
+    owner_alerts_store = None
+    _log_guarded_import_failure("owner_alerts_store", _e)
+
 # Admin Dashboard Analytics Commit 4 prep (26 Sep 2026): visitor_classify's
 # own in-memory DNS-verification cache needs a periodic sweep of expired
 # entries (see visitor_classify.sweep_expired_dns_cache()'s own docstring)
@@ -4105,19 +4117,27 @@ def _admin_job_ran_at_or_after(job_statuses_by_name, job_name, scheduled_at):
     return last_run.astimezone(timezone.utc) >= scheduled_at
 
 
-def admin_did_not_run_jobs(now=None, job_statuses=None):
+def admin_did_not_run_jobs(now=None, job_statuses=None, grace_hours=None):
     """[job_name, ...] - every job that has not completed an attempt
     for today's (or, for "industries", this week's) scheduled run,
-    more than _ADMIN_DID_NOT_RUN_GRACE_HOURS (2) past when it should
-    have started. A job not yet due today (or whose own switch is off,
-    for the two switch-gated entries) is never flagged - this is
-    "missing", never "early".
+    more than `grace_hours` (default _ADMIN_DID_NOT_RUN_GRACE_HOURS,
+    2) past when it should have started. A job not yet due today (or
+    whose own switch is off, for the two switch-gated entries) is
+    never flagged - this is "missing", never "early".
 
     `now`/`job_statuses` (test seams): default to the real current UTC
     time / a live admin_metrics_store.all_job_statuses() read for
-    every real caller (the Admin Dashboard page itself). Never raises -
-    returns [] if admin_metrics_store itself is unavailable."""
+    every real caller (the Admin Dashboard page itself). `grace_hours`
+    (TASK 134, Director-directed, owner-approved, 31 Dec 2026): an
+    explicit override - the Admin Dashboard's own display still uses
+    the original 2h grace (passing nothing), while check_and_alert_
+    job_health()'s own missed-run ALERT uses a separate, longer 3h
+    grace (passing 3) - two different thresholds for two different
+    purposes, sharing this SAME schedule-lookup logic rather than a
+    2nd copy of it. Never raises - returns [] if admin_metrics_store
+    itself is unavailable."""
     now = now or datetime.now(timezone.utc)
+    grace_hours = _ADMIN_DID_NOT_RUN_GRACE_HOURS if grace_hours is None else grace_hours
     if job_statuses is None:
         if admin_metrics_store is None:
             return []
@@ -4132,7 +4152,7 @@ def admin_did_not_run_jobs(now=None, job_statuses=None):
     for job_name, schedule_fn in _ADMIN_DID_NOT_RUN_DAILY_SCHEDULE.items():
         hour, minute = schedule_fn()
         scheduled_at = datetime(today.year, today.month, today.day, hour, minute, tzinfo=timezone.utc)
-        if now < scheduled_at + timedelta(hours=_ADMIN_DID_NOT_RUN_GRACE_HOURS):
+        if now < scheduled_at + timedelta(hours=grace_hours):
             continue
         if not _admin_job_ran_at_or_after(by_name, job_name, scheduled_at):
             flagged.append(job_name)
@@ -4145,24 +4165,138 @@ def admin_did_not_run_jobs(now=None, job_statuses=None):
             continue
         hour, minute = schedule_fn()
         scheduled_at = datetime(today.year, today.month, today.day, hour, minute, tzinfo=timezone.utc)
-        if now < scheduled_at + timedelta(hours=_ADMIN_DID_NOT_RUN_GRACE_HOURS):
+        if now < scheduled_at + timedelta(hours=grace_hours):
             continue
         if not _admin_job_ran_at_or_after(by_name, job_name, scheduled_at):
             flagged.append(job_name)
 
     # "industries" - genuinely weekly (Saturday 23:00 UTC checkpoint,
     # same as _industries_trigger_due() above) - flagged only once
-    # this week's own checkpoint is more than 2h in the past.
+    # this week's own checkpoint is more than `grace_hours` in the past.
     try:
         import commodities_engine
         checkpoint = commodities_engine._most_recent_saturday_2300_utc(now)
-        if now >= checkpoint + timedelta(hours=_ADMIN_DID_NOT_RUN_GRACE_HOURS):
+        if now >= checkpoint + timedelta(hours=grace_hours):
             if not _admin_job_ran_at_or_after(by_name, "industries", checkpoint):
                 flagged.append("industries")
     except Exception:
         pass
 
     return flagged
+
+
+# TASK 134 (Director-directed, owner-approved, 31 Dec 2026) - item 1c's
+# own, longer grace period for the "did not run" ALERT (distinct from
+# the Admin Dashboard's own 2h display threshold above).
+_JOB_FAILURE_MISSED_RUN_GRACE_HOURS = 3
+
+
+def check_and_alert_job_health(log=print, now=None):
+    """TASK 134 - item 1: puts the SAME failures the Admin Dashboard's
+    own "Nightly jobs - last run" table already shows into the owner-
+    only admin bell (owner_alerts_store, source="job_failure", HIGH
+    priority), one entry per job per UTC day (updated in place on
+    every later tick the same day, never duplicated):
+      a) any job whose last recorded result is "error"/"timeout".
+      b) any job that has used up today's own daily retry cap
+         (_INTERRUPTED_JOB_ATTEMPTS_KEY) without a recorded "ok"
+         result for today.
+      c) any job more than _JOB_FAILURE_MISSED_RUN_GRACE_HOURS (3)
+         past its own scheduled time with no completed attempt at all
+         (admin_did_not_run_jobs(), same schedule config the Admin
+         Dashboard's own 2h "did not run" display already uses, just
+         a longer grace for this alert).
+    Also sends ONE push to the owner per job per day (only on the
+    FIRST detection that day - add_alert()'s own return value tells
+    this apart from a routine same-day re-check). Never raises -
+    every alert/push write is already defensive at its own layer
+    (owner_alerts_store.add_alert() never raises; push failures are
+    caught here) so a bad write can never break this function, let
+    alone the scheduler tick that calls it."""
+    if owner_alerts_store is None:
+        return
+    now = now or datetime.now(timezone.utc)
+    link = owner_alerts_store.admin_dashboard_link()
+    try:
+        job_statuses = admin_metrics_store.all_job_statuses() if admin_metrics_store else []
+    except Exception:
+        job_statuses = []
+    by_name = {r["job"]: r for r in job_statuses}
+    today = now.strftime("%Y-%m-%d")
+
+    def _notify(job_name, reason):
+        is_new = owner_alerts_store.alert_job_failure(job_name, reason, link=link, log=log)
+        if is_new:
+            _push_job_failure_to_owner(job_name, reason, link, log=log)
+
+    # a) failed/raised.
+    for row in job_statuses:
+        if row.get("result") in ("error", "timeout"):
+            _notify(row["job"], f"{row['result']}: {row.get('detail') or 'no detail recorded'}")
+
+    # b) daily attempt cap exhausted without a recorded success today.
+    try:
+        state = _load_state()
+    except Exception:
+        state = {}
+    for job_name, attempts_key in _INTERRUPTED_JOB_ATTEMPTS_KEY.items():
+        try:
+            day_key = _interrupted_job_day_key(job_name, state, now)
+            attempts_today = (state.get(attempts_key) or {}).get(day_key, 0) if day_key else 0
+            if attempts_today < _DAILY_JOB_RETRY_CAP:
+                continue
+            row = by_name.get(job_name)
+            succeeded_today = (
+                row is not None and row.get("result") == "ok"
+                and (row.get("last_run_at") or "").startswith(today)
+            )
+            if not succeeded_today:
+                _notify(job_name, f"used up today's {_DAILY_JOB_RETRY_CAP} retry attempts "
+                                   f"without succeeding")
+        except Exception as e:
+            log(f"[scheduler] check_and_alert_job_health: attempt-cap check for "
+                f"{job_name} failed: {e}")
+
+    # c) missed run entirely, 3h past due.
+    try:
+        for job_name in admin_did_not_run_jobs(
+                now=now, job_statuses=job_statuses,
+                grace_hours=_JOB_FAILURE_MISSED_RUN_GRACE_HOURS):
+            hour, minute = _job_failure_due_time(job_name)
+            due_text = (f"did not run - was due around {hour:02d}:{minute:02d} UTC"
+                        if hour is not None else "did not run - more than "
+                        f"{_JOB_FAILURE_MISSED_RUN_GRACE_HOURS}h past its own due time")
+            _notify(job_name, due_text)
+    except Exception as e:
+        log(f"[scheduler] check_and_alert_job_health: missed-run check failed: {e}")
+
+
+def _job_failure_due_time(job_name):
+    """(hour, minute) UTC for `job_name`'s own scheduled run, from the
+    SAME config admin_did_not_run_jobs() itself reads - (None, None)
+    for "industries" (a weekly Saturday checkpoint, not a daily hour)
+    or any job this module has no schedule entry for."""
+    if job_name in _ADMIN_DID_NOT_RUN_DAILY_SCHEDULE:
+        return _ADMIN_DID_NOT_RUN_DAILY_SCHEDULE[job_name]()
+    if job_name in _ADMIN_DID_NOT_RUN_SWITCH_GATED:
+        return _ADMIN_DID_NOT_RUN_SWITCH_GATED[job_name][0]()
+    return None, None
+
+
+def _push_job_failure_to_owner(job_name, reason, link, log=print):
+    try:
+        import ai_gate
+        import push_send
+        if not push_send.is_configured():
+            return
+        push_send.send_to_email(
+            ai_gate.owner_email(),
+            f"Job failed: {job_name}",
+            reason,
+            url=link,
+        )
+    except Exception as e:
+        log(f"[scheduler] job-failure push for {job_name} failed: {e}")
 
 
 def interrupted_jobs_banner_items(state=None, now=None):
@@ -5703,6 +5837,17 @@ def _loop(log):
         # "extract so it's testable" pattern this module already uses
         # for _run_top100_job_if_due().
         _maybe_log_daily_peak_summary(log)
+        # TASK 134 (Director-directed, owner-approved, 31 Dec 2026) -
+        # checked once per tick, unconditionally (a handful of cheap
+        # store reads) - own try/except so a failure here NEVER blocks
+        # the real scan/job work in the try block right below (this
+        # function's own body is already defensive throughout, but a
+        # 2nd layer here costs nothing and matches the Director's own
+        # "never let alert-writing break a job" instruction literally).
+        try:
+            check_and_alert_job_health(log=log)
+        except Exception as e:
+            log(f"[scheduler] check_and_alert_job_health failed: {e}")
         try:
             cfg = _cfg()
             if cfg["enabled"]:

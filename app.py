@@ -2241,7 +2241,9 @@ def _render_admin_bell():
         # trigger in Streamlit (a popover's own body runs on every
         # script rerun, open or not - same as st.expander) - the
         # closest honest equivalent is this explicit button.
-        _recent_alerts = owner_alerts_store.recent_alerts(limit=20)
+        # TASK 134 (Director-directed, owner-approved, 31 Dec 2026):
+        # "newest first, max 30" - was 20.
+        _recent_alerts = owner_alerts_store.recent_alerts(limit=owner_alerts_store.POPOVER_LIMIT)
         if _recent_alerts:
             st.markdown("**Watchdog alerts**")
             if st.button("Mark all read", key="admin_bell_mark_read"):

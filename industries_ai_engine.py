@@ -35,6 +35,7 @@ import ai_gate
 import ai_usage_store
 import driver_engine
 import industries_config as ic
+import owner_alerts_store
 import industries_engine as ie
 import industries_store
 
@@ -1161,6 +1162,8 @@ def submit_industries_batch(now=None, log=print):
         return None
     if not under_monthly_cap():
         log(f"[industries] monthly cap (${INDUSTRIES_MONTHLY_CAP_USD:.2f}) reached - not submitting")
+        owner_alerts_store.alert_cost_cap_reached(
+            "Industries", INDUSTRIES_MONTHLY_CAP_USD, cost_this_month_usd(), log=log)
         return None
 
     backfill_missing_fund_snapshots(log=log)
@@ -1266,6 +1269,8 @@ def submit_admin_refresh_all_batch(now=None, log=print):
         return None
     if not under_monthly_cap():
         log(f"[industries] monthly cap (${INDUSTRIES_MONTHLY_CAP_USD:.2f}) reached - not submitting")
+        owner_alerts_store.alert_cost_cap_reached(
+            "Industries", INDUSTRIES_MONTHLY_CAP_USD, cost_this_month_usd(), log=log)
         return None
 
     # TASK 122 (Part A3): same parallel-headline-fetch fix as
@@ -1392,6 +1397,7 @@ def poll_and_ingest_industries_batch(log=print, now=None):
                 "submitted_at": state.get("submitted_at")}
 
     ingested, failed = [], []
+    rejected_with_reasons = []
     total_cost_usd = 0.0
     try:
         for result in client.messages.batches.results(state["batch_id"]):
@@ -1432,10 +1438,16 @@ def poll_and_ingest_industries_batch(log=print, now=None):
             outcome = _ingest_ai_text(key, ctx, text, cost_usd, now=now,
                                        stop_reason=getattr(msg, "stop_reason", None), log=log)
             (ingested if outcome.get("ok") else failed).append(key)
+            if not outcome.get("ok"):
+                rejected_with_reasons.append((key, outcome.get("error") or "rejected"))
     finally:
         industries_store.clear_batch_state()
     log(f"[industries] batch {state['batch_id']} ingested: {len(ingested)} ok, {len(failed)} failed, "
         f"actual cost ${total_cost_usd:.4f}")
+    if rejected_with_reasons:
+        owner_alerts_store.alert_ai_rejected(
+            "Industries", len(rejected_with_reasons), len(ingested) + len(rejected_with_reasons),
+            rejected_with_reasons, log=log)
     return {"ingested": ingested, "failed": failed}
 
 

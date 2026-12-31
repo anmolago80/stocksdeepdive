@@ -49,6 +49,7 @@ import os
 import ai_settings_store
 import ai_usage_store
 import i18n
+import owner_alerts_store
 import paywall_engine
 
 
@@ -126,6 +127,11 @@ def check(email, feature, lang="en"):
     except Exception:
         return False, i18n.t("aigate.temp_unavailable", lang), tier
     if spend >= settings["monthly_spend_cap_usd"]:
+        # TASK 134 (Director-directed, owner-approved, 31 Dec 2026) -
+        # the site-wide spend cap, distinct from each AI feature's own
+        # per-feature cap (those alert from their own module).
+        owner_alerts_store.alert_cost_cap_reached(
+            "Site-wide (ai_gate)", settings["monthly_spend_cap_usd"], spend)
         return False, i18n.t("aigate.monthly_cap", lang), tier
 
     try:

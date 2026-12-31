@@ -24,6 +24,7 @@ import cyclical_gems_config as cgc
 import cyclical_gems_engine
 import cyclical_gems_store as store
 import driver_engine
+import owner_alerts_store
 
 CYCLICAL_GEMS_MODEL = ai_client.CYCLICAL_GEMS_MODEL
 MAX_HEADLINES_PER_REFRESH = 20
@@ -668,6 +669,8 @@ def submit_batch(now=None, log=print):
         return None
     if not under_monthly_cap():
         log(f"[cyclical_gems] monthly cap (${cgc.CYCLICAL_GEMS_MONTHLY_CAP_USD:.2f}) reached - not submitting")
+        owner_alerts_store.alert_cost_cap_reached(
+            "Cyclical gems", cgc.CYCLICAL_GEMS_MONTHLY_CAP_USD, cost_this_month_usd(), log=log)
         return None
 
     groups = _refresh_classification(now=now, log=log)
@@ -766,6 +769,12 @@ def poll_and_ingest_batch(log=print, now=None):
         return {"status": batch.processing_status, "ingested": 0}
 
     ingested, failed = 0, 0
+    # TASK 134 (Director-directed, owner-approved, 31 Dec 2026) - item
+    # 3: (ticker, reason) for every answer _ingest_ai_text() itself
+    # rejected (a genuine validator rejection) - NOT the batch-level
+    # "entry.result.type != succeeded" case just below, which never
+    # produced an AI answer to judge at all.
+    rejected_with_reasons = []
     try:
         results = client.with_options(max_retries=0).messages.batches.results(state["batch_id"])
     except Exception as e:
@@ -787,15 +796,21 @@ def poll_and_ingest_batch(log=print, now=None):
             usage = message.usage
             cost_usd = ai_client.estimate_cost_usd(CYCLICAL_GEMS_MODEL, usage.input_tokens,
                                                      usage.output_tokens, batch=True)
-            ok, _, _ = _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=now,
-                                        model=CYCLICAL_GEMS_MODEL, batch_id=state["batch_id"],
-                                        stop_reason=getattr(message, "stop_reason", None), log=log)
+            ok, _, reason = _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=now,
+                                             model=CYCLICAL_GEMS_MODEL, batch_id=state["batch_id"],
+                                             stop_reason=getattr(message, "stop_reason", None), log=log)
             ingested += 1 if ok else 0
             failed += 0 if ok else 1
+            if not ok:
+                rejected_with_reasons.append((ticker, reason or "rejected"))
         except Exception as e:
             log(f"[cyclical_gems] {ticker}: batch result ingest failed: {e}")
             failed += 1
 
     store.clear_batch_state()
     log(f"[cyclical_gems] batch {state['batch_id']} ingested: {ingested} ok, {failed} failed")
+    if rejected_with_reasons:
+        owner_alerts_store.alert_ai_rejected(
+            "Cyclical gems", len(rejected_with_reasons), ingested + len(rejected_with_reasons),
+            rejected_with_reasons, log=log)
     return {"status": "ended", "ingested": ingested, "failed": failed}
