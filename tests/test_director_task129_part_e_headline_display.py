@@ -104,12 +104,15 @@ print("PART 3: _render_...()'s own display calls the normalizer")
 
 _whole_src = inspect.getsource(app)
 check("[3a] the 'Kept' display routes row['kept_titles'] through "
-      "_t127_hrc_title_list() before slicing/joining",
-      'st.write("Kept: " + "; ".join(_t127_hrc_title_list(row["kept_titles"])[:10]))'
+      "_t127_hrc_title_list() before slicing/joining - TASK 137 PART B1 (Director-"
+      "directed, owner-approved, 31 Dec 2026) moved this from st.write() to st.text() "
+      "(byte-for-byte, no markdown reinterpretation) without changing the normalizer call",
+      'st.text("Kept: " + "; ".join(_t127_hrc_title_list(row["kept_titles"])[:10]))'
       in _whole_src)
 check("[3b] the 'Dropped' display routes row['dropped_titles'] through "
-      "_t127_hrc_title_list() too - the same footgun applies to it",
-      'st.write("Dropped: " + "; ".join(_t127_hrc_title_list(row["dropped_titles"])[:10]))'
+      "_t127_hrc_title_list() too - the same footgun applies to it (also moved to "
+      "st.text() by TASK 137 PART B1)",
+      'st.text("Dropped: " + "; ".join(_t127_hrc_title_list(row["dropped_titles"])[:10]))'
       in _whole_src)
 
 

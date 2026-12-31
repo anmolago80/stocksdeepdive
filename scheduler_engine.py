@@ -7089,6 +7089,17 @@ def start(log=print):
                             "skipped - another process already holds the lock")
                         return
                     try:
+                        # TASK 137 PART A2 (Director-directed, owner-
+                        # approved, 31 Dec 2026): the one-off 10% flag
+                        # re-check (resets every False/0 row to NULL
+                        # so the fixed parser re-processes it) runs
+                        # INSIDE this same lock, right before the
+                        # ordinary backfill - a no-op after its own
+                        # first real run (insider_store.ten_percent_
+                        # flag_recheck_done() guards it), so this
+                        # never doubles the reset even with both of
+                        # start()'s own call sites racing for the lock.
+                        insider_engine.reset_ten_percent_owner_flags_for_recheck_once(log=log)
                         insider_engine.run_full_backfill_ten_percent_owner_flags(log=log)
                     finally:
                         _release_job_lock("insider_backfill")

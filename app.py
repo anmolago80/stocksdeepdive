@@ -36873,10 +36873,34 @@ def _render_task122_live_check_admin_panel():
         for row in _t127_hrc_result["rows"]:
             st.write(f"**{row['ticker']}** ({row['company_name']}): fetched {row['fetched']}, "
                      f"kept {row['kept']}")
+            # TASK 137 PART B1 (Director-directed, owner-approved, 31 Dec
+            # 2026): st.write()/st.markdown() interpret the joined string as
+            # Markdown - any "; "-joined title containing its own markdown-
+            # significant characters could be reformatted on render, and
+            # TASK 131's own investigation into the live VALE one-letter-
+            # per-line symptom needs a rendering path that is GUARANTEED
+            # not to reinterpret the joined text at all. st.text()/st.code()
+            # render the exact string byte-for-byte, so this panel uses
+            # those instead for the Kept/Dropped lines themselves.
             if row["kept_titles"]:
-                st.write("Kept: " + "; ".join(_t127_hrc_title_list(row["kept_titles"])[:10]))
+                st.text("Kept: " + "; ".join(_t127_hrc_title_list(row["kept_titles"])[:10]))
             if row["dropped_titles"]:
-                st.write("Dropped: " + "; ".join(_t127_hrc_title_list(row["dropped_titles"])[:10]))
+                st.text("Dropped: " + "; ".join(_t127_hrc_title_list(row["dropped_titles"])[:10]))
+            # TASK 137 PART B2 (Director-directed, owner-approved, 31 Dec
+            # 2026): a collapsed "Raw titles" section showing repr() of the
+            # first 10 kept and first 10 dropped titles, plus each one's own
+            # source - repr() shows hidden/invisible characters (zero-width
+            # spaces, BOM, etc.) that an ordinary rendered string hides,
+            # exactly the class of bug TASK 131's own normalizer comment
+            # describes - letting the owner see precisely what came back
+            # from each feed, not just the (possibly still-wrong) display.
+            with st.expander(f"{row['ticker']}: Raw titles (repr)", expanded=False):
+                st.write("Kept:")
+                for item in row.get("kept_items_raw", []):
+                    st.text(f"{item.get('title')!r}  (source={item.get('source')!r})")
+                st.write("Dropped:")
+                for item in row.get("dropped_items_raw", []):
+                    st.text(f"{item.get('title')!r}  (source={item.get('source')!r})")
 
 
 def _t127_hrc_title_list(value):
@@ -36929,14 +36953,35 @@ def _run_task127_headline_relevance_check():
             rows.append({"ticker": ticker, "company_name": company_name, "fetched": 0, "kept": 0,
                          "kept_titles": [], "dropped_titles": [], "error": str(e)})
             continue
+        # TASK 137 PART B3 (Director-directed, owner-approved, 31 Dec
+        # 2026): log repr() for EVERY title fetched for these 3 fixed
+        # tickers, during a C6 run only - deliberately bypassing
+        # portfolio_news_engine._normalize_headline_title()'s own
+        # module-level 20-line-per-process cap on ITS log (confirmed
+        # root cause of why the live VALE investigation never had a
+        # raw title logged: 20 earlier OCL ASX titles already used up
+        # that whole cap before VALE's own fetch ran this same
+        # process). repr() so a hidden/invisible character (zero-width
+        # space, BOM, etc.) is visible instead of swallowed by print().
+        for item in all_items:
+            print(f"[admin C6] {ticker} raw title: {item.get('title')!r} "
+                  f"(source={item.get('source')!r})")
         kept_items = pne.relevant_headlines(all_items, company_name, ticker)
         kept_titles = {(i.get("title") or "").strip() for i in kept_items}
-        dropped_titles = [(i.get("title") or "").strip() for i in all_items
-                           if (i.get("title") or "").strip() and (i.get("title") or "").strip() not in kept_titles]
+        dropped_items = [i for i in all_items
+                          if (i.get("title") or "").strip()
+                          and (i.get("title") or "").strip() not in kept_titles]
+        dropped_titles = [(i.get("title") or "").strip() for i in dropped_items]
         rows.append({
             "ticker": ticker, "company_name": company_name,
             "fetched": len(all_items), "kept": len(kept_items),
             "kept_titles": sorted(kept_titles), "dropped_titles": sorted(set(dropped_titles)),
+            # TASK 137 PART B2: the raw ITEM dicts (title + source), not
+            # just the deduped/sorted title strings above - the admin
+            # panel's own "Raw titles" expander shows repr() of each
+            # title exactly as fetched, plus which feed it came from.
+            "kept_items_raw": kept_items[:10],
+            "dropped_items_raw": dropped_items[:10],
         })
     return {"rows": rows, "run_at_utc": run_at.strftime("%Y-%m-%d %H:%M:%S")}
 

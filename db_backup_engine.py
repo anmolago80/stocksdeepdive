@@ -480,6 +480,12 @@ REBUILDABLE_TABLES = [
     # type detection), same "learn-once cache a later live SEC check
     # naturally re-confirms" shape as fx_decision_confirmed above.
     "foreign_issuer_flag",
+    # TASK 137 PART A2 (31 Dec 2026) - insider_store.py's own single-row
+    # one-off-reset marker (is_ten_percent_owner backfill re-check) -
+    # rebuildable: a fresh/missing row just means the one-off reset runs
+    # again on the next deploy, same shape as the other process-state
+    # markers already classified here.
+    "ten_percent_flag_recheck",
     "health_policy_dataset_cache",
     "insider_fetch_log", "insider_filings",
     "job_status",

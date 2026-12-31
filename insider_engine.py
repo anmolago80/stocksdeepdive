@@ -480,11 +480,27 @@ def _parse_form4(url, log=print):
         # for this purpose, per the Director's own "directors and
         # officers only" main-figure wording - excluding them would
         # undercount, not just mislabel, the main direction/count/value).
+        #
+        # TASK 137 PART A1 fix (Director-directed, owner-approved, 31
+        # Dec 2026, confirmed live on SEC): _flag() only ever matched
+        # the literal text "1" - newer SEC filings (e.g. BLKB filing
+        # 0000905148-26-005194, Clearlake Capital, isTenPercentOwner=
+        # true, sold 8,000,000 shares ~$414m) write "true"/"false"
+        # instead, so is_ten_percent_owner silently stayed False for
+        # every one of them (and would ALSO have silently stayed False
+        # for isDirector/isOfficer written the same way, even though no
+        # live case of that combination was reported - fixed for all
+        # three together since they're read by the exact same helper).
+        # Case-insensitive, whitespace-stripped match against EITHER
+        # "1" or "true" - "0"/"false"/absent/anything else is False,
+        # same as before.
         rel_el = root.find(".//reportingOwnerRelationship")
         if rel_el is not None:
             def _flag(tag):
                 el = rel_el.find(tag)
-                return el is not None and (el.text or "").strip() == "1"
+                if el is None or not el.text:
+                    return False
+                return el.text.strip().lower() in ("1", "true")
             is_director = _flag("isDirector")
             is_officer = _flag("isOfficer")
             is_ten_pct = _flag("isTenPercentOwner")
@@ -802,6 +818,33 @@ def backfill_ten_percent_owner_flags(limit=BACKFILL_TEN_PERCENT_MAX_PER_RUN, log
         log(f"[insider_engine] backfill_ten_percent_owner_flags: "
             f"{updated} of {len(rows)} checked filing(s) updated")
     return updated
+
+
+def reset_ten_percent_owner_flags_for_recheck_once(log=print):
+    """TASK 137 PART A2 (Director-directed, owner-approved, 31 Dec
+    2026, confirmed live on SEC): a ONE-OFF pass that resets is_ten_
+    percent_owner back to NULL for every SEC row currently stored as
+    False/0 (insider_store.reset_false_ten_percent_owner_flags()),
+    so the EXISTING backfill machinery (run_full_backfill_ten_
+    percent_owner_flags() - same lock, 0.25s pacing, hard ceiling,
+    verified re-read) re-parses them with the now-fixed _flag() (see
+    that function's own TASK 137 PART A1 comment - it used to only
+    match the literal "1", missing newer SEC filings that write
+    "true"/"false" instead). Guarded by insider_store.ten_percent_
+    flag_recheck_done() so this never repeats on a later deploy.
+    Logs "10% flag re-check: N rows reset" (N == 0 after the first
+    real run, including every later call - the guard above returns
+    immediately without a log line then, so this is never logged
+    twice). Call this BEFORE run_full_backfill_ten_percent_owner_
+    flags() - the caller (scheduler_engine.start()'s existing
+    deploy-time thread, inside the SAME "insider_backfill" lock) is
+    responsible for that ordering, same as it already is for every
+    other interaction with this module's own backfill state."""
+    if insider_store.ten_percent_flag_recheck_done():
+        return
+    n = insider_store.reset_false_ten_percent_owner_flags()
+    insider_store.mark_ten_percent_flag_recheck_done()
+    log(f"[insider_engine] 10% flag re-check: {n} rows reset")
 
 
 def run_full_backfill_ten_percent_owner_flags(batch_size=BACKFILL_TEN_PERCENT_MAX_PER_RUN, log=print):

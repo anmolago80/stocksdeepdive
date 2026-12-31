@@ -103,6 +103,17 @@ def _conn():
             checked_at TEXT NOT NULL
         )"""
     )
+    # TASK 137 PART A2 (Director-directed, owner-approved, 31 Dec
+    # 2026) - a single-row marker (CHECK(id = 1) makes a second row
+    # impossible) guarding the one-off is_ten_percent_owner reset
+    # (see reset_false_ten_percent_owner_flags()'s own docstring)
+    # from ever repeating on a later deploy.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS ten_percent_flag_recheck (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            done_at TEXT NOT NULL
+        )"""
+    )
     return conn
 
 
@@ -236,6 +247,47 @@ def get_ten_percent_owner_flag(ticker, link):
     if row is None or row[0] is None:
         return None
     return bool(row[0])
+
+
+def ten_percent_flag_recheck_done():
+    """True once the TASK 137 PART A2 one-off is_ten_percent_owner
+    reset has already run - checked BEFORE reset_false_ten_percent_
+    owner_flags() so it never repeats on a later deploy."""
+    with _conn() as conn:
+        row = conn.execute("SELECT 1 FROM ten_percent_flag_recheck WHERE id = 1").fetchone()
+    return row is not None
+
+
+def mark_ten_percent_flag_recheck_done():
+    with _conn() as conn:
+        conn.execute(
+            "INSERT INTO ten_percent_flag_recheck (id, done_at) VALUES (1, ?) "
+            "ON CONFLICT(id) DO NOTHING",
+            (_now(),),
+        )
+
+
+def reset_false_ten_percent_owner_flags():
+    """TASK 137 PART A2 (Director-directed, owner-approved, 31 Dec
+    2026, confirmed live on SEC): insider_engine._flag() used to only
+    match the literal text "1" - newer SEC filings write "true"/
+    "false" instead, so every one of those silently stored is_ten_
+    percent_owner=False (never NULL - the parse genuinely ran, it
+    just read the wrong answer). Sets is_ten_percent_owner back to
+    NULL for every 'sec' row CURRENTLY stored as False/0 (NEVER a row
+    already NULL, and NEVER a row already True - this is a re-check
+    of a specific wrong answer, not a blanket wipe) so the EXISTING
+    backfill machinery (run_full_backfill_ten_percent_owner_flags() -
+    same lock, 0.25s pacing, hard ceiling, verified re-read) re-parses
+    them with the now-fixed _flag(). Returns the number of rows
+    reset - the caller (insider_engine.reset_ten_percent_owner_flags_
+    for_recheck_once()) logs it."""
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE insider_filings SET is_ten_percent_owner = NULL "
+            "WHERE source = 'sec' AND is_ten_percent_owner = 0"
+        )
+        return cur.rowcount
 
 
 def get_foreign_issuer_flag(ticker):
