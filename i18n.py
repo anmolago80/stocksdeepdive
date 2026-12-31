@@ -271,6 +271,17 @@ EN = {
         "history ({history}%, capped at tier ceiling)"
     ),
 
+    # TASK 136 (Director-directed, owner-approved, 31 Dec 2026) -
+    # Japan note: for a .T ticker where Yahoo genuinely has no analyst
+    # growth estimate at all (yahoo_estimate_status == "no_coverage",
+    # never "fetch_failed"/"non_positive" - see nightly_scan.py's own
+    # "Yahoo Estimate Status" row field), shown as a tooltip/icon on
+    # the Scanner row and a caption next to Fair Value on Deep Dive.
+    "scanner.japan_no_analyst_estimate_note": (
+        "No analyst estimates for most Japanese companies - fair "
+        "value uses past growth and is less reliable."
+    ),
+
     # Push 2 (owner-directed, 30 Sep 2026): the Deep Dive discount
     # caption used to just name a step-table tier ("discount tier: mid-
     # cap (US$10B-50B)") with no visible breakdown - now that the size
@@ -5380,6 +5391,12 @@ ES = {
     "dd.growth_source_analyst_1y_blend": (
         "Consenso del próximo año del analista ({consensus}%) combinado "
         "con el historial de FCF ({history}%, limitado al techo del nivel)"
+    ),
+
+    "scanner.japan_no_analyst_estimate_note": (
+        "No hay estimaciones de analistas para la mayoría de las "
+        "empresas japonesas - el valor justo usa el crecimiento "
+        "pasado y es menos fiable."
     ),
 
     "dd.discount_breakdown": (

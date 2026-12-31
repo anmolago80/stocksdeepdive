@@ -1762,6 +1762,21 @@ def analyze_ticker_lite(ticker, attention_lite=True, discount_rate=None,
         # never read by calculate_long_score()/composite_score()/
         # select_top100_pool() or any other ranking/selection logic.
         "Growth Source": iv_meta.get("growth_source"),
+        # TASK 136 (Director-directed, owner-approved, 31 Dec 2026) -
+        # pure passthrough of fcf_valuation_engine's own yahoo_estimate_
+        # status ("ok"/"ok_1y"/"non_positive"/"no_coverage"/"fetch_
+        # failed"/None - see capm_engine.get_growth_estimates_5y()'s own
+        # docstring for exactly what each means), same "display only,
+        # never read by any ranking/selection logic" rule as Growth
+        # Source right above. Exists so the Scanner table/Deep Dive can
+        # show a plain-language note for a market (Japan's .T tickers)
+        # where Yahoo genuinely has no analyst coverage for most
+        # companies, without re-deriving the status from growth_source
+        # alone (growth_source=="history" is ALSO true for "fetch_
+        # failed"/"non_positive", which must never be shown as "no
+        # analyst estimate" - app.py's own Deep Dive caption already
+        # makes exactly this distinction for dcf_yahoo_estimate_status).
+        "Yahoo Estimate Status": iv_meta.get("yahoo_estimate_status"),
         "Growth Raw": iv_meta.get("growth_raw"),
         "Growth Used": _g,
         "Growth Ceiling Used": iv_meta.get("growth_ceiling_used"),

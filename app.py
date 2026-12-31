@@ -12090,6 +12090,19 @@ def page_deep_dive():
                 st.caption(f"Discount tier: {_dd_tier}")
             if _dd_gsrc:
                 st.caption(f"Growth source: {_dd_gsrc}")
+            # TASK 136 (Director-directed, owner-approved, 31 Dec
+            # 2026): a .T ticker where Yahoo genuinely has no analyst
+            # growth estimate at all ("no_coverage", never "fetch_
+            # failed"/"non_positive" - a real Yahoo estimate that's
+            # just <=0 is never "no estimate") - shown regardless of
+            # which growth_source this particular company ultimately
+            # fell back to, since the point is "most Japanese
+            # companies have this gap", not this one company's own
+            # growth-source explanation above (which may or may not
+            # also be showing a "(no Yahoo estimate)" suffix already).
+            if (_dd.get("ticker") or "").upper().endswith(".T") \
+                    and _dd.get("dcf_yahoo_estimate_status") == "no_coverage":
+                st.caption(i18n.t("scanner.japan_no_analyst_estimate_note", _dd_lang))
             # Growth-never-zero rewrite, 1.2b (owner-directed, 30 Sep
             # 2026): show the RAW pre-cap signal next to the capped
             # figure the model actually compounds from, whenever a cap
@@ -14268,6 +14281,22 @@ def _render_overnight_scan_table(universe_label, overnight, show_market_pulse=Fa
                     f"({_tk} intrinsic value is more than 3x price)' "
                     "style='color:#fb7185;'>&#9888;</span>"
                     if _orow.get("DCF Unreliable") else ""
+                )
+                # TASK 136 (Director-directed, owner-approved, 31 Dec
+                # 2026): a .T ticker where Yahoo genuinely has no
+                # analyst growth estimate at all ("no_coverage", never
+                # "fetch_failed"/"non_positive" - see nightly_scan.py's
+                # own "Yahoo Estimate Status" field comment) gets a
+                # small info icon next to its Intrinsic Value, same
+                # append-after-the-number pattern as the DCF-unreliable
+                # warning right above - purely additive, never changes
+                # the number/color/flag already computed.
+                + (
+                    " <span title='"
+                    f"{html.escape(i18n.t('scanner.japan_no_analyst_estimate_note', _on_lang))}"
+                    "' style='color:#8aa0b8;'>&#9432;</span>"
+                    if _tk.upper().endswith(".T")
+                    and _orow.get("Yahoo Estimate Status") == "no_coverage" else ""
                 )
               )
             + _td(
@@ -35362,6 +35391,41 @@ def _render_card_extras_check_admin_panel():
     st.dataframe(pd.DataFrame(_rows), width='stretch', hide_index=True)
 
 
+def _render_asx_codes_not_in_use_panel():
+    """Owner-only "ASX codes not in use" admin list (TASK 136, Director-
+    directed, owner-approved, 31 Dec 2026) - every ticker insider_
+    engine.refresh_asx()/portfolio_news_engine._fetch_asx_announcements()
+    has found ASX reporting as a retired code (asx_announcements.
+    AsxCodeNotInUse), from asx_code_status_store.list_all(). Read-only -
+    this NEVER removes a ticker from any universe automatically (the
+    Director's own explicit instruction); it's purely informational, so
+    the owner can decide by hand whether a ticker should be dropped
+    somewhere else entirely."""
+    import asx_code_status_store
+
+    st.markdown("### ASX codes not in use")
+    st.caption(
+        "Every ticker ASX itself has reported as a retired code (not "
+        "re-checked for 30 days after each find). Informational only - "
+        "nothing here removes a ticker from any universe."
+    )
+    _rows = asx_code_status_store.list_all()
+    if not _rows:
+        st.info("None found yet.")
+        return
+    st.dataframe(
+        pd.DataFrame([
+            {
+                "Ticker": r["ticker"],
+                "Date found": r["found_at"],
+                "Past companies": ", ".join(r["past_companies"]) if r["past_companies"] else "-",
+            }
+            for r in _rows
+        ]),
+        width='stretch', hide_index=True,
+    )
+
+
 def _render_incremental_margin_admin_test_panel():
     """Owner-only "Incremental Operating Margin test" admin panel
     (TASK 104, Director-directed, 18 Dec 2026, standing admin-test-
@@ -41632,6 +41696,13 @@ def page_admin_dashboard():
         # admin_panel()'s own docstring. CHECK ONLY: zero edits to any
         # existing card, scoring, scheduler, or Deep Dive code.
         _render_card_extras_check_admin_panel()
+
+        # --- ASX CODES NOT IN USE (TASK 136, Director-directed, owner-
+        # approved, 31 Dec 2026) - see _render_asx_codes_not_in_use_
+        # panel()'s own docstring. Read-only list, purely additive next
+        # to every panel above, which it never touches.
+        st.markdown("---")
+        _render_asx_codes_not_in_use_panel()
 
         st.markdown("---")
         st.markdown("#### Top 200 checks")
