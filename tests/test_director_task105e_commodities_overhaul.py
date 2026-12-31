@@ -614,6 +614,18 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # minute(). No existing scheduling cadence, retry count, or job-
     # selection logic changed.
     "TASK 121D",
+    # TASK 134 (Director-directed, owner-approved, 31 Dec 2026) - puts
+    # the same job failures the Admin Dashboard's own "Nightly jobs"
+    # table shows into the owner-only admin bell: a new guarded
+    # owner_alerts_store import, admin_did_not_run_jobs()'s own new
+    # grace_hours override param (the Admin Dashboard's own display
+    # still uses its original 2h grace by default), a new
+    # check_and_alert_job_health()/_job_failure_due_time()/_push_job_
+    # failure_to_owner(), and one new call to check_and_alert_job_
+    # health() per _loop() tick (own try/except, never blocks the
+    # real scan/job work). No existing scheduling cadence, retry
+    # count, or job-selection logic changed.
+    "TASK 134",
 ]
 
 # TASK 120 (Director-directed, 27 Dec 2026, PART A3) legitimately (and
@@ -638,11 +650,28 @@ _LATER_LEGITIMATE_TOP100_GREPS = [
 
 
 def _latest_known_legitimate_base(default_base_sha, greps, repo_root):
-    """The most recent commit (by total reachable-commit count, this
-    branch's own history being linear) among `default_base_sha` and
-    every commit up to HEAD whose own message matches one of `greps` -
-    `default_base_sha` itself if no grep matches anything, or every
-    match is already its own ancestor."""
+    """The earliest commit on HEAD's own first-parent chain (main's
+    real merge sequence, since every merge this session performs is a
+    normal 2-parent `git merge`, never a squash) that is already a
+    descendant of `default_base_sha` AND of every commit up to HEAD
+    whose own message matches one of `greps` - `default_base_sha`
+    itself if no grep matches anything.
+
+    TASK 135 Step 1 fix (Director-directed merge-to-main sweep, 31 Dec
+    2026): an EARLIER version of this picked a single "most recent"
+    grep match by reachable-commit count. That breaks once more than
+    one legitimate review branch is merged into main in the same
+    sweep (e.g. TASK 121D/TASK 132/TASK 134 here): two such branches
+    are SIBLINGS (neither an ancestor of the other, both only
+    converging at HEAD via separate merge commits) and no single one
+    of them ever contains the OTHER's own changes - the real "zero
+    diff left over" point is necessarily a MERGE commit on main
+    itself, the first one that has absorbed every legitimate branch.
+    Walking main's own first-parent chain (oldest match first) finds
+    exactly that join point directly, rather than guessing at a single
+    side-branch tip and hoping it happens to be a superset of every
+    other legitimate change - robust to any number of simultaneously-
+    merged legitimate branches, not just a pairwise tie."""
     candidates = [default_base_sha]
     for grep in greps:
         found = subprocess.run(
@@ -657,11 +686,21 @@ def _latest_known_legitimate_base(default_base_sha, greps, repo_root):
     if not candidates:
         return default_base_sha
 
-    def _count(sha):
-        out = subprocess.run(["git", "rev-list", "--count", sha],
-                              cwd=repo_root, capture_output=True, text=True).stdout.strip()
-        return int(out or 0)
-    return max(candidates, key=_count)
+    mainline = subprocess.run(
+        ["git", "rev-list", "--first-parent", "--reverse", f"{default_base_sha}..HEAD"],
+        cwd=repo_root, capture_output=True, text=True,
+    ).stdout.strip().splitlines()
+    mainline.append(default_base_sha)  # default_base_sha trivially "contains" itself
+    for m in mainline:
+        if all(subprocess.run(["git", "merge-base", "--is-ancestor", c, m],
+                               cwd=repo_root).returncode == 0 for c in candidates):
+            return m
+    # No point on the mainline (up to and including HEAD) contains every
+    # candidate - should only happen if a candidate isn't actually
+    # reachable from HEAD via the first-parent chain at all; fall back
+    # to HEAD itself (still correct: HEAD contains everything merged
+    # into it, first-parent or not).
+    return "HEAD"
 
 
 _scheduler_temp_setback_base = _latest_known_legitimate_base(

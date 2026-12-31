@@ -248,9 +248,22 @@ importlib.reload(admin_metrics_store)
 importlib.reload(owner_alerts_store)
 importlib.reload(scheduler_engine)
 _state = {"commodities_attempts": {_NOW.strftime("%Y-%m-%d"): scheduler_engine._DAILY_JOB_RETRY_CAP}}
+# Isolate this scenario to (b) alone: without a "commodities" row at all,
+# (c)'s own "missed run entirely" check (admin_did_not_run_jobs(), real
+# wall-clock `now` vs this job's schedule) can ALSO fire whenever the
+# real `now` happens to be more than its own 3h grace past commodities'
+# scheduled hour - and since _notify() updates the SAME dedup_key in
+# place, whichever of (b)/(c) runs LAST would silently overwrite this
+# scenario's own (b)-only text. A row with SOME recent, non-"ok"
+# result (anything other than "error"/"timeout" too, to avoid (a) also
+# firing) satisfies _admin_job_ran_at_or_after() so (c) stays quiet,
+# leaving only (b) - what this scenario is actually testing.
+_job_statuses_3b = [{"job": "commodities", "result": "warn", "detail": "warn",
+                      "last_run_at": _NOW.isoformat()}]
 with mock.patch.object(scheduler_engine, "_load_state", return_value=_state), \
      mock.patch.object(scheduler_engine, "_interrupted_job_day_key",
                         return_value=_NOW.strftime("%Y-%m-%d")), \
+     mock.patch.object(admin_metrics_store, "all_job_statuses", return_value=_job_statuses_3b), \
      mock.patch.object(scheduler_engine, "_push_job_failure_to_owner"):
     scheduler_engine.check_and_alert_job_health(log=lambda *a: None, now=_NOW)
 _jf_cap = [a for a in owner_alerts_store.recent_alerts() if a["source"] == "job_failure"
