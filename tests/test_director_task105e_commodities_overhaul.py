@@ -626,6 +626,17 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # real scan/job work). No existing scheduling cadence, retry
     # count, or job-selection logic changed.
     "TASK 134",
+    # TASK 137 (Director-directed, owner-approved, 31 Dec 2026) PART
+    # A2 - the one-off is_ten_percent_owner re-check: scheduler_
+    # engine.py's existing deploy-time insider-backfill thread
+    # (_run_insider_ten_percent_backfill(), inside start()) now also
+    # calls insider_engine.reset_ten_percent_owner_flags_for_recheck_
+    # once() once, inside the SAME pre-existing "insider_backfill"
+    # lock, right before the pre-existing run_full_backfill_ten_
+    # percent_owner_flags() call - one new line, no existing
+    # scheduling cadence, lock, retry, or job-selection logic changed.
+    # temp_setback_engine.py is untouched by this task.
+    "TASK 137",
 ]
 
 # TASK 120 (Director-directed, 27 Dec 2026, PART A3) legitimately (and

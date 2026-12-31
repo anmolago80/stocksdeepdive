@@ -690,12 +690,32 @@ def submit_batch(now=None, log=print):
         log(f"[cyclical_gems] classified_companies() failed (market-comparison text will be skipped this run): {e}")
         industry_classified = {}
 
-    contexts_by_ticker = {}
-    for ticker in due:
+    # HOTFIX 3 (Director-directed, owner-approved, 31 Dec 2026,
+    # confirmed live in Railway logs 31 Dec 02:20:36 UTC: "[cyclical_
+    # gems] batch submission failed: 400 requests.1.custom_id: String
+    # should match pattern '^[a-zA-Z0-9_-]{1,64}$'"): custom_id MUST
+    # match that pattern - a ticker like BHP.AX/RIO.L/VALE3.SA (a dot)
+    # breaks it, and the WHOLE submission is rejected, not just that
+    # one request - this is WHY cyclical gems AI had never once run
+    # as a batch. Same fix TASK 114 already applied to temp_setback_
+    # ai_engine.py's own submit_temp_setback_batch() (and, following
+    # the same pattern, temp_setback_v2_ai_engine.py/top100_engine.py
+    # already use their own index-based ids too): index-based safe ids
+    # ("gem-0", "gem-1", ...), never derived from the ticker itself,
+    # so they are trivially always safe and always unique - no
+    # character-substitution scheme is needed, and none could
+    # accidentally collide two different tickers onto the same id the
+    # way e.g. replacing both "." and "-" with the same character
+    # could. The context itself already carries ctx["ticker"]
+    # (build_cycle_context()'s own return shape), so storing contexts
+    # keyed by the safe id is enough to map back to the real ticker on
+    # ingest - no separate id->ticker map needed.
+    contexts_by_id = {}
+    for i, ticker in enumerate(due):
         ctx = build_cycle_context(ticker, now=now, industry_classified=industry_classified)
         if ctx is not None:
-            contexts_by_ticker[ticker] = ctx
-    if not contexts_by_ticker:
+            contexts_by_id[f"gem-{i}"] = ctx
+    if not contexts_by_id:
         return None
 
     try:
@@ -715,7 +735,7 @@ def submit_batch(now=None, log=print):
         return None
 
     requests = [
-        Request(custom_id=ticker, params=MessageCreateParamsNonStreaming(
+        Request(custom_id=cid, params=MessageCreateParamsNonStreaming(
             model=CYCLICAL_GEMS_MODEL, max_tokens=ESTIMATED_MAX_OUTPUT_TOKENS_PER_CALL,
             system=[{"type": "text", "text": _SYSTEM_PROMPT}],
             messages=[{"role": "user", "content": _user_prompt(ctx)}],
@@ -732,7 +752,7 @@ def submit_batch(now=None, log=print):
             # _batch_request_params()).
             output_config={"format": {"type": "json_schema", "schema": _RESPONSE_SCHEMA}},
         ))
-        for ticker, ctx in contexts_by_ticker.items()
+        for cid, ctx in contexts_by_id.items()
     ]
     try:
         client = anthropic.Anthropic()
@@ -741,10 +761,10 @@ def submit_batch(now=None, log=print):
         log(f"[cyclical_gems] batch submission failed: {e}")
         return None
 
-    if not _save_batch_state_or_cancel(client, batch, contexts_by_ticker, log):
+    if not _save_batch_state_or_cancel(client, batch, contexts_by_id, log):
         return None
-    log(f"[cyclical_gems] submitted batch {batch.id} covering {len(contexts_by_ticker)} companies: "
-        f"{', '.join(contexts_by_ticker.keys())}")
+    log(f"[cyclical_gems] submitted batch {batch.id} covering {len(contexts_by_id)} companies: "
+        f"{', '.join(ctx['ticker'] for ctx in contexts_by_id.values())}")
     return batch.id
 
 
@@ -782,10 +802,15 @@ def poll_and_ingest_batch(log=print, now=None):
         return {"status": "results_failed", "ingested": 0}
 
     for entry in results:
-        ticker = entry.custom_id
-        ctx = state["contexts"].get(ticker)
+        # HOTFIX 3: custom_id is now a safe synthetic id ("gem-0",
+        # "gem-1", ...), never the ticker itself - see submit_batch()'s
+        # own comment for why. The real ticker comes back from the
+        # saved context (build_cycle_context()'s own ctx["ticker"]),
+        # not from custom_id.
+        ctx = state["contexts"].get(entry.custom_id)
         if ctx is None:
             continue
+        ticker = ctx["ticker"]
         try:
             if entry.result.type != "succeeded":
                 store.save_explanation_attempt(ticker, False, error=str(entry.result.type), now=now.isoformat())
