@@ -32,6 +32,7 @@ import ai_client
 import ai_gate
 import ai_usage_store
 import commodities_config as cc
+import owner_alerts_store
 import commodities_store as store
 import currency_risk_engine
 import driver_engine
@@ -1392,6 +1393,8 @@ def submit_commodities_batch(now=None, log=print):
         return None
     if not under_monthly_cap():
         log(f"[commodities] monthly cap (${COMMODITIES_MONTHLY_CAP_USD:.2f}) reached - not submitting")
+        owner_alerts_store.alert_cost_cap_reached(
+            "Commodities", COMMODITIES_MONTHLY_CAP_USD, cost_this_month_usd(), log=log)
         return None
 
     backfill_missing_commentary_snapshots(now=now, log=log)
@@ -1556,6 +1559,7 @@ def poll_and_ingest_commodities_batch(log=print, now=None):
                 "submitted_at": state.get("submitted_at")}
 
     ingested, failed = [], []
+    rejected_with_reasons = []
     total_cost_usd = 0.0
     try:
         for result in client.messages.batches.results(state["batch_id"]):
@@ -1603,6 +1607,8 @@ def poll_and_ingest_commodities_batch(log=print, now=None):
             # NOT done - batch_id is informational only, and the ingest's
             # own ok/error/cost fields are what matters for the admin panel.
             (ingested if outcome.get("ok") else failed).append(key)
+            if not outcome.get("ok"):
+                rejected_with_reasons.append((key, outcome.get("error") or "rejected"))
     finally:
         store.clear_batch_state()
     # TASK 115A (Part A item 2): "log the actual cost" for the one-off
@@ -1612,6 +1618,10 @@ def poll_and_ingest_commodities_batch(log=print, now=None):
     # estimate.
     log(f"[commodities] batch {state['batch_id']} ingested: {len(ingested)} ok, {len(failed)} failed, "
         f"actual cost ${total_cost_usd:.4f}")
+    if rejected_with_reasons:
+        owner_alerts_store.alert_ai_rejected(
+            "Commodities", len(rejected_with_reasons), len(ingested) + len(rejected_with_reasons),
+            rejected_with_reasons, log=log)
     return {"ingested": ingested, "failed": failed}
 
 
@@ -1710,6 +1720,8 @@ def submit_admin_refresh_all_batch(now=None, log=print):
         return None
     if not under_monthly_cap():
         log(f"[commodities] monthly cap (${COMMODITIES_MONTHLY_CAP_USD:.2f}) reached - not submitting")
+        owner_alerts_store.alert_cost_cap_reached(
+            "Commodities", COMMODITIES_MONTHLY_CAP_USD, cost_this_month_usd(), log=log)
         return None
 
     all_keys = [commodity["key"] for commodity in cc.COMMODITIES]

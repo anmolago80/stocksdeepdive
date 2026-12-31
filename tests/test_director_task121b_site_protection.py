@@ -408,15 +408,28 @@ check("B4i: _has_red_dependency_alert() (app.py) is a thin wrapper around "
       "dependency_check_store.is_red() - same single source of truth",
       app._has_red_dependency_alert() == dcs.is_red())
 
-_b4_markdown_calls = []
-with mock.patch.object(app.st, "markdown",
-                        side_effect=lambda *a, **k: _b4_markdown_calls.append(a[0] if a else "")), \
-     mock.patch.object(app.st, "popover") as _b4_popover, \
-     mock.patch.object(app.st, "caption"), \
-     mock.patch.object(app, "_render_dependency_updates_admin_panel") as _b4_panel:
-    _b4_popover.return_value.__enter__ = mock.Mock(return_value=None)
-    _b4_popover.return_value.__exit__ = mock.Mock(return_value=False)
-    app._render_admin_bell()
+import owner_alerts_store as _b4_owner_alerts_store  # noqa: E402
+
+# TASK 134 (Director-directed, owner-approved, 31 Dec 2026) wired
+# check_and_alert_job_health() into the real scheduler loop - which
+# `import app` above already started as a background thread (pre-
+# existing side effect, same as every other scheduler job this test
+# file already tolerates). On a fresh, empty admin_metrics_store it
+# can race in a real owner_alerts_store row before this PART ever
+# runs. B4j/B4k are testing dependency_check_store's OWN bell
+# rendering in isolation (owner_alerts_store rendering has its own
+# dedicated coverage in TASK 133/134's own test files), so that race
+# is pinned out here rather than left to chance.
+with mock.patch.object(_b4_owner_alerts_store, "recent_alerts", return_value=[]):
+    _b4_markdown_calls = []
+    with mock.patch.object(app.st, "markdown",
+                            side_effect=lambda *a, **k: _b4_markdown_calls.append(a[0] if a else "")), \
+         mock.patch.object(app.st, "popover") as _b4_popover, \
+         mock.patch.object(app.st, "caption"), \
+         mock.patch.object(app, "_render_dependency_updates_admin_panel") as _b4_panel:
+        _b4_popover.return_value.__enter__ = mock.Mock(return_value=None)
+        _b4_popover.return_value.__exit__ = mock.Mock(return_value=False)
+        app._render_admin_bell()
 check("B4j: a RED condition -> the FIRST markdown call is the CSS badge rule "
       "(st-key-admin_bell ::after), the popover shows the dependency-updates "
       "panel inside it",
@@ -426,13 +439,15 @@ check("B4j: a RED condition -> the FIRST markdown call is the CSS badge rule "
 
 dcs.save_latest(True, [])
 _b4_markdown_calls.clear()
-with mock.patch.object(app.st, "markdown",
-                        side_effect=lambda *a, **k: _b4_markdown_calls.append(a[0] if a else "")), \
-     mock.patch.object(app.st, "popover") as _b4_popover2, \
-     mock.patch.object(app.st, "caption") as _b4_caption2:
-    _b4_popover2.return_value.__enter__ = mock.Mock(return_value=None)
-    _b4_popover2.return_value.__exit__ = mock.Mock(return_value=False)
-    app._render_admin_bell()
+with mock.patch.object(_b4_owner_alerts_store, "recent_alerts", return_value=[]), \
+     mock.patch.object(_b4_owner_alerts_store, "has_unread_high_priority", return_value=False):
+    with mock.patch.object(app.st, "markdown",
+                            side_effect=lambda *a, **k: _b4_markdown_calls.append(a[0] if a else "")), \
+         mock.patch.object(app.st, "popover") as _b4_popover2, \
+         mock.patch.object(app.st, "caption") as _b4_caption2:
+        _b4_popover2.return_value.__enter__ = mock.Mock(return_value=None)
+        _b4_popover2.return_value.__exit__ = mock.Mock(return_value=False)
+        app._render_admin_bell()
 check("B4k: a CLEAN state -> the markdown call STILL happens every render "
       "(same call site, never conditionally skipped - the Director's own "
       "fix for the row-shifting bug), with no badge-dot rule (TASK 129 "

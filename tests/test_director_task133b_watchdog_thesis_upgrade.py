@@ -496,8 +496,13 @@ _cap_alerts = owner_alerts_store.recent_alerts()
 check("[8b] EXACTLY ONE owner-bell note for the whole run (never once per skipped "
       "ticker)", len(_cap_alerts) == 1)
 check("[8c] the note names the cap", "cap reached" in _cap_alerts[0]["text"])
-check("[8d] the note is normal priority (a routine notice, not urgent)",
-      _cap_alerts[0]["priority"] == owner_alerts_store.PRIORITY_NORMAL)
+# TASK 134 (Director-directed, owner-approved, 31 Dec 2026) replaced
+# this feature's own ad-hoc NORMAL-priority note with the shared
+# source="cost_cap" helper every capped AI feature now uses - HIGH/red
+# per that task's own spec, same as every other cost_cap alert.
+check("[8d] the note is HIGH priority (TASK 134's shared cost_cap alert, not this "
+      "feature's own old ad-hoc normal-priority note)",
+      _cap_alerts[0]["priority"] == owner_alerts_store.PRIORITY_HIGH)
 
 
 # ======================================================================

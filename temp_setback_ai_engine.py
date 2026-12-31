@@ -24,6 +24,7 @@ import ai_client
 import ai_gate
 import ai_usage_store
 import driver_engine
+import owner_alerts_store
 import temp_setback_store
 import temporary_setback
 
@@ -1193,6 +1194,8 @@ def submit_temp_setback_batch(now=None, log=print):
         return None
     if not under_monthly_cap():
         log(f"[temp_setback] monthly cap (${TEMP_SETBACK_MONTHLY_CAP_USD:.2f}) reached - not submitting")
+        owner_alerts_store.alert_cost_cap_reached(
+            "Temporary setback", TEMP_SETBACK_MONTHLY_CAP_USD, cost_this_month_usd(), log=log)
         return None
 
     groups = _refresh_classification(now=now, log=log)
@@ -1364,6 +1367,12 @@ def poll_and_ingest_temp_setback_batch(log=print, now=None):
                 "submitted_at": state.get("submitted_at")}
 
     ingested, failed = [], []
+    # TASK 134 (Director-directed, owner-approved, 31 Dec 2026) - item
+    # 3: (ticker, reason) for every answer _ingest_ai_text() itself
+    # rejected (invalid JSON or a genuine validator rejection) - NOT
+    # the batch-level "result.result.type != succeeded" case just
+    # below, which never produced an AI answer to judge at all.
+    rejected_with_reasons = []
     try:
         for result in client.messages.batches.results(state["batch_id"]):
             # TASK 114 (Director-directed, urgent, item 2): custom_id is
@@ -1406,9 +1415,19 @@ def poll_and_ingest_temp_setback_batch(log=print, now=None):
             outcome = _ingest_ai_text(ticker, ctx, text, cost_usd, now=now,
                                        stop_reason=getattr(msg, "stop_reason", None), log=log)
             (ingested if outcome.get("ok") else failed).append(ticker)
+            if not outcome.get("ok"):
+                rejected_with_reasons.append((ticker, outcome.get("error") or "rejected"))
     finally:
         temp_setback_store.clear_batch_state()
     log(f"[temp_setback] batch {state['batch_id']} ingested: {len(ingested)} ok, {len(failed)} failed")
+    # TASK 134 item 3: ONE entry per job run (never per ticker) - counts
+    # only real ANSWERS the AI returned and _ingest_ai_text() judged
+    # (ingested + rejected), never the pure batch-API-failure tickers
+    # above, which produced no answer to judge in the first place.
+    if rejected_with_reasons:
+        owner_alerts_store.alert_ai_rejected(
+            "Temporary setback", len(rejected_with_reasons),
+            len(ingested) + len(rejected_with_reasons), rejected_with_reasons, log=log)
     return {"ingested": ingested, "failed": failed}
 
 

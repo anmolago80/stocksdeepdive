@@ -860,16 +860,21 @@ def check_thesis_points_against_results(email, ticker, points, event, log=print)
     the admin "Thesis check test" panel) owns those side effects, so
     this same function doubles as the admin test's own $0-side-effect
     pipeline call. Returns {"ok", "points": [{"label","status",
-    "reason"}], "cost_usd", "error"}."""
+    "reason"}], "cost_usd", "error", "rejected"} - "rejected" (TASK
+    134, Director-directed, owner-approved, 31 Dec 2026) is True ONLY
+    for a genuine AI-answer rejection (invalid JSON or a validator
+    failure) - never for the cap/gate/no-points paths, which are a
+    DIFFERENT kind of skip (the caller's own cap/gate counters, not
+    an "AI answer rejected" alert)."""
     if not points:
-        return {"ok": False, "error": "no thesis points to check", "points": []}
+        return {"ok": False, "error": "no thesis points to check", "points": [], "rejected": False}
     if cost_this_month_usd() >= WATCHDOG_RESULTS_MONTHLY_CAP_USD:
         log(f"[watchdog] results-day thesis check for {ticker} skipped - "
             f"${WATCHDOG_RESULTS_MONTHLY_CAP_USD:.2f}/month cap reached")
-        return {"ok": False, "error": "monthly cost cap reached", "points": []}
+        return {"ok": False, "error": "monthly cost cap reached", "points": [], "rejected": False}
     allowed, gate_msg, _tier = ai_gate.check(email, WATCHDOG_RESULTS_AI_FEATURE)
     if not allowed:
-        return {"ok": False, "error": gate_msg, "points": []}
+        return {"ok": False, "error": gate_msg, "points": [], "rejected": False}
     result = ai_client.ask(
         _RESULTS_CHECK_SYSTEM_PROMPT, _build_results_check_prompt(ticker, points, event),
         model=WATCHDOG_RESULTS_MODEL, max_tokens=1200, feature=WATCHDOG_RESULTS_AI_FEATURE, log=log,
@@ -882,17 +887,19 @@ def check_thesis_points_against_results(email, ticker, points, event, log=print)
         except Exception:
             pass
     if not result["ok"]:
-        return {"ok": False, "error": result["error"], "points": [], "cost_usd": result["cost_usd"]}
+        return {"ok": False, "error": result["error"], "points": [], "cost_usd": result["cost_usd"],
+                "rejected": False}
     try:
         parsed = json.loads(result["text"])
     except Exception as e:
-        return {"ok": False, "error": f"invalid JSON: {e}", "points": [], "cost_usd": result["cost_usd"]}
+        return {"ok": False, "error": f"invalid JSON: {e}", "points": [], "cost_usd": result["cost_usd"],
+                "rejected": True}
     out_points = parsed.get("points") or []
     valid, reason = _validate_results_check_output(out_points, _allowed_numbers_for_results_check(event))
     if not valid:
         log(f"[watchdog] results-day thesis check for {ticker} rejected: {reason}")
-        return {"ok": False, "error": reason, "points": [], "cost_usd": result["cost_usd"]}
-    return {"ok": True, "points": out_points, "cost_usd": result["cost_usd"], "error": None}
+        return {"ok": False, "error": reason, "points": [], "cost_usd": result["cost_usd"], "rejected": True}
+    return {"ok": True, "points": out_points, "cost_usd": result["cost_usd"], "error": None, "rejected": False}
 
 
 def run_admin_thesis_check_test(ticker, log=print):
@@ -966,6 +973,11 @@ def run_results_day_thesis_checks(log=print):
     site = _cfg()["site"]
     push_configured = push_send.is_configured()
     cap_reached_this_run = False
+    # TASK 134 (Director-directed, owner-approved, 31 Dec 2026) - item
+    # 3: (ticker, reason) for every check["rejected"] (a genuine AI-
+    # answer rejection, never a cap/gate/no-points skip - see check_
+    # thesis_points_against_results()'s own docstring for that split).
+    rejected_with_reasons = []
 
     for ticker, holder_rows in holders_by_ticker.items():
         try:
@@ -993,6 +1005,8 @@ def run_results_day_thesis_checks(log=print):
                 summary["skipped_cap_or_gate"] += 1
                 if check["error"] == "monthly cost cap reached":
                     cap_reached_this_run = True
+                if check.get("rejected"):
+                    rejected_with_reasons.append((ticker, check["error"]))
                 log(f"[watchdog] results-day thesis check for {ticker} skipped: {check['error']}")
                 continue
             summary["checked"] += 1
@@ -1035,11 +1049,18 @@ def run_results_day_thesis_checks(log=print):
             log(f"[watchdog] results-day thesis check for {ticker} failed: {e}")
 
     if cap_reached_this_run:
-        owner_alerts_store.add_alert(
-            source="watchdog_results",
-            text=f"Thesis check paused - ${WATCHDOG_RESULTS_MONTHLY_CAP_USD:.2f} monthly cap reached",
-            priority=owner_alerts_store.PRIORITY_NORMAL,
-        )
+        # TASK 134 (Director-directed, owner-approved, 31 Dec 2026) -
+        # replaces this feature's own ad-hoc alert with the shared
+        # source="cost_cap" helper (HIGH priority, one entry per
+        # feature per month) every capped AI feature now uses.
+        owner_alerts_store.alert_cost_cap_reached(
+            "Watchdog thesis check", WATCHDOG_RESULTS_MONTHLY_CAP_USD, cost_this_month_usd(), log=log)
+
+    # TASK 134 item 3: ONE entry per job run (never per ticker).
+    if rejected_with_reasons:
+        owner_alerts_store.alert_ai_rejected(
+            "Watchdog thesis check", len(rejected_with_reasons),
+            summary["checked"] + len(rejected_with_reasons), rejected_with_reasons, log=log)
 
     return summary
 

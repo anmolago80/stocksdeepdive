@@ -29,6 +29,7 @@ import time
 import ai_gate
 import ai_usage_store
 import driver_engine
+import owner_alerts_store
 import temp_setback_store
 import temp_setback_v2_engine as v2e
 import temporary_setback
@@ -826,6 +827,8 @@ def submit_temp_setback_v2_batch(now=None, log=print):
         return None
     if not under_monthly_cap():
         log(f"[temp_setback_v2] monthly cap (${TEMP_SETBACK_V2_MONTHLY_CAP_USD:.2f}) reached - not submitting")
+        owner_alerts_store.alert_cost_cap_reached(
+            "Temporary setback V2", TEMP_SETBACK_V2_MONTHLY_CAP_USD, cost_this_month_usd(), log=log)
         return None
 
     groups = v2e.refresh_classification_v2(now=now, log=log)
@@ -946,6 +949,7 @@ def poll_and_ingest_temp_setback_v2_batch(log=print, now=None):
         return None
 
     ingested, failed = [], []
+    rejected_with_reasons = []
     total_cost_usd = 0.0
     try:
         for result in client.messages.batches.results(state["batch_id"]):
@@ -981,10 +985,16 @@ def poll_and_ingest_temp_setback_v2_batch(log=print, now=None):
             outcome = _ingest_ai_text(ticker, ctx, text, cost_usd, now=now,
                                        stop_reason=getattr(msg, "stop_reason", None), log=log)
             (ingested if outcome.get("ok") else failed).append(ticker)
+            if not outcome.get("ok"):
+                rejected_with_reasons.append((ticker, outcome.get("error") or "rejected"))
     finally:
         temp_setback_store.clear_v2_batch_state()
     log(f"[temp_setback_v2] batch {state['batch_id']} ingested: {len(ingested)} ok, {len(failed)} failed, "
         f"actual cost ${total_cost_usd:.4f}")
+    if rejected_with_reasons:
+        owner_alerts_store.alert_ai_rejected(
+            "Temporary setback V2", len(rejected_with_reasons),
+            len(ingested) + len(rejected_with_reasons), rejected_with_reasons, log=log)
     return {"ingested": ingested, "failed": failed}
 
 
