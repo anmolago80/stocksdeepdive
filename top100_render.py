@@ -893,7 +893,15 @@ def _industry_tag_html(sector, finer_industry):
     nothing) when NEITHER is known, per the task's own explicit "a
     ticker with no sector on file simply shows no tag" instruction."""
     sector = (sector or "").strip()
-    finer_industry = (finer_industry or "").strip()
+    # TASK 139 PART A (Director-directed, owner-approved, 31 Dec
+    # 2026): defensive - every REAL caller already passes a per-
+    # ticker string (or None) here (_finer_industry_by_ticker()
+    # itself returns a {ticker: str} dict, never the value this
+    # function expects), but a caller that forgets its own .get
+    # (ticker) lookup and passes the WHOLE dict through by mistake
+    # used to crash here (dict has no .strip()) - treated the same as
+    # "not known" instead, never a page crash over a display-only tag.
+    finer_industry = (finer_industry or "").strip() if isinstance(finer_industry, str) else ""
     if finer_industry and sector and finer_industry.lower() != sector.lower():
         label = f"{sector} — {finer_industry}"
     elif finer_industry:

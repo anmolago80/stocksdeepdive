@@ -336,6 +336,103 @@ def validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
     return True, None
 
 
+# TASK 139 PART B (Director-directed, owner-approved, 31 Dec 2026) -
+# shared home for "a scaled, unit-suffixed figure ('$1.75 billion',
+# '23.6bn') must be checked at its REAL magnitude, never at its own
+# bare leading digits" - moved here from temp_setback_v2_ai_engine.py
+# (TASK 127/129's own original home) so temp_setback_ai_engine.py (V1)
+# can reuse the EXACT same logic rather than a second copy, per the
+# Director's own instruction. temp_setback_v2_ai_engine.py keeps its
+# own _allowed_numbers_and_scaled()/_validate_no_invented_numbers()
+# names (existing tests call them directly on that module) - both are
+# now thin wrappers around the shared functions below.
+SCALE_SUFFIXES = {
+    "billion": 1_000_000_000, "bn": 1_000_000_000,
+    "million": 1_000_000, "m": 1_000_000,
+    "thousand": 1_000, "k": 1_000,
+}
+# Longest-name-first so "billion"/"million"/"thousand" each match in
+# full before the regex could instead stop at a shorter alternative.
+SCALE_WORD_PATTERN = "|".join(sorted(SCALE_SUFFIXES, key=len, reverse=True))
+SCALED_NUMBER_RE = re.compile(
+    rf"(?<!\d)(-?\d+(?:\.\d+)?)\s*({SCALE_WORD_PATTERN})\b", re.IGNORECASE)
+
+
+def mask_scaled_numbers(text):
+    """Replaces every scale-suffixed number ("23.6bn") with blanks of
+    the same length, so allowed_numbers_from_prompt()'s own plain-
+    number scan (which has no notion of a scale suffix) can never pick
+    up the bare "23.6" inside "23.6bn" as an unconditionally allowed
+    plain number - that bare digit string means something 1-billion-
+    times smaller than what it's actually part of, and must be
+    validated at its real scale (see find_invented_number_in_texts()
+    below), never treated as interchangeable with it."""
+    return SCALED_NUMBER_RE.sub(lambda m: " " * len(m.group(0)), text or "")
+
+
+def allowed_numbers_and_scaled(system_prompt, user_prompt):
+    """Returns (allowed_numbers, allowed_scaled_values):
+    - allowed_numbers: this module's own shared extraction, run on the
+      prompt with every scale-suffixed number MASKED OUT first - so a
+      bare, unitless figure in the AI's own output is checked against
+      ONLY what the prompt actually stated bare (never against a
+      scale-suffixed figure's own leading digits).
+    - allowed_scaled_values: the REAL (scaled) value of every scale-
+      suffixed number actually in the prompt, for find_invented_
+      number_in_texts()'s own scale-aware check below to match the
+      AI's own "23.6bn"-style figures against, at their real
+      magnitude. Also includes every PLAIN number already in the
+      prompt with abs >= 1,000 (a real magnitude, never a small
+      count/index) - a model writing "1.4bn" for a raw 1,412,000,000
+      anywhere in the prompt is restating a fact, not inventing one."""
+    combined = (system_prompt or "") + " " + (user_prompt or "")
+    masked_system = mask_scaled_numbers(system_prompt)
+    masked_user = mask_scaled_numbers(user_prompt)
+    allowed_numbers = allowed_numbers_from_prompt(masked_system, masked_user)
+    allowed_scaled_values = [
+        float(m.group(1)) * SCALE_SUFFIXES[m.group(2).lower()]
+        for m in SCALED_NUMBER_RE.finditer(combined)
+    ]
+    allowed_scaled_values += [n for n in allowed_numbers if abs(n) >= 1000]
+    return allowed_numbers, allowed_scaled_values
+
+
+def find_invented_number_in_texts(texts, allowed_numbers, allowed_scaled_values=None, tolerance=0.01):
+    """The shared scaled-then-bare number scan every unit-aware
+    validator (V2, now V1 too) runs over its own list of free-text
+    fields: a scale-suffixed figure ("23.6bn") is checked against
+    `allowed_scaled_values` at its real magnitude, with the matched
+    span masked out of a working copy of the text before the ordinary
+    bare-number scan (against `allowed_numbers`) runs on what's left -
+    so a genuinely bare, unitless figure that was only ever given in
+    the prompt at scale ("23.6bn") still correctly fails. A caller
+    with its own additional masking need (e.g. temp_setback_v2_ai_
+    engine.py's time-span masking for its recovery_signals.expected_
+    timing field) applies that to each text BEFORE calling this -
+    this function only ever does the scaled/bare number scan itself.
+    Returns (True, None) or (False, "<match> (in: \"<text>\")")."""
+    allowed = list(allowed_numbers or [])
+    allowed_scaled = list(allowed_scaled_values or [])
+    for text in texts:
+        text = text or ""
+        masked = text
+        for match in SCALED_NUMBER_RE.finditer(text):
+            raw_n = float(match.group(1))
+            scale = SCALE_SUFFIXES[match.group(2).lower()]
+            scaled_n = raw_n * scale
+            if not any(abs(scaled_n - a) <= max(tolerance * abs(a), tolerance) for a in allowed_scaled):
+                return False, f'{match.group(0)} (in: "{text.strip()}")'
+            start, end = match.span()
+            masked = masked[:start] + " " * (end - start) + masked[end:]
+        for match in _NUMBER_RE.findall(_strip_thousands_commas(masked)):
+            n = float(match)
+            if 0 <= n <= 3 and n == int(n):
+                continue
+            if not any(abs(n - a) <= max(tolerance * abs(a), tolerance) for a in allowed):
+                return False, f'{match} (in: "{text.strip()}")'
+    return True, None
+
+
 def validate_source_ids(ai_output, allowed_source_ids):
     """Every source id cited anywhere (each driver's source_ids, each
     removed_drivers entry's source_ids) must be one of the ids of the

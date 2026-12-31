@@ -18,6 +18,7 @@ engine.py's own submit/poll) is completely untouched by this module.
 import concurrent.futures
 import datetime
 import json
+import re
 import time
 
 import ai_client
@@ -924,7 +925,15 @@ def build_cause_context(ticker, now=None, headlines=None):
     }
     system_prompt = _SYSTEM_PROMPT
     user_prompt = _user_prompt(ctx)
-    ctx["allowed_numbers"] = driver_engine.allowed_numbers_from_prompt(system_prompt, user_prompt)
+    # TASK 139 PART B (Director-directed, owner-approved, 31 Dec
+    # 2026): allowed_numbers_and_scaled() (shared with V2, moved to
+    # driver_engine.py) gives this ctx the SAME unit-aware allowance
+    # V2 already has - see _validate_no_invented_numbers()'s own
+    # docstring below for why a plain allowed_numbers list alone
+    # rejects a correctly-restated scaled headline figure ("$1.75
+    # billion senior term loan" -> AI writes "1.75bn"/"1.75 billion").
+    ctx["allowed_numbers"], ctx["allowed_scaled_values"] = driver_engine.allowed_numbers_and_scaled(
+        system_prompt, user_prompt)
     # TASK 114 (Director-directed, urgent, 25 Dec 2026): a plain list,
     # never a set - this ctx gets json.dumps()'d whole into temp_setback_
     # store.save_batch_state() a few calls up the stack, and a Python set
@@ -977,7 +986,10 @@ def build_cause_context_old_window(ticker, now=None):
         "price": (result["checks"].get("price_fall") or {}).get("latest_close"),
         "period_end": period_end,
     }
-    ctx["allowed_numbers"] = driver_engine.allowed_numbers_from_prompt(_SYSTEM_PROMPT, _user_prompt(ctx))
+    # TASK 139 PART B: same unit-aware allowance as build_cause_
+    # context() above.
+    ctx["allowed_numbers"], ctx["allowed_scaled_values"] = driver_engine.allowed_numbers_and_scaled(
+        _SYSTEM_PROMPT, _user_prompt(ctx))
     ctx["allowed_source_ids"] = sorted({h["id"] for h in headlines})
     return ctx
 
@@ -1002,7 +1014,8 @@ def run_cause_ai_call_dry(ctx, log=print):
         ai_output = json.loads(result["text"])
     except Exception as e:
         return {"ok": False, "error": f"invalid JSON: {e}", "cost_usd": cost_usd}
-    ok, reason = validate_cause_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"])
+    ok, reason = validate_cause_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"],
+                                        ctx.get("allowed_scaled_values"))
     if not ok:
         return {"ok": False, "error": reason, "cost_usd": cost_usd}
     return {
@@ -1046,27 +1059,29 @@ def _validate_output_shape(ai_output):
     return True, None
 
 
-def _validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
-    """Same algorithm as driver_engine.validate_no_invented_numbers(),
-    reusing its own number-extraction primitives (_NUMBER_RE/
-    _strip_thousands_commas) directly - that function's own field list
-    (summary/what_changed/card_tailwind/...) is Industries/Commodities-
-    specific and doesn't match this module's own schema, so the texts
-    scanned here are this schema's own free-text fields instead."""
-    allowed = list(allowed_numbers or [])
+def _validate_no_invented_numbers(ai_output, allowed_numbers, allowed_scaled_values=None, tolerance=0.01):
+    """TASK 139 PART B (Director-directed, owner-approved, 31 Dec
+    2026): now unit-aware, same shared scan temp_setback_v2_ai_
+    engine.py (V2) already uses - driver_engine.find_invented_
+    number_in_texts() checks a scale-suffixed figure ("$1.75 billion
+    senior term loan" -> the AI correctly writing "1.75bn"/"1.75
+    billion") against `allowed_scaled_values` at its REAL magnitude,
+    never against its own bare leading digits (which used to reject
+    CPRT's real 31 Dec 2026 "invented number: 1.75" - the figure was
+    never bare anywhere in the prompt, only ever inside "$1.75
+    billion"). A genuinely invented number (never stated at any
+    scale, bare or scaled, anywhere in the prompt) still rejects -
+    this never loosens the existing tolerance or small-integer rule.
+    `allowed_scaled_values` is OPTIONAL (default None, meaning "no
+    scaled figures known" - same as before this task) so any caller
+    still on the plain allowed_numbers-only signature keeps working
+    unchanged. This module's own field list (cause_sentence/why_
+    temporary/what_would_make_permanent) is unchanged - still not
+    driver_engine.validate_no_invented_numbers()'s own Industries/
+    Commodities-specific field list."""
     texts = [ai_output.get("cause_sentence", ""), ai_output.get("why_temporary", ""),
              ai_output.get("what_would_make_permanent", "")]
-    for text in texts:
-        for match in driver_engine._NUMBER_RE.findall(driver_engine._strip_thousands_commas(text or "")):
-            n = float(match)
-            if 0 <= n <= 3 and n == int(n):
-                continue
-            if not any(abs(n - a) <= max(tolerance * abs(a), tolerance) for a in allowed):
-                # TASK 124 PART F: the containing sentence, not just the
-                # bare number, so a rejection can be judged without
-                # re-running the batch to find it.
-                return False, f'{match} (in: "{(text or "").strip()}")'
-    return True, None
+    return driver_engine.find_invented_number_in_texts(texts, allowed_numbers, allowed_scaled_values, tolerance)
 
 
 def _validate_source_ids(ai_output, allowed_source_ids):
@@ -1077,17 +1092,60 @@ def _validate_source_ids(ai_output, allowed_source_ids):
     return True, None
 
 
-def validate_cause_output(ai_output, allowed_numbers, allowed_source_ids):
+def validate_cause_output(ai_output, allowed_numbers, allowed_source_ids, allowed_scaled_values=None):
     ok, reason = _validate_output_shape(ai_output)
     if not ok:
         return False, reason
-    ok, reason = _validate_no_invented_numbers(ai_output, allowed_numbers)
+    ok, reason = _validate_no_invented_numbers(ai_output, allowed_numbers, allowed_scaled_values)
     if not ok:
         return False, f"invented number: {reason}"
     ok, reason = _validate_source_ids(ai_output, allowed_source_ids)
     if not ok:
         return False, f"invented source id: {reason}"
     return True, None
+
+
+_REASON_NUMBER_RE = re.compile(
+    rf"^invented number: (-?\d+(?:\.\d+)?)\s*({driver_engine.SCALE_WORD_PATTERN})?\s*\(in:",
+    re.IGNORECASE)
+
+
+def _closest_headline_match(reason, headlines):
+    """TASK 139 PART B item 3 (Director-directed, owner-approved, 31
+    Dec 2026): for an "invented number: ..." rejection (the only kind
+    with an actual number to look for - a shape/source-id rejection
+    returns "" here, unchanged), finds whichever headline's own title
+    contains a number (bare or scale-suffixed, e.g. "$1.75 billion")
+    numerically closest to the rejected figure, so a future rejection
+    like CPRT's real 31 Dec 2026 "invented number: 1.75" can be
+    diagnosed straight from the log line - no batch re-run needed to
+    find which headline (if any) the AI was likely drawing from.
+    Diagnostic only: never affects accept/reject, never changes
+    `reason` itself. Returns " - closest headline match: [<id>]
+    <title>" or " - closest headline match: none found" (when the
+    reason IS an invented-number rejection but no headline title
+    contains any number at all), or "" for any other rejection kind."""
+    m = _REASON_NUMBER_RE.match(reason or "")
+    if not m:
+        return ""
+    raw_n = float(m.group(1))
+    scale_word = m.group(2)
+    target = raw_n * driver_engine.SCALE_SUFFIXES[scale_word.lower()] if scale_word else raw_n
+    best_headline, best_diff = None, None
+    for h in headlines or []:
+        title = h.get("title") or ""
+        candidates = [float(sm.group(1)) * driver_engine.SCALE_SUFFIXES[sm.group(2).lower()]
+                      for sm in driver_engine.SCALED_NUMBER_RE.finditer(title)]
+        masked_title = driver_engine.mask_scaled_numbers(title)
+        candidates += [float(bm) for bm in
+                       driver_engine._NUMBER_RE.findall(driver_engine._strip_thousands_commas(masked_title))]
+        for c in candidates:
+            diff = abs(c - target)
+            if best_diff is None or diff < best_diff:
+                best_diff, best_headline = diff, h
+    if best_headline is None:
+        return " - closest headline match: none found"
+    return f" - closest headline match: [{best_headline.get('id')}] {best_headline.get('title')}"
 
 
 def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None, log=print):
@@ -1110,9 +1168,10 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
                                                 model=TEMP_SETBACK_MODEL)
         return {"ok": False, "error": error, "cost_usd": cost_usd}
 
-    ok, reason = validate_cause_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"])
+    ok, reason = validate_cause_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"],
+                                        ctx.get("allowed_scaled_values"))
     if not ok:
-        log(f"[temp_setback] {ticker} rejected: {reason}")
+        log(f"[temp_setback] {ticker} rejected: {reason}{_closest_headline_match(reason, ctx.get('headlines'))}")
         temp_setback_store.save_explanation_attempt(ticker, False, error=reason)
         temp_setback_store.record_refresh_run(ticker, False, error=reason,
                                                 headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,

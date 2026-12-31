@@ -37648,6 +37648,149 @@ def _render_temp_setback_v2_admin_test_panel():
         st.code(_temp_setback_v2_admin_summary_text(_tsv2_result), language=None)
 
 
+def _temp_setback_v2_run_now_admin_run(tickers):
+    """TASK 139 PART A (Director-directed, owner-approved, 31 Dec
+    2026) - "Temporary setback V2 - run now (full news)": temp_
+    setback_v2_ai_engine.run_now_test_v2()'s own real run (Step 1 as
+    of today, then the V2 AI using the SAME multi-source news fetch
+    the real nightly batch itself uses - never GDELT-only). SAVES
+    NOTHING to the live V2 store/tab (that function's own docstring) -
+    a pure preview tool, same posture as every other admin test on
+    this page; the real AI cost still counts against the $/month cap."""
+    import temp_setback_v2_ai_engine
+
+    results = temp_setback_v2_ai_engine.run_now_test_v2(tickers)
+    return {"results": results, "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+
+
+def _temp_setback_v2_run_now_admin_summary_text(result):
+    lines = [f"Temporary Setback V2 'run now (full news)' admin run - {result['run_at_utc']} UTC"]
+    for ticker, entry in result["results"].items():
+        lines.append("")
+        lines.append(f"{ticker}:")
+        if not entry.get("step1_ok"):
+            lines.append(f"  Step 1: not run - {entry.get('step1_reason')}")
+            continue
+        step2 = entry.get("step2") or {}
+        if not step2.get("ok"):
+            lines.append(f"  Step 2: rejected - {step2.get('error')} (cost ${step2.get('cost_usd') or 0:.4f})")
+            continue
+        ai = step2["ai_output"]
+        lines.append(f"  Colour: {step2.get('colour_label')} ({step2.get('colour')})")
+        lines.append(f"  Trigger: {ai.get('trigger_sentence')} [{', '.join(ai.get('trigger_tags') or [])}]")
+        lines.append(f"  Scope: {ai.get('scope')} - {ai.get('scope_sentence')}")
+        lines.append(f"  Damage: {ai.get('damage_to_long_term_earnings')} - {ai.get('damage_sentence')}")
+        lines.append(f"  Can absorb: {ai.get('can_absorb_sentence')}")
+        lines.append(f"  Earning power: {ai.get('earning_power_sentence')}")
+        lines.append(f"  Precedent: {ai.get('precedent_sentence')}")
+        lines.append(f"  Verdict: {ai.get('verdict')} ({ai.get('confidence')})")
+        for s in (ai.get("recovery_signals") or []):
+            lines.append(f"    recovery signal: {s.get('signal')} - {s.get('expected_timing')}")
+        lines.append(f"  Permanent if: {ai.get('permanent_if')}")
+        lines.append(f"  Cost: ${step2.get('cost_usd') or 0:.4f}")
+    return "\n".join(lines)
+
+
+def _render_temp_setback_v2_run_now_admin_test_panel():
+    """Owner-only "Temporary setback V2 - run now (full news)" admin
+    section (TASK 139 PART A, Director-directed, owner-approved, 31
+    Dec 2026) - gets a REAL V2 verdict for chosen tickers TODAY using
+    the SAME multi-source news fetch the real nightly batch uses
+    (fetch_company_headlines()/_fetch_headlines_parallel()), unlike
+    the "test as of date" panel above (GDELT only, for a historical
+    date). Saves nothing to the live tab (temp_setback_v2_ai_engine.
+    run_now_test_v2()'s own docstring) - public cards, the real V2
+    tab, and the nightly's own order/coverage are unaffected; the
+    real AI cost still counts against the monthly cap. Max
+    MAX_RUN_NOW_TICKERS tickers per run. Refuses while a nightly scan
+    lock is held OR during the 19:30-03:00 UTC no-restart window
+    (same _task122_live_check_refusal_reason() every other real-AI-
+    call admin tool on this page already uses - this makes a real
+    network/AI call too, same risk as those). Same two-step UI
+    conventions (ticker multi-input, "Show cost estimate" then
+    "Confirm and run", result kept in session_state, copyable
+    summary) as every sibling admin panel above."""
+    if not _is_owner_for_temporary_setback_admin():
+        return
+    import temp_setback_v2_ai_engine
+
+    st.markdown("### Temporary setback V2 - run now (full news)")
+    st.caption(
+        "Owner-only, on demand - runs Step 1 as of today (whatever's already on file), then (for "
+        "anything that passes) a REAL V2 AI call (Opus, full price, counted against the $"
+        f"{temp_setback_v2_ai_engine.TEMP_SETBACK_V2_MONTHLY_CAP_USD:.2f}/month cap - this month so "
+        f"far: ${temp_setback_v2_ai_engine.cost_this_month_usd():.4f}), using the SAME multi-source "
+        "news fetch the real nightly batch itself uses (not GDELT-only like the 'as of date' test "
+        f"above). Saves nothing to the live tab. Max {temp_setback_v2_ai_engine.MAX_RUN_NOW_TICKERS} "
+        "tickers per run. Refuses while a nightly scan lock is held or during the 19:30-03:00 UTC "
+        "no-restart window."
+    )
+    _tsv2n_reason = _task122_live_check_refusal_reason()
+    if _tsv2n_reason:
+        st.info(_tsv2n_reason)
+
+    _tsv2n_tickers_raw = st.text_input(
+        "Tickers (comma-separated, max "
+        f"{temp_setback_v2_ai_engine.MAX_RUN_NOW_TICKERS})",
+        value=_TEMP_SETBACK_V2_DEFAULT_TICKERS, key="admin_tsv2n_tickers_input",
+    )
+
+    if st.button("Show cost estimate", key="admin_tsv2n_estimate_btn", disabled=bool(_tsv2n_reason)):
+        st.session_state["_tsv2n_pending"] = True
+
+    if st.session_state.get("_tsv2n_pending"):
+        _tsv2n_tickers = [t.strip() for t in _tsv2n_tickers_raw.split(",") if t.strip()][
+            :temp_setback_v2_ai_engine.MAX_RUN_NOW_TICKERS]
+        _tsv2n_est_cost = temp_setback_v2_ai_engine.estimate_admin_run_cost_usd(len(_tsv2n_tickers))
+        st.warning(
+            f"{len(_tsv2n_tickers)} ticker(s) - worst-case cost estimate: ${_tsv2n_est_cost:.2f} at "
+            "Opus's own full synchronous price (the run refuses outright, with NO AI call at all, if "
+            f"this would push the month's total past the ${temp_setback_v2_ai_engine.TEMP_SETBACK_V2_MONTHLY_CAP_USD:.2f} "
+            "cap). Confirm to actually run the live test."
+        )
+        if st.button("Confirm and run", key="admin_tsv2n_confirm_btn", disabled=bool(_tsv2n_reason)):
+            if not _is_owner_for_temporary_setback_admin():
+                st.error("This action isn't available.")
+            elif _task122_live_check_refusal_reason():
+                st.warning(_task122_live_check_refusal_reason())
+            else:
+                with st.spinner(f"Running the 'run now' V2 test for {len(_tsv2n_tickers)} ticker(s)..."):
+                    st.session_state["_tsv2n_admin_result"] = _temp_setback_v2_run_now_admin_run(_tsv2n_tickers)
+                del st.session_state["_tsv2n_pending"]
+
+    _tsv2n_result = st.session_state.get("_tsv2n_admin_result")
+    if _tsv2n_result:
+        st.caption(f"Last run: {_tsv2n_result['run_at_utc']} UTC")
+        for ticker, entry in _tsv2n_result["results"].items():
+            if not entry.get("step1_ok"):
+                st.info(f"{ticker}: {entry.get('step1_reason')}")
+                continue
+            step2 = entry.get("step2") or {}
+            if not step2.get("ok"):
+                st.error(f"{ticker}: rejected - {step2.get('error')} (cost ${step2.get('cost_usd') or 0:.4f})")
+                if step2.get("ai_output") is not None:
+                    if st.button("Re-check last answer (no AI call, $0)",
+                                 key=f"admin_tsv2n_recheck_{ticker}"):
+                        _recheck_ok, _recheck_reason = temp_setback_v2_ai_engine.validate_v2_output(
+                            step2["ai_output"], step2.get("allowed_numbers"),
+                            step2.get("allowed_source_ids"), step2.get("allowed_scaled_values"),
+                        )
+                        if _recheck_ok:
+                            st.success(f"{ticker}: now PASSES re-validation (same stored answer, $0)")
+                        else:
+                            st.error(f"{ticker}: still rejected on re-check - {_recheck_reason}")
+                continue
+            ai = step2["ai_output"]
+            st.success(f"{ticker}: {step2.get('colour_label')} ({step2.get('colour')}) - "
+                       f"verdict {ai.get('verdict')} ({ai.get('confidence')}) - "
+                       f"cost ${step2.get('cost_usd') or 0:.4f}")
+            with st.expander(f"{ticker} full analysis"):
+                st.json(ai)
+
+        st.caption("Copyable summary for the Director:")
+        st.code(_temp_setback_v2_run_now_admin_summary_text(_tsv2n_result), language=None)
+
+
 def _cyclical_gems_admin_run(tickers, as_of, log=print):
     """TASK 116 item 9 - "Cyclical gems - test as of date": runs Step
     0-3 for each ticker as of `as_of`, using only data/news published
@@ -41760,6 +41903,13 @@ def page_admin_dashboard():
         # setback_v2_admin_test_panel()'s own docstring. Purely additive
         # next to the 108A/108B panels above, which it never touches.
         _render_temp_setback_v2_admin_test_panel()
+
+        # --- TEMPORARY SETBACK V2 - RUN NOW (FULL NEWS) admin test
+        # (TASK 139 PART A, Director-directed, owner-approved, 31 Dec
+        # 2026) - see _render_temp_setback_v2_run_now_admin_test_
+        # panel()'s own docstring. Purely additive next to the "test
+        # as of date" panel above, which it never touches.
+        _render_temp_setback_v2_run_now_admin_test_panel()
 
         # --- CYCLICAL GEMS - TEST AS OF DATE admin test (TASK 116,
         # Director-directed, item 9) - see _render_cyclical_gems_admin_

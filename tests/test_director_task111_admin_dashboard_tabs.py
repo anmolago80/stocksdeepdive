@@ -228,6 +228,11 @@ _known_later_new_keys = {
     # legitimate NEW key= value, same reasoning as every addition
     # above.
     'key="admin_bell_mark_read"',
+    # TASK 139 PART A (Director-directed, owner-approved, 31 Dec
+    # 2026): the new "Temporary setback V2 - run now (full news)"
+    # admin panel's own widget keys - legitimate NEW key= values,
+    # same reasoning as every addition above.
+    'key="admin_tsv2n_tickers_input"', 'key="admin_tsv2n_estimate_btn"', 'key="admin_tsv2n_confirm_btn"',
 }
 check("[4b] the only NEW key= are the tab selector's own ('admin_dashboard_tab') "
       "plus any known later addition - "

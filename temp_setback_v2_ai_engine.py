@@ -39,6 +39,12 @@ TEMP_SETBACK_V2_MODEL = top100_engine.MODEL_TOP100  # Opus - Part B item 2
 TEMP_SETBACK_V2_MONTHLY_CAP_USD = 6.00
 MAX_HEADLINES_PER_REFRESH = 20
 HEADLINE_WINDOW_DAYS = 30
+# TASK 139 PART A (Director-directed, owner-approved, 31 Dec 2026) -
+# the owner-only "run now (full news)" admin test's own per-run cap,
+# independent of the $/month cap below (this one's purely to keep a
+# single accidental click from burning the whole monthly budget on
+# one run).
+MAX_RUN_NOW_TICKERS = 5
 MAX_COMPANIES_PER_RUN = 25
 MAX_HEADLINE_FETCH_WORKERS = 8
 HEADLINE_FETCH_TIMEOUT_SECONDS = 20
@@ -359,16 +365,17 @@ def _fmt_num(v, suffix=""):
 # naturally writes these back human-style ("23.6bn", "1.54 billion"),
 # which the old validator rejected outright - nothing in the allowed-
 # numbers list was anywhere near a bare "23.6" at that scale.
-_SCALE_SUFFIXES = {
-    "billion": 1_000_000_000, "bn": 1_000_000_000,
-    "million": 1_000_000, "m": 1_000_000,
-    "thousand": 1_000, "k": 1_000,
-}
-# Longest-name-first so "billion"/"million"/"thousand" each match in
-# full before the regex could instead stop at a shorter alternative.
-_SCALE_WORD_PATTERN = "|".join(sorted(_SCALE_SUFFIXES, key=len, reverse=True))
-_SCALED_NUMBER_RE = re.compile(
-    rf"(?<!\d)(-?\d+(?:\.\d+)?)\s*({_SCALE_WORD_PATTERN})\b", re.IGNORECASE)
+#
+# TASK 139 PART B (Director-directed, owner-approved, 31 Dec 2026):
+# the scale dict/regex and the masking/allowed-scaled-values logic
+# moved to driver_engine.py (SCALE_SUFFIXES/SCALED_NUMBER_RE/mask_
+# scaled_numbers/allowed_numbers_and_scaled) so temp_setback_ai_
+# engine.py (V1) can reuse the exact same logic - no second copy.
+# Kept as aliases here so this module's OWN pre-existing references
+# below (and anything importing these two private names off THIS
+# module) keep working unchanged.
+_SCALE_SUFFIXES = driver_engine.SCALE_SUFFIXES
+_SCALED_NUMBER_RE = driver_engine.SCALED_NUMBER_RE
 
 # TASK 131 PART A (Director-directed, owner-approved, 30 Dec 2026) - a
 # number immediately followed by a TIME UNIT ("Next 12-18 months", "an
@@ -431,52 +438,19 @@ def _humanize_money_in_detail(detail_text):
 
 
 def _mask_scaled_numbers(text):
-    """Replaces every scale-suffixed number ("23.6bn") with blanks of
-    the same length, so driver_engine.allowed_numbers_from_prompt()'s
-    own plain-number scan (which has no notion of a scale suffix) can
-    never pick up the bare "23.6" inside "23.6bn" as an unconditionally
-    allowed plain number - that bare digit string means something
-    1-billion-times smaller than what it's actually part of, and must
-    be validated at its real scale (see _validate_no_invented_
-    numbers() below), never treated as interchangeable with it."""
-    return _SCALED_NUMBER_RE.sub(lambda m: " " * len(m.group(0)), text or "")
+    """TASK 139 PART B: thin wrapper over the now-shared driver_engine.
+    mask_scaled_numbers() - kept under this module's own private name
+    since this module's other code (and tests) call it directly."""
+    return driver_engine.mask_scaled_numbers(text)
 
 
 def _allowed_numbers_and_scaled(system_prompt, user_prompt):
-    """Returns (allowed_numbers, allowed_scaled_values):
-    - allowed_numbers: driver_engine's own shared extraction, run on
-      the prompt with every scale-suffixed number MASKED OUT first -
-      so a bare, unitless figure in the AI's own output is checked
-      against ONLY what the prompt actually stated bare (never against
-      a scale-suffixed figure's own leading digits).
-    - allowed_scaled_values: the REAL (scaled) value of every scale-
-      suffixed number actually in the prompt - operating income TTM,
-      market value lost, revenue, exactly the 3 real Director-reported
-      rejections - for _validate_no_invented_numbers()'s own scale-
-      aware check below to match the AI's own "23.6bn"-style figures
-      against, at their real magnitude."""
-    combined = (system_prompt or "") + " " + (user_prompt or "")
-    masked_system = _mask_scaled_numbers(system_prompt)
-    masked_user = _mask_scaled_numbers(user_prompt)
-    allowed_numbers = driver_engine.allowed_numbers_from_prompt(masked_system, masked_user)
-    allowed_scaled_values = [
-        float(m.group(1)) * _SCALE_SUFFIXES[m.group(2).lower()]
-        for m in _SCALED_NUMBER_RE.finditer(combined)
-    ]
-    # TASK 129 PART B (Director-directed, 30 Dec 2026): any PLAIN number
-    # already in the prompt with abs >= 1,000 is itself a real magnitude
-    # (never a small count/index - those are handled separately by the
-    # small-integer carve-out in the ordinary, unscaled scan below), so
-    # it can ALSO satisfy a scale-suffixed AI figure directly - e.g. a
-    # raw 1,412,000,000 anywhere in the prompt (from ANY field, not just
-    # the ones this task's own fix humanizes) matches the AI writing
-    # "1.4bn" for it. Defense in depth on top of humanizing every money
-    # field in _numbers_block_text() - never loosens the existing
-    # tolerance/small-integer rule, only widens WHERE a scale-suffixed
-    # figure is allowed to draw a match from (the prompt's own already-
-    # given facts, nothing invented).
-    allowed_scaled_values += [n for n in allowed_numbers if abs(n) >= 1000]
-    return allowed_numbers, allowed_scaled_values
+    """TASK 139 PART B: thin wrapper over the now-shared driver_engine.
+    allowed_numbers_and_scaled() - kept under this module's own
+    private name since build_v2_context() and this module's own tests
+    call it directly. See that shared function's own docstring for
+    the full "allowed_numbers vs allowed_scaled_values" explanation."""
+    return driver_engine.allowed_numbers_and_scaled(system_prompt, user_prompt)
 
 
 def _numbers_block_text(numbers):
@@ -649,9 +623,15 @@ def _validate_no_invented_numbers(ai_output, allowed_numbers, allowed_scaled_val
     was built from the prompt with every scale-suffixed figure masked
     out the same way - see that function's own docstring). The
     tolerance and small-integer rule for the ordinary (unscaled) scan
-    are byte-identical to before this task - neither changed."""
-    allowed = list(allowed_numbers or [])
-    allowed_scaled = list(allowed_scaled_values or [])
+    are byte-identical to before this task - neither changed.
+
+    TASK 139 PART B (Director-directed, owner-approved, 31 Dec 2026):
+    the actual scaled-then-bare scan is now driver_engine.find_
+    invented_number_in_texts() (shared with temp_setback_ai_engine.py,
+    V1) - this function's own job is just building V2's own field
+    list and applying its own TIME-SPAN masking first (recovery_
+    signals.expected_timing is a duration field V1 has no equivalent
+    of, so that masking step stays here, V2-specific, never moved)."""
     texts = [ai_output.get("trigger_sentence", ""), ai_output.get("trigger_other_text", ""),
              ai_output.get("scope_sentence", ""), ai_output.get("damage_sentence", ""),
              ai_output.get("can_absorb_sentence", ""), ai_output.get("earning_power_sentence", ""),
@@ -661,33 +641,18 @@ def _validate_no_invented_numbers(ai_output, allowed_numbers, allowed_scaled_val
         if isinstance(s, dict):
             texts.append(s.get("signal", ""))
             texts.append(s.get("expected_timing", ""))
+    masked_texts = []
     for text in texts:
         text = text or ""
         masked = text
-        # TASK 131 PART A: mask out every time-span match FIRST (same
-        # text, same masked-copy convention as the scaled-number loop
-        # right below) - a duration is never checked by either scan.
+        # TASK 131 PART A: mask out every time-span match FIRST - a
+        # duration is never checked by the shared scan below.
         for match in _TIME_SPAN_RE.finditer(text):
             start, end = match.span()
             masked = masked[:start] + " " * (end - start) + masked[end:]
-        for match in _SCALED_NUMBER_RE.finditer(text):
-            raw_n = float(match.group(1))
-            scale = _SCALE_SUFFIXES[match.group(2).lower()]
-            scaled_n = raw_n * scale
-            if not any(abs(scaled_n - a) <= max(tolerance * abs(a), tolerance) for a in allowed_scaled):
-                return False, f'{match.group(0)} (in: "{text.strip()}")'
-            start, end = match.span()
-            masked = masked[:start] + " " * (end - start) + masked[end:]
-        for match in driver_engine._NUMBER_RE.findall(driver_engine._strip_thousands_commas(masked)):
-            n = float(match)
-            if 0 <= n <= 3 and n == int(n):
-                continue
-            if not any(abs(n - a) <= max(tolerance * abs(a), tolerance) for a in allowed):
-                # TASK 124 PART F: the containing sentence, not just the
-                # bare number, so a rejection can be judged without
-                # re-running the batch to find it.
-                return False, f'{match} (in: "{text.strip()}")'
-    return True, None
+        masked_texts.append(masked)
+    return driver_engine.find_invented_number_in_texts(
+        masked_texts, allowed_numbers, allowed_scaled_values, tolerance)
 
 
 def _validate_source_ids(ai_output, allowed_source_ids):
@@ -1157,4 +1122,129 @@ def run_as_of_test_v2(tickers, as_of_date, log=print):
                             "allowed_numbers": ctx["allowed_numbers"], "allowed_source_ids": ctx["allowed_source_ids"],
                             "allowed_scaled_values": ctx.get("allowed_scaled_values")}
         out[ticker] = entry
+    return out
+
+
+def run_now_test_v2(tickers, log=print):
+    """TASK 139 PART A (Director-directed, owner-approved, 31 Dec
+    2026) - owner-only "Temporary setback V2 - run now (full news)"
+    admin test: a REAL V2 verdict for chosen tickers TODAY, using the
+    SAME multi-source news fetch the real nightly batch itself uses
+    (fetch_company_headlines(), which in production is called in
+    parallel via _fetch_headlines_parallel() - this function calls it
+    directly per ticker, same fetcher, just not parallelised, since
+    at most MAX_RUN_NOW_TICKERS tickers run per click) - NEVER fetch_
+    company_headlines_as_of()'s own GDELT-only path (that one exists
+    specifically for a HISTORICAL as-of date, where only a date-
+    searchable source is safe; "today" has no such constraint).
+
+    Step 1 is whatever's ALREADY on file for this ticker - build_v2_
+    context() itself reads temp_setback_store.get_check_result(ticker)
+    (the same saved Step 1 pass the real nightly V2 pipeline reads) and
+    returns None if it isn't a pass; a ticker failing Step 1 shows why
+    and the AI is NEVER called for it.
+
+    Capped at MAX_RUN_NOW_TICKERS tickers per call. Refuses the WHOLE
+    run (no AI call at all) up front if running every ticker at Opus's
+    own worst-case synchronous price could exceed the $6/month V2 cap
+    (under_monthly_cap()) - never a partial run that silently stops
+    partway through.
+
+    Saves NOTHING to the live V2 store (temp_setback_v2_explanations,
+    read by the real public tab/cards - save_v2_explanation_attempt()
+    is never called here) - public cards, the V2 tab, and the real
+    nightly's own order/coverage are completely unaffected. The real
+    cost IS recorded via temp_setback_store.record_v2_refresh_run() -
+    a separate cost/audit-only table (populated by the real nightly
+    path too, alongside its own save_v2_explanation_attempt() call),
+    so a run_now spend counts against the monthly cap exactly once,
+    same as any other real AI call - never double-counted, never
+    silently free.
+
+    Returns {ticker: {"step1_ok", "step1_reason", "step2"}} -
+    "step2" is None when step1_ok is False/None; otherwise the SAME
+    {"ok", ...} shape run_as_of_test_v2() returns per ticker (card-
+    ready: ai_output/colour/colour_label/cost_usd/numbers/headlines/
+    allowed_* on success; ok=False/error/cost_usd on an AI or
+    validation failure)."""
+    import ai_client
+
+    now = _now()
+    tickers = list(tickers)[:MAX_RUN_NOW_TICKERS]
+    out = {}
+    worst_case_cost = estimate_admin_run_cost_usd(len(tickers))
+    if not under_monthly_cap(worst_case_cost):
+        refusal = (f"monthly cap (${TEMP_SETBACK_V2_MONTHLY_CAP_USD:.2f}) would be exceeded by this "
+                   f"run (${cost_this_month_usd():.4f} spent so far + up to ${worst_case_cost:.4f} "
+                   "worst-case for this run) - refusing, no AI call made")
+        log(f"[temp_setback_v2] run_now_test_v2: {refusal}")
+        for ticker in tickers:
+            out[ticker] = {"step1_ok": None, "step1_reason": refusal, "step2": None}
+        return out
+
+    for ticker in tickers:
+        company_name = ticker
+        try:
+            universe = temp_setback_store.get_universe()
+            company_name = (universe.get(ticker) or {}).get("company_name") or ticker
+        except Exception:
+            pass
+        headlines = fetch_company_headlines(ticker, company_name, now=now, log=log)
+        ctx = build_v2_context(ticker, now=now, headlines=headlines)
+        if ctx is None:
+            step1 = None
+            try:
+                step1 = temp_setback_store.get_check_result(ticker)
+            except Exception:
+                pass
+            reason = (f"Step 1 overall={step1.get('overall')} - not a pass" if step1
+                      else "no saved Step 1 result on file for this ticker")
+            out[ticker] = {"step1_ok": False, "step1_reason": reason, "step2": None}
+            continue
+
+        result = ai_client.ask(_SYSTEM_PROMPT, _user_prompt(ctx), model=TEMP_SETBACK_V2_MODEL,
+                                max_tokens=2000, feature="temp_setback_v2_run_now", log=log,
+                                output_schema=_RESPONSE_SCHEMA)
+        if not result.get("ok"):
+            out[ticker] = {"step1_ok": True, "step1_reason": None,
+                            "step2": {"ok": False, "error": result.get("error"), "cost_usd": 0.0}}
+            continue
+        run_now_cost_usd = _sync_cost_usd(result.get("input_tokens"), result.get("output_tokens"))
+        try:
+            ai_output = json.loads(result["text"])
+        except Exception as e:
+            error = f"invalid JSON: {e}"
+            temp_setback_store.record_v2_refresh_run(ticker, False, error=error,
+                                                         headlines_used=len(headlines),
+                                                         cost_usd=run_now_cost_usd, model=TEMP_SETBACK_V2_MODEL)
+            out[ticker] = {"step1_ok": True, "step1_reason": None,
+                            "step2": {"ok": False, "error": error, "cost_usd": run_now_cost_usd}}
+            continue
+        ok, reason = validate_v2_output(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"],
+                                     ctx.get("allowed_scaled_values"))
+        if not ok:
+            temp_setback_store.record_v2_refresh_run(ticker, False, error=reason,
+                                                         headlines_used=len(headlines),
+                                                         cost_usd=run_now_cost_usd, model=TEMP_SETBACK_V2_MODEL)
+            out[ticker] = {"step1_ok": True, "step1_reason": None,
+                            "step2": {"ok": False, "error": reason, "cost_usd": run_now_cost_usd,
+                                       "ai_output": ai_output, "allowed_numbers": ctx["allowed_numbers"],
+                                       "allowed_source_ids": ctx["allowed_source_ids"],
+                                       "allowed_scaled_values": ctx.get("allowed_scaled_values")}}
+            continue
+        numbers = ctx["numbers"]
+        fall_pct = (numbers.get("fall") or {}).get("fall_from_1y_high_pct")
+        colour, colour_label = v2e.compute_colour(
+            fall_pct, ai_output["damage_to_long_term_earnings"], ai_output["verdict"], ai_output["confidence"],
+            numbers.get("moat_score"),
+        )
+        temp_setback_store.record_v2_refresh_run(ticker, True, headlines_used=len(headlines),
+                                                     cost_usd=run_now_cost_usd, model=TEMP_SETBACK_V2_MODEL)
+        out[ticker] = {
+            "step1_ok": True, "step1_reason": None,
+            "step2": {"ok": True, "ai_output": ai_output, "colour": colour, "colour_label": colour_label,
+                       "cost_usd": run_now_cost_usd, "numbers": numbers, "headlines": headlines,
+                       "allowed_numbers": ctx["allowed_numbers"], "allowed_source_ids": ctx["allowed_source_ids"],
+                       "allowed_scaled_values": ctx.get("allowed_scaled_values")},
+        }
     return out
