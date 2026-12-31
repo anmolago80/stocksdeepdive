@@ -126,6 +126,7 @@ above, from the owner's own 226-company export:
       reports in USD, so that signal never fired for it.
 """
 import datetime
+import os
 from datetime import timedelta, timezone
 
 import auto_compounder_engine as ace
@@ -138,6 +139,18 @@ import insider_store
 import top100_store
 
 INSIDER_WINDOW_DAYS = 90
+
+
+def card_extras_live():
+    """TASK 138 PART B (Director-directed, owner-approved, 31 Dec
+    2026) - off/unset (default): card extras (the Top 200 card chip
+    row and the Deep Dive "Growth economics" section) show to the
+    owner only. "1" (same {"1","true","yes","on"} truthy convention
+    every other *_LIVE/*_PUBLIC switch on this site already uses):
+    everyone. Read fresh on every call (cheap - one env var lookup),
+    same "takes effect on the next request without a redeploy"
+    convention as every sibling switch."""
+    return (os.environ.get("CARD_EXTRAS_LIVE") or "").strip().lower() in ("1", "true", "yes", "on")
 
 FIXED_COSTS_HIGH = "High"
 FIXED_COSTS_MEDIUM = "Medium"
@@ -338,35 +351,46 @@ def _fixed_costs_label(result):
     function's own returned fields, never re-deriving or re-checking
     its internal avg_margin/pass logic a second way (its own "ok"
     gate already folds in the avg_margin > 0 guard, which a naive
-    standalone incremental-margin-pct check would miss)."""
+    standalone incremental-margin-pct check would miss). Returns
+    (label, reason, incremental_margin_cents) - the third value is
+    None for FIXED_COSTS_NOT_MEASURABLE (there's no cents figure to
+    show), and the SAME signed number already embedded in `reason`'s
+    own prose otherwise (negative for FIXED_COSTS_PROFIT_FELL) - TASK
+    138 PART C's own card chip ("Fixed costs: <band> (<N>c per $1)")
+    reads this field directly rather than parsing it back out of the
+    reason string."""
     if not result["measurable"]:
-        return FIXED_COSTS_NOT_MEASURABLE, result["detail"]
+        return FIXED_COSTS_NOT_MEASURABLE, result["detail"], None
+    incr = result["incremental_operating_margin_pct"]
     if result["pass"]:
-        incr = result["incremental_operating_margin_pct"]
         return FIXED_COSTS_HIGH, (
             f"High fixed costs - each extra $1 of sales added "
-            f"~{incr:.0f}c of profit")
-    incr = result["incremental_operating_margin_pct"]
+            f"~{incr:.0f}c of profit"), incr
     if incr < 0:
         return FIXED_COSTS_PROFIT_FELL, (
             f"Profit fell as sales rose - each extra $1 of sales "
-            f"REDUCED profit by ~{abs(incr):.0f}c")
+            f"REDUCED profit by ~{abs(incr):.0f}c"), incr
     if incr >= 15:
         return FIXED_COSTS_MEDIUM, (
             f"Medium fixed costs - each extra $1 of sales added "
-            f"~{incr:.0f}c of profit")
+            f"~{incr:.0f}c of profit"), incr
     return FIXED_COSTS_LOW, (
-        f"Low fixed costs - each extra $1 of sales added ~{incr:.0f}c of profit")
+        f"Low fixed costs - each extra $1 of sales added ~{incr:.0f}c of profit"), incr
 
 
 def check_fixed_costs(ticker, as_of_date=None, bundle=None):
-    """{"label", "reason"} - label is one of FIXED_COSTS_HIGH/MEDIUM/
-    LOW/NOT_MEASURABLE, reason is the Director's own plain-English
-    one-liner. `bundle` lets a caller that already fetched the
-    fundamentals bundle (e.g. the batch admin check, avoiding one
-    fetch per ticker twice) pass it straight in; otherwise this
-    fetches it itself via fundamentals_data.get_bundle() (24h-cached,
-    so this is cheap for a ticker the nightly scan already covers)."""
+    """{"label", "reason", "incremental_margin_cents"} - label is one
+    of FIXED_COSTS_HIGH/MEDIUM/LOW/PROFIT_FELL/NOT_MEASURABLE, reason
+    is the Director's own plain-English one-liner, incremental_margin_
+    cents (TASK 138 PART C, additive) is the SAME signed cents-per-$1
+    figure `reason` already states in prose, as a plain number (None
+    when NOT_MEASURABLE) - so a display caller never needs to regex-
+    parse `reason` to get the number back out. `bundle` lets a caller
+    that already fetched the fundamentals bundle (e.g. the batch admin
+    check, avoiding one fetch per ticker twice) pass it straight in;
+    otherwise this fetches it itself via fundamentals_data.get_bundle()
+    (24h-cached, so this is cheap for a ticker the nightly scan already
+    covers)."""
     as_of_date = as_of_date or datetime.date.today()
     if isinstance(as_of_date, datetime.datetime):
         as_of_date = as_of_date.date()
@@ -377,9 +401,10 @@ def check_fixed_costs(ticker, as_of_date=None, bundle=None):
         result = cyclical_gems_engine.check_operating_leverage(as_of_bundle)
     except Exception as e:
         return {"label": FIXED_COSTS_NOT_MEASURABLE,
-                "reason": f"Not measurable - error: {e}"}
-    label, reason = _fixed_costs_label(result)
-    return {"label": label, "reason": reason}
+                "reason": f"Not measurable - error: {e}",
+                "incremental_margin_cents": None}
+    label, reason, cents = _fixed_costs_label(result)
+    return {"label": label, "reason": reason, "incremental_margin_cents": cents}
 
 
 def _series_by_date_any(df, candidates):
@@ -397,15 +422,30 @@ def _series_by_date_any(df, candidates):
     return {}
 
 
+# TASK 138 PART D (Director-directed, owner-approved, 31 Dec 2026):
+# named so the Deep Dive's own scales note (card_extras_render.
+# growth_economics_scales_note_html()) can read the SAME boundaries
+# _capital_band_for_cents()/_payback_band_for_years() below actually
+# use, rather than a second, hardcoded copy that could silently drift
+# from these if either ever changes.
+CAPITAL_BAND_LOW_MIN_CENTS = 15
+CAPITAL_BAND_MEDIUM_MIN_CENTS = 50
+CAPITAL_BAND_HIGH_MIN_CENTS = 100
+PAYBACK_BAND_FAST_MIN_YEARS = 1
+PAYBACK_BAND_MODERATE_MIN_YEARS = 3
+PAYBACK_BAND_SLOW_MIN_YEARS = 5
+PAYBACK_BAND_POOR_MIN_YEARS = 10
+
+
 def _capital_band_for_cents(cents):
     """Very low/Low/Medium/High for a cents-per-$1 figure - half-open
     on the lower bound of each band, the Director's own stated
     boundaries (<15c / 15-50c / 50c-$1.00 / >$1.00)."""
-    if cents < 15:
+    if cents < CAPITAL_BAND_LOW_MIN_CENTS:
         return CAPITAL_VERY_LOW
-    if cents < 50:
+    if cents < CAPITAL_BAND_MEDIUM_MIN_CENTS:
         return CAPITAL_LOW
-    if cents < 100:
+    if cents < CAPITAL_BAND_HIGH_MIN_CENTS:
         return CAPITAL_MEDIUM
     return CAPITAL_HIGH
 
@@ -429,13 +469,13 @@ def _payback_band_for_years(years):
     """Very fast/Fast/Moderate/Slow/Poor - half-open on the lower bound
     of each band (<1yr / 1-3 / 3-5 / 5-10 / >10), the same half-open
     convention _capital_band_for_cents() already uses."""
-    if years < 1:
+    if years < PAYBACK_BAND_FAST_MIN_YEARS:
         return PAYBACK_VERY_FAST
-    if years < 3:
+    if years < PAYBACK_BAND_MODERATE_MIN_YEARS:
         return PAYBACK_FAST
-    if years < 5:
+    if years < PAYBACK_BAND_SLOW_MIN_YEARS:
         return PAYBACK_MODERATE
-    if years < 10:
+    if years < PAYBACK_BAND_POOR_MIN_YEARS:
         return PAYBACK_SLOW
     return PAYBACK_POOR
 
@@ -890,3 +930,63 @@ def run_full_check(log=print):
         if ctg.get("cip_reported"):
             counts["cip_reported"] += 1
     return counts
+
+
+def run_nightly_check(bundles_by_ticker=None, log=print):
+    """TASK 138 PART A (Director-directed, owner-approved, 31 Dec
+    2026) - the nightly refresh, called once per night by the nightly
+    scheduler's own card_extras job AFTER that night's Top 200 pool has
+    been saved. Unlike run_full_check() (the owner's own "run now"
+    admin button, which always fetches a fresh bundle per ticker via
+    fundamentals_data.get_bundle() - a LIVE Yahoo price overlay on
+    every single call, cached statements or not - and clears every
+    stored row first), this NEVER makes an unconditional Yahoo call,
+    per the Director's own 27 Sep 2026 nightly rule:
+
+    `bundles_by_ticker` is {ticker: bundle} for every ticker this SAME
+    night's nightly scan already has a statement bundle cached for -
+    the caller builds this via fundamentals_data._read_cache(ticker)
+    (a pure disk-cache read, zero network) for every current Top 200
+    roster ticker, never fundamentals_data.get_bundle() itself. A
+    ticker missing from `bundles_by_ticker`
+    (this scan night never cached one, or it's already past the 24h
+    TTL by the time this job runs) is left COMPLETELY UNTOUCHED - this
+    function never calls check_company() for it at all, so its last
+    stored result (however old) stays exactly as it was; it is never
+    cleared (unlike run_full_check()'s own clear_all()).
+
+    Insider activity is always re-checked for EVERY roster ticker
+    regardless of bundle availability - check_insider_activity() reads
+    insider_store.py directly (populated by insider_engine.py's own
+    existing nightly SEC/ASX refresh elsewhere in the scheduler), never
+    Yahoo, so there is no "no bundle" case for it to skip on; it is
+    simply part of check_company()'s own combined result for whichever
+    tickers DO have a bundle tonight.
+
+    Returns {"total", "checked", "skipped"} - `checked` is how many
+    tickers this run actually re-saved a result for, `skipped` is how
+    many were left untouched for lack of a cached bundle. Never raises
+    for a single ticker's own failure (check_company()/save_result()
+    already isolate that, same as run_full_check() above)."""
+    import card_extras_store
+    bundles_by_ticker = bundles_by_ticker or {}
+    roster = current_top200_roster()
+    checked, skipped = 0, 0
+    for row in roster:
+        ticker = row.get("ticker")
+        if not ticker:
+            continue
+        bundle = bundles_by_ticker.get(ticker)
+        if bundle is None:
+            skipped += 1
+            continue
+        result = check_company(ticker, bundle=bundle)
+        try:
+            card_extras_store.save_result(ticker, result)
+        except Exception as e:
+            log(f"[card_extras_engine] nightly: save_result failed for {ticker}: {e}")
+            continue
+        checked += 1
+    log(f"[card_extras_engine] nightly check: {checked} checked, {skipped} skipped "
+        f"(no cached bundle), {len(roster)} total")
+    return {"total": len(roster), "checked": checked, "skipped": skipped}

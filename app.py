@@ -7293,6 +7293,29 @@ def _render_alert_control(ticker, dd, key_prefix="alert_dd"):
                 st.error(_res["error"])
 
 
+def _render_card_extras_growth_economics_panel(ticker):
+    """TASK 138 PART D (Director-directed, owner-approved, 31 Dec
+    2026) - the Deep Dive "Growth economics" section: card_extras_
+    engine's own stored fixed-costs/capital-to-grow/payback/insider
+    checks (TASK 123/123B), shown in full - DISPLAY ONLY, reads
+    card_extras_store's last nightly-refreshed result for this
+    ticker, never computes anything itself. Same PART B owner-gate as
+    the card's own chip row (card_extras_render._card_extras_visible_
+    to_current_viewer()) - renders NOTHING AT ALL, not even the
+    heading, for a non-owner viewer while CARD_EXTRAS_LIVE is off."""
+    import card_extras_render
+
+    lang = st.session_state.get("lang", "en")
+    _ge = card_extras_render.deep_dive_growth_economics_html(ticker, lang)
+    if not _ge["visible"]:
+        return
+    st.markdown(f"##### {i18n.t('dd.heading.growth_economics', lang)}")
+    if not _ge["available"]:
+        st.caption(i18n.t("dd.growth_economics.not_available", lang))
+        return
+    st.markdown(_ge["html"], unsafe_allow_html=True)
+
+
 def _render_insider_panel(ticker):
     """"Insider & capital" (Services batch Part 2) - the last 12 months of
     director/insider transactions and the current buyback status, pulled
@@ -13236,6 +13259,16 @@ def page_deep_dive():
         # per the Part 2 spec. ---
         st.divider()
         _render_insider_panel(_dd["ticker"])
+
+        # TASK 138 PART D (Director-directed, owner-approved, 31 Dec
+        # 2026) - "Growth economics": card_extras_engine's own fixed-
+        # costs/capital-to-grow/payback/insider checks, shown in full
+        # (the card's own chip row only shows a compact summary).
+        # Sits right after Insider & capital - same fundamentals-
+        # adjacent context, closely related to the insider figures
+        # just shown above.
+        st.divider()
+        _render_card_extras_growth_economics_panel(_dd["ticker"])
 
         # --- Services batch 3, Part A1: dividends & franking - the
         # public, Yahoo-data-only income panel. Sits directly below
@@ -34379,6 +34412,7 @@ _ADMIN_JOB_LABELS = {
     "top100": "Top 200 (AI scoring)",
     "top100_poll": "Top 200 - hourly batch poll",
     "rising_stars": "Top 20 Rising Stars",
+    "card_extras": "Card extras (nightly refresh)",
     "temp_setback": "Temporary setback - checks",
     "temp_setback_ai": "Temporary setback - AI",
     "temp_setback_v2_ai": "Temporary setback V2 - AI",
@@ -35363,7 +35397,15 @@ def _render_card_extras_check_admin_panel():
             "Source": source_cell,
             "Fixed costs": r.get("fixed_costs_label") or "-",
             "Reason": r.get("fixed_costs_reason") or "-",
-            "Capital to grow": ctg.get("main_cents") if ctg.get("main_cents") is not None else "-",
+            # TASK 138 PART E (Director-directed, owner-approved, 31
+            # Dec 2026): a float mixed with the "-" placeholder string
+            # in the SAME pandas column made pyarrow's dtype inference
+            # fail ("Conversion failed for column Capital to grow with
+            # type object") - formatted as text here, consistently,
+            # fixes the warning without changing what's shown.
+            "Capital to grow": (
+                f"{ctg['main_cents']:.1f}" if ctg.get("main_cents") is not None else "-"
+            ),
             "Band": ctg.get("band") or "-",
             "1st half (c)": ctg.get("first_half_cents") if ctg.get("first_half_cents") is not None else "-",
             "2nd half (c)": ctg.get("second_half_cents") if ctg.get("second_half_cents") is not None else "-",

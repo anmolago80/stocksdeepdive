@@ -179,27 +179,27 @@ def _label(incr, avg, pass_=False, measurable=True, detail="x"):
     return cee._fixed_costs_label(r)
 
 
-label, reason = _label(-13.0, 10.0)
+label, reason, _cents = _label(-13.0, 10.0)
 check("D3a: incr=-13.0c (NCK.AX-style) -> 'Profit fell as sales rose', not Low",
       label == cee.FIXED_COSTS_PROFIT_FELL)
 check("D3b: reason states the reduction in plain English with the c figure",
       "REDUCED profit" in reason and "13c" in reason)
 
-label, reason = _label(-0.4, 10.0)
+label, reason, _cents = _label(-0.4, 10.0)
 check("D3c: incr=-0.4c (ATLC-style, barely negative) -> still Profit fell, "
       "never rounds into Low",
       label == cee.FIXED_COSTS_PROFIT_FELL)
 
-label, reason = _label(0.0, 10.0)
+label, reason, _cents = _label(0.0, 10.0)
 check("D3d: incr=0.0 EXACTLY (boundary) -> NOT Profit fell (0 is not < 0) - "
       "falls through to Low (0 < 15)",
       label == cee.FIXED_COSTS_LOW)
 
-label, reason = _label(14.9, 10.0)
+label, reason, _cents = _label(14.9, 10.0)
 check("D3e: ordinary positive incr=14.9c (unaffected by this fix) -> still Low",
       label == cee.FIXED_COSTS_LOW)
 
-label, reason = _label(30.0, 10.0, pass_=True)
+label, reason, _cents = _label(30.0, 10.0, pass_=True)
 check("D3f: a passing (High) case is completely unaffected", label == cee.FIXED_COSTS_HIGH)
 
 # End-to-end through a real negative-incremental-margin income statement

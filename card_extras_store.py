@@ -51,15 +51,24 @@ def _conn():
     existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(card_extras_check)").fetchall()}
     if "capital_to_grow_json" not in existing_cols:
         conn.execute("ALTER TABLE card_extras_check ADD COLUMN capital_to_grow_json TEXT")
+    if "fixed_costs_cents" not in existing_cols:
+        # TASK 138 PART C (Director-directed, owner-approved, 31 Dec
+        # 2026) - card_extras_engine.check_fixed_costs()'s own
+        # additive "incremental_margin_cents" field (the same signed
+        # cents-per-$1 figure its "reason" text already states in
+        # prose, as a plain number) - the Top 200 card chip reads this
+        # directly rather than regex-parsing it back out of the
+        # stored reason string.
+        conn.execute("ALTER TABLE card_extras_check ADD COLUMN fixed_costs_cents REAL")
     return conn
 
 
 def save_result(ticker, result):
     """Upserts one ticker's latest check_company() result. `result`:
-    {"insider": {...}|None, "fixed_costs": {"label","reason"},
-    "capital_to_grow": {...}, "error": str|None} (the "ticker" key
-    inside `result`, if present, is ignored - the `ticker` argument is
-    authoritative)."""
+    {"insider": {...}|None, "fixed_costs": {"label","reason",
+    "incremental_margin_cents"}, "capital_to_grow": {...},
+    "error": str|None} (the "ticker" key inside `result`, if present,
+    is ignored - the `ticker` argument is authoritative)."""
     insider = result.get("insider")
     fixed_costs = result.get("fixed_costs") or {}
     capital_to_grow = result.get("capital_to_grow")
@@ -67,18 +76,46 @@ def save_result(ticker, result):
         conn.execute(
             "INSERT INTO card_extras_check "
             "(ticker, checked_at, insider_json, fixed_costs_label, fixed_costs_reason, "
-            "error, capital_to_grow_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "error, capital_to_grow_json, fixed_costs_cents) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(ticker) DO UPDATE SET checked_at=excluded.checked_at, "
             "insider_json=excluded.insider_json, fixed_costs_label=excluded.fixed_costs_label, "
             "fixed_costs_reason=excluded.fixed_costs_reason, error=excluded.error, "
-            "capital_to_grow_json=excluded.capital_to_grow_json",
+            "capital_to_grow_json=excluded.capital_to_grow_json, "
+            "fixed_costs_cents=excluded.fixed_costs_cents",
             (ticker.strip().upper(), datetime.now(timezone.utc).isoformat(),
              json.dumps(insider) if insider is not None else None,
              fixed_costs.get("label"), fixed_costs.get("reason"),
              result.get("error"),
-             json.dumps(capital_to_grow) if capital_to_grow is not None else None),
+             json.dumps(capital_to_grow) if capital_to_grow is not None else None,
+             fixed_costs.get("incremental_margin_cents")),
         )
+
+
+def get_result(ticker):
+    """One ticker's own stored row - {"ticker", "checked_at", "insider",
+    "fixed_costs_label", "fixed_costs_reason", "capital_to_grow",
+    "error"} (same shape as one row of all_results()), or None if this
+    ticker has never been checked. TASK 138 (Director-directed, owner-
+    approved, 31 Dec 2026) - the single-ticker lookup the Top 200 card
+    chip row and the Deep Dive "Growth economics" section both need,
+    never re-reading the whole table (all_results()) just for one row."""
+    if not ticker:
+        return None
+    with _conn() as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT * FROM card_extras_check WHERE ticker = ?",
+            (ticker.strip().upper(),),
+        ).fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    d["insider"] = json.loads(d.pop("insider_json")) if d.get("insider_json") else None
+    d["capital_to_grow"] = (
+        json.loads(d.pop("capital_to_grow_json")) if d.get("capital_to_grow_json") else None
+    )
+    return d
 
 
 def all_results():

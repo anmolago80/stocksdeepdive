@@ -35,6 +35,7 @@ import scan_store
 import snapshot_store
 import support_levels_store
 import cyclical_gems_render
+import card_extras_render
 import estimate_revision_render
 import temp_setback_render
 import top100_engine
@@ -1656,6 +1657,7 @@ def _render_row(rank, row, lang, finer_industry, sort_mode, origin_badge_html=No
             for key in top100_engine.DIMENSION_KEYS
         )
         + "</div>"
+        + card_extras_render.card_extras_chip_row_html(ticker, lang)
         + _inversion_line_html(score_row, lang)
         + _competitive_landscape_html(score_row, lang)
         + _headwind_line_html(score_row, lang)

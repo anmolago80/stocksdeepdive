@@ -650,6 +650,15 @@ def _cfg():
         # the same day).
         "rising_stars_hour": int(os.environ.get("RISING_STARS_UTC_HOUR", "0")),
         "rising_stars_minute": int(os.environ.get("RISING_STARS_UTC_MINUTE", "30")),
+        # TASK 138 PART A (Director-directed, owner-approved, 31 Dec
+        # 2026) - the Card extras nightly refresh: same "day after the
+        # scan night it's pending for" shape as Rising Stars just
+        # above (card_extras_pending_for, set the moment that night's
+        # Top 200 selection succeeds - see _run_top100_job_if_due()'s
+        # own call site), own 15-minutes-later default time (0:45
+        # UTC) so it never collides with Rising Stars' own 0:30.
+        "card_extras_hour": int(os.environ.get("CARD_EXTRAS_UTC_HOUR", "0")),
+        "card_extras_minute": int(os.environ.get("CARD_EXTRAS_UTC_MINUTE", "45")),
         # TASK 121A (Director-directed, urgent, 27 Dec 2026, PART A1) -
         # the nightly signal record. 03:00 UTC: comfortably after every
         # same-night scoring/membership gate (temp setback AI submit
@@ -3084,6 +3093,92 @@ def _run_rising_stars_job_if_due(state, now, cfg, log, log_error=None):
         _release_job_lock("rising_stars")
 
 
+def _card_extras_trigger_due(state, now, hour=0, minute=45):
+    """TASK 138 PART A (Director-directed, owner-approved, 31 Dec
+    2026) - "Card extras" nightly refresh: True if the job should
+    fire on this tick. Same shape as _rising_stars_trigger_due() just
+    above - the gate is the day AFTER card_extras_pending_for (state
+    ["card_extras_pending_for"], set by _run_top100_job_if_due() the
+    moment that same night's Top 200 selection succeeds), not that
+    same day, so it always lands comfortably after the Top 200 job
+    itself has actually finished and saved its own pool."""
+    pending_for = state.get("card_extras_pending_for")
+    if not pending_for or state.get("last_card_extras_date") == pending_for:
+        return False
+    gate = (datetime.strptime(pending_for, "%Y-%m-%d") + timedelta(days=1)).replace(
+        hour=hour, minute=minute, second=0, microsecond=0, tzinfo=timezone.utc)
+    return now >= gate
+
+
+def _run_card_extras_job(log):
+    """TASK 138 PART A - builds {ticker: bundle} for every current Top
+    200 roster ticker this SAME scan night's nightly scan already has
+    a cached statement bundle for (fundamentals_data._read_cache() - a
+    pure disk-cache read, NEVER fundamentals_data.get_bundle() itself,
+    which always makes a live Yahoo price-overlay call even on a
+    cache hit - see card_extras_engine.run_nightly_check()'s own
+    docstring for the full "no new unconditional Yahoo call" reasoning),
+    then calls card_extras_engine.run_nightly_check() with it. A
+    ticker this scan night never cached a bundle for (or whose cache
+    has already aged out of the 24h TTL by the time this job runs) is
+    simply absent from the dict - run_nightly_check() leaves its last
+    stored result untouched rather than fetching one fresh."""
+    import card_extras_engine
+    import fundamentals_data
+    roster = card_extras_engine.current_top200_roster()
+    bundles_by_ticker = {}
+    for row in roster:
+        ticker = row.get("ticker")
+        if not ticker:
+            continue
+        try:
+            cached = fundamentals_data._read_cache(ticker)
+        except Exception:
+            cached = None
+        if cached is not None:
+            bundles_by_ticker[ticker] = cached
+    return card_extras_engine.run_nightly_check(bundles_by_ticker=bundles_by_ticker, log=log)
+
+
+def _run_card_extras_job_if_due(state, now, cfg, log, log_error=None):
+    """Same restart-safe shape as _run_rising_stars_job_if_due() just
+    above: own lock ("card_extras"), wall-clock daily attempts cap,
+    last_card_extras_date persisted ONLY once the job returns without
+    raising - a crashed or hard-timed-out run is retried next tick
+    (within the cap), never silently marked done for a night it
+    didn't actually finish."""
+    log_error = log_error or log
+    if not _card_extras_trigger_due(
+            state, now, cfg["card_extras_hour"], cfg["card_extras_minute"]):
+        return
+    _ce_scan_day = state["card_extras_pending_for"]
+    _ce_attempts = state.get("card_extras_attempts", {})
+    _n_ce_today = _ce_attempts.get(_ce_scan_day, 0)
+    if _n_ce_today >= _DAILY_JOB_RETRY_CAP:
+        log(f"[scheduler] Card extras for {_ce_scan_day} skipped - already "
+            f"attempted {_DAILY_JOB_RETRY_CAP}/{_DAILY_JOB_RETRY_CAP} times")
+        return
+    if not _acquire_job_lock("card_extras", log):
+        log("[scheduler] Card extras job skipped - another process already holds the lock")
+        return
+    try:
+        state = _load_state()
+        state["card_extras_attempts"] = {_ce_scan_day: _n_ce_today + 1}
+        _save_state(state)
+        _mark_job_started("card_extras", _ce_scan_day, datetime.now(timezone.utc))
+        log(f"[scheduler] Card extras due for {_ce_scan_day} "
+            f"[attempt {_n_ce_today + 1}/{_DAILY_JOB_RETRY_CAP}]")
+        _record_job("card_extras", log, lambda lg: _run_card_extras_job(lg), log_error=log_error)
+        state = _load_state()
+        state["last_card_extras_date"] = _ce_scan_day
+        _save_state(state)
+        _clear_job_started("card_extras")
+    except Exception as e:
+        log_error(f"[scheduler] Card extras job failed: {e}")
+    finally:
+        _release_job_lock("card_extras")
+
+
 def _run_top100(log, scan_day=None):
     """Top 100 tab, Commit 1: the nightly Top 100 selection/scoring
     pass - see top100_engine.run_nightly()'s own docstring for the
@@ -4075,6 +4170,9 @@ _ADMIN_DID_NOT_RUN_DAILY_SCHEDULE = {
     "top100": lambda: (int(os.environ.get("TOP100_UTC_HOUR", "23")), 0),
     "rising_stars": lambda: (int(os.environ.get("RISING_STARS_UTC_HOUR", "0")),
                               int(os.environ.get("RISING_STARS_UTC_MINUTE", "30"))),
+    # TASK 138 PART A (Director-directed, owner-approved, 31 Dec 2026).
+    "card_extras": lambda: (int(os.environ.get("CARD_EXTRAS_UTC_HOUR", "0")),
+                             int(os.environ.get("CARD_EXTRAS_UTC_MINUTE", "45"))),
     "temp_setback": lambda: (_TEMP_SETBACK_HOUR, _TEMP_SETBACK_MINUTE),
     "temp_setback_ai": lambda: (_TEMP_SETBACK_AI_HOUR, _TEMP_SETBACK_AI_MINUTE),
     "commodities": lambda: (_COMMODITIES_HOUR, _COMMODITIES_MINUTE),
@@ -5729,6 +5827,13 @@ def _run_top100_job_if_due(state, now, cfg, log, log_error=None):
         # some reason, is simply superseded here, same "always track
         # only the latest" convention top100_pending_for itself uses).
         state["rising_stars_pending_for"] = _t100_scan_day
+        # TASK 138 PART A (Director-directed, owner-approved, 31 Dec
+        # 2026): marks the Card extras nightly refresh as owed for
+        # this same scan night, the moment the Top 200 selection it
+        # reads (current_top200_roster()) succeeds - same "set
+        # unconditionally, always track only the latest" convention
+        # rising_stars_pending_for just above already uses.
+        state["card_extras_pending_for"] = _t100_scan_day
         _save_state(state)
         _clear_job_started("top100")
     except Exception as e:
@@ -6733,6 +6838,13 @@ def _loop(log):
                 # above - see _run_rising_stars_job_if_due()'s own
                 # docstring.
                 _run_rising_stars_job_if_due(state, now, cfg, log, log_error=_log_error)
+
+                # TASK 138 PART A (Director-directed, owner-approved,
+                # 31 Dec 2026) - Card extras nightly refresh: own hour/
+                # lock/attempts cap, never colliding with top100/
+                # rising_stars above - see _run_card_extras_job_if_
+                # due()'s own docstring.
+                _run_card_extras_job_if_due(state, now, cfg, log, log_error=_log_error)
 
                 # TASK 105 (Director-directed, 18 Dec 2026) - the
                 # Commodities tab's own nightly price fetch + weekly AI

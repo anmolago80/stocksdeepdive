@@ -637,6 +637,20 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # scheduling cadence, lock, retry, or job-selection logic changed.
     # temp_setback_engine.py is untouched by this task.
     "TASK 137",
+    # TASK 138 PART A (Director-directed, owner-approved, 31 Dec
+    # 2026) - the Card extras nightly refresh: a new scheduler_
+    # engine.py nightly-job wire-up (_card_extras_trigger_due()/
+    # _run_card_extras_job()/_run_card_extras_job_if_due(), its own
+    # cfg["card_extras_hour"/"card_extras_minute"] entries, its own
+    # _ADMIN_DID_NOT_RUN_DAILY_SCHEDULE entry), plus one new line in
+    # the EXISTING _run_top100_job_if_due() (sets state["card_extras_
+    # pending_for"] the moment Top 200 succeeds, same "always track
+    # only the latest" convention rising_stars_pending_for already
+    # uses right next to it) - own lock/own hour/own attempts-cap key,
+    # never touching rising_stars'/top100's own scheduling cadence,
+    # retry count, or job-selection logic. temp_setback_engine.py is
+    # untouched by this task.
+    "TASK 138",
 ]
 
 # TASK 120 (Director-directed, 27 Dec 2026, PART A3) legitimately (and

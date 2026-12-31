@@ -156,29 +156,29 @@ def _label(incr, avg, pass_=None, measurable=True, detail="x"):
     return cee._fixed_costs_label(r)
 
 
-label, reason = _label(30.0, 10.0)
+label, reason, _cents = _label(30.0, 10.0)
 check("3a: incr=30.0c, avg=10.0 (>=30 AND >=1.5x avg) -> High",
       label == "High" and "30c" in reason)
 
-label, reason = _label(29.9, 10.0)
+label, reason, _cents = _label(29.9, 10.0)
 check("3b: incr=29.9c (just under the 30c High threshold) -> NOT High "
       "(falls to Medium, since 29.9 >= 15)", label == "Medium")
 
-label, reason = _label(15.0, 10.0, pass_=False)
+label, reason, _cents = _label(15.0, 10.0, pass_=False)
 check("3c: incr=15.0c exactly (Medium's own lower boundary) -> Medium",
       label == "Medium")
 
-label, reason = _label(14.9, 10.0, pass_=False)
+label, reason, _cents = _label(14.9, 10.0, pass_=False)
 check("3d: incr=14.9c (just under 15) -> Low", label == "Low")
 
-label, reason = _label(30.0, 25.0)
+label, reason, _cents = _label(30.0, 25.0)
 check("3e: incr=30.0c but avg=25.0 (1.5x avg = 37.5 > 30, so the 1.5x "
       "multiple gate fails upstream even though the raw 30c alone would "
       "pass) -> NOT High (falls through to the Medium/Low band by its "
       "own incr value, 30 >= 15 -> Medium)",
       label == "Medium")
 
-label, reason = _label(None, None, pass_=None, measurable=False,
+label, reason, _cents = _label(None, None, pass_=None, measurable=False,
                         detail="fewer than 2 usable fiscal years on file")
 check("3f: measurable=False -> Not measurable, reason passed through verbatim",
       label == "Not measurable" and "fewer than 2" in reason)

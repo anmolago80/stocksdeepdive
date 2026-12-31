@@ -684,6 +684,8 @@ EN = {
     "dd.heading.dividends": "Dividends",
     "dd.heading.insider": "Insider & capital",
     "dd.insider.not_available_market": "Insider filings not available for this market yet.",
+    "dd.heading.growth_economics": "Growth economics",
+    "dd.growth_economics.not_available": "Card extras not available yet.",
 
     # Deep Dive first-screen instruction, Part 3: the compact popover
     # triggers in the new Watchlist/Alerts/Checklist action row under the
@@ -5691,6 +5693,8 @@ ES = {
     "dd.heading.dividends": "Dividendos",
     "dd.heading.insider": "Movimientos de insiders y capital",
     "dd.insider.not_available_market": "Los informes de insiders aún no están disponibles para este mercado.",
+    "dd.heading.growth_economics": "Economía del crecimiento",
+    "dd.growth_economics.not_available": "Los datos adicionales de la tarjeta aún no están disponibles.",
 
     "dd.actions.watchlist_button": "☆ Seguimiento",
     "dd.actions.alerts_button": "\U0001F514 Alertas",
