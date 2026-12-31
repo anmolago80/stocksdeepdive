@@ -79,6 +79,42 @@ _NUMBER_RE = re.compile(r"(?<!\d)-?\d+(?:\.\d+)?")
 _PROMPT_YEAR_RANGE = range(1990, 2101)
 _THOUSANDS_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?:[^\d]|$))")
 
+# TASK 131 PART A (Director-directed, owner-approved, 30 Dec 2026) -
+# shared home for every AI validator's own "a number immediately
+# followed by a TIME UNIT is a duration, not an invented figure" rule
+# (temp_setback_v2_ai_engine.py's recovery_signals.expected_timing,
+# cyclical_gems_ai_engine.py's watch_signals, each of which the AI is
+# explicitly asked to phrase with a rough timing - "Next 12-18
+# months", "an 18-month recovery", "1-2 years"). This module's OWN
+# validate_no_invented_numbers() below does NOT use this - none of its
+# own fields (summary/what_changed/card_tailwind/card_headwind/what_
+# would_change/drivers[].sentence) ask the AI for a timing phrase, so
+# masking would only ever hide a genuine invented number there; kept
+# here anyway as the one shared regex every OTHER validator that DOES
+# have a timing field imports, rather than each defining its own copy.
+# industries_ai_engine.py and temp_setback_ai_engine.py (V1) were
+# checked too - neither has a timing-style field either (see TASK 131
+# PART A's own report for the full list).
+_TIME_UNIT_WORDS = ("days", "day", "weeks", "week", "months", "month",
+                     "quarters", "quarter", "years", "year", "yrs", "yr")
+_TIME_UNIT_PATTERN = "|".join(_TIME_UNIT_WORDS)
+# TASK 131 FIX (Director-directed, owner-approved, 31 Dec 2026): a
+# range can join its two numbers with a hyphen/en-dash/em-dash
+# ("12-18 months") OR with the WORD "to"/"or"/"and" ("6 to 12
+# months", "6 or 12 months", "between 6 and 12 months"), spaced or
+# hyphenated ("6-to-12 months"). "between " is an optional prefix on
+# the FIRST number only (harmless to also match/mask when absent).
+# Both branches require the SAME thing at the end - a time unit
+# immediately after the (optional second) number - so "6 to 12 per
+# cent"/"between 6 and 12 stores" still don't match at all (no number
+# in them is ever immediately followed by a real time unit), and a
+# bare "18%"/"18m"/"$18"/"18 per share" still never matches either.
+_TIME_SPAN_JOIN_PATTERN = r"(?:\s*[-\u2013\u2014]\s*|[-\s]+(?:to|or|and)[-\s]+)"
+_TIME_SPAN_RE = re.compile(
+    rf"(?<!\d)(?:\bbetween\s+)?-?\d+(?:\.\d+)?(?:{_TIME_SPAN_JOIN_PATTERN}-?\d+(?:\.\d+)?)?"
+    rf"[-\s]+(?:{_TIME_UNIT_PATTERN})\b",
+    re.IGNORECASE)
+
 
 def _strip_thousands_commas(text):
     """TASK 105B (Director-directed, urgent, fix round 2): a thousands

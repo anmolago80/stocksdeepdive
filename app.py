@@ -37450,6 +37450,26 @@ def _render_temp_setback_v2_admin_test_panel():
                 # the real cost even on a rejection - a bad-JSON/
                 # validation rejection still spent real tokens.
                 st.error(f"{ticker}: rejected - {step2.get('error')} (cost ${step2.get('cost_usd') or 0:.4f})")
+                # TASK 131 PART A (Director-directed, owner-approved,
+                # 30 Dec 2026): "Re-check last answer" - re-runs ONLY
+                # validate_v2_output() against THIS exact rejected
+                # answer (retained in step2 since this task - see
+                # run_as_of_test_v2()'s own comment), never a new AI
+                # call ($0) - so the owner can confirm a validator fix
+                # (e.g. the time-span rule) now lets this ticker's
+                # SAME answer pass, without re-running and re-paying
+                # for the AI.
+                if step2.get("ai_output") is not None:
+                    if st.button("Re-check last answer (no AI call, $0)",
+                                 key=f"admin_tsv2_recheck_{ticker}"):
+                        _recheck_ok, _recheck_reason = temp_setback_v2_ai_engine.validate_v2_output(
+                            step2["ai_output"], step2.get("allowed_numbers"),
+                            step2.get("allowed_source_ids"), step2.get("allowed_scaled_values"),
+                        )
+                        if _recheck_ok:
+                            st.success(f"{ticker}: now PASSES re-validation (same stored answer, $0)")
+                        else:
+                            st.error(f"{ticker}: still rejected on re-check - {_recheck_reason}")
                 continue
             ai = step2["ai_output"]
             st.success(f"{ticker}: {step2.get('colour_label')} ({step2.get('colour')}) - "
@@ -37457,6 +37477,16 @@ def _render_temp_setback_v2_admin_test_panel():
                        f"cost ${step2.get('cost_usd') or 0:.4f}")
             with st.expander(f"{ticker} full analysis"):
                 st.json(ai)
+                if st.button("Re-check last answer (no AI call, $0)",
+                             key=f"admin_tsv2_recheck_{ticker}"):
+                    _recheck_ok, _recheck_reason = temp_setback_v2_ai_engine.validate_v2_output(
+                        ai, step2.get("allowed_numbers"), step2.get("allowed_source_ids"),
+                        step2.get("allowed_scaled_values"),
+                    )
+                    if _recheck_ok:
+                        st.success(f"{ticker}: still PASSES re-validation (same stored answer, $0)")
+                    else:
+                        st.error(f"{ticker}: FAILS re-check - {_recheck_reason}")
 
         st.caption("Copyable summary for the Director:")
         st.code(_temp_setback_v2_admin_summary_text(_tsv2_result), language=None)
@@ -37576,6 +37606,19 @@ def _render_cyclical_gems_admin_test_panel():
                 # validation rejection still spent real tokens (cost_usd
                 # is 0.0 only when the AI call itself never went through).
                 st.write(f"Step 3: rejected - {ai.get('error')} (cost ${ai.get('cost_usd') or 0:.4f})")
+                # TASK 131 PART A (Director-directed, owner-approved,
+                # 30 Dec 2026): same "Re-check last answer" re-validate-
+                # only button as the V2 panel above - $0, no new AI call.
+                if ai.get("ai_output") is not None:
+                    if st.button("Re-check last answer (no AI call, $0)",
+                                 key=f"admin_cg_recheck_{r['ticker']}"):
+                        _recheck_ok, _recheck_reason = cyclical_gems_ai_engine.validate_cycle_output(
+                            ai["ai_output"], ai.get("allowed_numbers"), ai.get("allowed_source_ids"),
+                        )
+                        if _recheck_ok:
+                            st.success(f"{r['ticker']}: now PASSES re-validation (same stored answer, $0)")
+                        else:
+                            st.error(f"{r['ticker']}: still rejected on re-check - {_recheck_reason}")
             else:
                 colour = ai.get("colour")
                 out = ai["ai_output"]

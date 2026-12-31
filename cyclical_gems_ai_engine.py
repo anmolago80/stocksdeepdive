@@ -372,11 +372,24 @@ def _validate_output_shape(ai_output):
 
 
 def _validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
+    """TASK 131 PART A (Director-directed, owner-approved, 30 Dec
+    2026): watch_signals is explicitly prompted as "2-3 short strings,
+    each naming a signal and rough timing" (see the prompt-building
+    code above) - same risk as temp_setback_v2_ai_engine.py's own
+    recovery_signals.expected_timing, so a number immediately followed
+    by a time unit ("within 6-12 months") is masked out before the
+    plain-number scan, via the SAME shared driver_engine._TIME_SPAN_RE
+    (see that regex's own docstring)."""
     allowed = list(allowed_numbers or [])
     texts = [ai_output.get("what_turns_the_cycle", ""), ai_output.get("peer_comparison", ""),
              ai_output.get("what_would_be_structural", "")] + list(ai_output.get("watch_signals") or [])
     for text in texts:
-        for match in driver_engine._NUMBER_RE.findall(driver_engine._strip_thousands_commas(text or "")):
+        text = text or ""
+        masked = text
+        for match in driver_engine._TIME_SPAN_RE.finditer(text):
+            start, end = match.span()
+            masked = masked[:start] + " " * (end - start) + masked[end:]
+        for match in driver_engine._NUMBER_RE.findall(driver_engine._strip_thousands_commas(masked)):
             n = float(match)
             if 0 <= n <= 3 and n == int(n):
                 continue
@@ -540,11 +553,19 @@ def run_company_refresh(ticker, result, as_of=None, now=None, log=print):
         return {"ok": False, "ai_output": None, "error": error, "cost_usd": cost_usd}
     ok, reason = validate_cycle_output(ai_output, ctx.get("allowed_numbers"), ctx.get("allowed_source_ids"))
     if not ok:
-        return {"ok": False, "ai_output": None, "error": reason, "cost_usd": cost_usd}
+        # TASK 131 PART A (Director-directed, owner-approved, 30 Dec
+        # 2026): the rejected ai_output/allowed-sets are retained here
+        # (never discarded, unlike before this task) so the admin
+        # panel's own "Re-check last answer" button can re-run JUST
+        # validate_cycle_output() against this exact stored answer
+        # after a validator fix - $0, no new AI call.
+        return {"ok": False, "ai_output": ai_output, "error": reason, "cost_usd": cost_usd,
+                "allowed_numbers": ctx.get("allowed_numbers"), "allowed_source_ids": ctx.get("allowed_source_ids")}
     colour = cyclical_gems_engine.compute_colour(result, ai_verdict=ai_output["verdict"],
                                                    ai_confidence=ai_output["confidence"])
     return {"ok": True, "ai_output": ai_output, "error": None, "cost_usd": cost_usd, "colour": colour,
-            "headlines": ctx["headlines"]}
+            "headlines": ctx["headlines"], "allowed_numbers": ctx.get("allowed_numbers"),
+            "allowed_source_ids": ctx.get("allowed_source_ids")}
 
 
 # ----------------------------------------------------------------------

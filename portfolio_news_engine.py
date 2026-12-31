@@ -48,6 +48,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 
@@ -59,6 +60,66 @@ import asx_announcements
 REFETCH_STALE_HOURS = 6
 _UA = {"User-Agent": "StocksDeepDive/1.0 (+https://stocksdeepdive.com)"}
 _TIMEOUT = 10
+
+# TASK 131 PART B (Director-directed, owner-approved, 30 Dec 2026) -
+# live symptom: a stored headline title (Vale SA (VALE.US)) rendered
+# one character per line in the "C6. Headline relevance check" admin
+# panel - TASK 129 Part E's own fix (wrapping a bare string into a
+# list before "; ".join()) was NOT the cause here; the TITLE TEXT
+# ITSELF carried hidden characters between its own letters (a known
+# failure mode of some news aggregators/RSS feeds - zero-width
+# spaces/joiners, a BOM, a soft hyphen, or a Unicode line/paragraph
+# separator used in place of an ordinary space). ONE shared helper,
+# called by every fetcher below right where it extracts a raw title
+# from its own source, so this is fixed for the AI input and the
+# relevance filter - not just the display, which only happened to be
+# where it was FIRST noticed:
+#   1. Unicode NFKC normalization (collapses compatibility/
+#      presentation-form variants to their ordinary equivalents).
+#   2. Strips every Unicode category Cf ("format") character - this
+#      ALONE covers zero-width space/non-joiner/joiner (U+200B/C/D),
+#      the BOM (U+FEFF), and the soft hyphen (U+00AD) in one pass,
+#      since all five share that one Unicode category.
+#   3. Turns every line separator (U+2028), paragraph separator
+#      (U+2029), and ordinary newline/carriage-return into a plain
+#      space (category Cf's own filter does NOT catch these - they're
+#      categories Zl/Zp, not Cf).
+#   4. Collapses any run of whitespace left behind by the above into
+#      one space, then strips the ends.
+# Title text that was already clean round-trips through this
+# unchanged.
+_HEADLINE_LINE_PARA_SEP_RE = re.compile(r"[\u2028\u2029\r\n]+")
+_HEADLINE_WHITESPACE_RE = re.compile(r"\s+")
+
+# TASK 131 FIX (Director-directed, owner-approved, 31 Dec 2026) - item
+# 2: logs a repr() before/after line for every headline whose title
+# this function actually changes, so a live hidden-character case
+# (like VALE's own) can be confirmed from the logs rather than
+# guessed at. Capped at _HEADLINE_CHANGE_LOG_CAP lines PER PROCESS
+# (a module-level counter, not per-ticker/per-run) so a feed that
+# returns hundreds of titles with, say, a BOM on every one can never
+# flood the log - this module never restarts mid-scan, so "per
+# process" and "per nightly run" are the same thing in practice.
+_HEADLINE_CHANGE_LOG_CAP = 20
+_headline_change_log_count = 0
+
+
+def _normalize_headline_title(title, log=print, ticker=None, source=None):
+    if not title:
+        return title
+    t = unicodedata.normalize("NFKC", title)
+    t = "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
+    t = _HEADLINE_LINE_PARA_SEP_RE.sub(" ", t)
+    t = _HEADLINE_WHITESPACE_RE.sub(" ", t)
+    result = t.strip()
+    if result != title:
+        global _headline_change_log_count
+        if _headline_change_log_count < _HEADLINE_CHANGE_LOG_CAP:
+            _headline_change_log_count += 1
+            log(f"[portfolio_news_engine] headline title normalized "
+                f"(ticker={ticker!r}, source={source!r}): "
+                f"{title!r} -> {result!r}")
+    return result
 
 
 def is_health_news_v2_live():
@@ -286,7 +347,7 @@ def _fetch_gdelt(query, start_dt, end_dt=None, max_records=120):
             return []
         out = []
         for a in (r.json() or {}).get("articles", []) or []:
-            title = a.get("title") or ""
+            title = _normalize_headline_title(a.get("title") or "", ticker=query, source="gdelt")
             if not title:
                 continue
             out.append({
@@ -339,7 +400,7 @@ def _fetch_asx_announcements(ticker, count=80):
 
     out = []
     for a in data:
-        headline = a.get("headline") or ""
+        headline = _normalize_headline_title(a.get("headline") or "", ticker=ticker, source="asx")
         if not headline:
             continue
         title = f"[ASX] {headline}" + (" (price-sensitive)" if a.get("price_sensitive") else "")
@@ -382,7 +443,8 @@ def _fetch_google_news(query, region="AU"):
             return []
         out = []
         for item in root.iter("item"):
-            title = (item.findtext("title") or "").strip()
+            title = _normalize_headline_title((item.findtext("title") or "").strip(),
+                                               ticker=query, source="googlenews")
             if not title:
                 continue
             src = item.find("{*}source")
@@ -434,7 +496,7 @@ def _fetch_newsapi(query, from_dt=None, page_size=80):
             return []
         out = []
         for a in (r.json() or {}).get("articles", []) or []:
-            title = a.get("title") or ""
+            title = _normalize_headline_title(a.get("title") or "", ticker=query, source="newsapi")
             if not title:
                 continue
             out.append({
@@ -470,7 +532,9 @@ def _fetch_yf_news(ticker):
     for it in raw:
         try:
             content = it.get("content") if isinstance(it.get("content"), dict) else it
-            title = (content.get("title") or it.get("title") or "").strip()
+            title = _normalize_headline_title(
+                (content.get("title") or it.get("title") or "").strip(),
+                ticker=ticker, source="yfinance")
             if not title:
                 continue
             link = ""
