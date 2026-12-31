@@ -603,6 +603,17 @@ _LATER_LEGITIMATE_TASK_GREPS = [
     # existing scheduling cadence, retry count, or job-selection logic
     # changed.
     "TASK 130",
+    # TASK 121D (Director-directed, owner-approved, 30 Dec 2026) - the
+    # Signal scorecard's own nightly update: a new "signal_scorecard_
+    # hour" cfg key (default 3, SAME as signal_record_hour, its own
+    # env var), a new _run_signal_scorecard_job_if_due() job function
+    # (same restart-safe shape as _run_signal_record_job_if_due()
+    # right next to it, called immediately after it in _loop()'s own
+    # sequence), and its own entries in _INTERRUPTIBLE_JOB_NAMES/
+    # _INTERRUPTED_JOB_ATTEMPTS_KEY/_interrupted_job_next_run_hour_
+    # minute(). No existing scheduling cadence, retry count, or job-
+    # selection logic changed.
+    "TASK 121D",
 ]
 
 # TASK 120 (Director-directed, 27 Dec 2026, PART A3) legitimately (and

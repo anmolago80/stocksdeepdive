@@ -248,6 +248,16 @@ BACKUP_TABLES = {
         # missed night can never be reconstructed after the fact).
         "signal_record", "signal_record_index_close",
         "signal_ex_member_tracking", "signal_cohort_result",
+        # TASK 121D (Director-directed, owner-approved, 30 Dec 2026) -
+        # the Signal scorecard's own position/price/index tables. Same
+        # reasoning: a position's own entry fact/signals and its daily
+        # price history are never re-derivable once signal_record's
+        # own 2-year-retained rows have aged past them (see signal_
+        # scorecard_store.py's own module docstring for the full
+        # explanation of why this is a SEPARATE table, not built on
+        # signal_record).
+        "signal_scorecard_position", "signal_scorecard_price",
+        "signal_scorecard_index_price",
     ],
     # The AI engine's own scored output - top100_scores. "prompt" (the
     # large input text sent to the model) is NULLed in the BACKUP COPY
@@ -341,6 +351,16 @@ REBUILDABLE_TABLES = [
     # to "now" on next use, briefly delaying a stale-report red flag
     # by a few days at worst - never a correctness issue either.
     "dependency_check_watch",
+    # TASK 133 PART A1 (Director-directed, owner-approved, 31 Dec
+    # 2026) - signal_scorecard_job.py's own catch-up progress marker
+    # (the last signal_record date it has fully processed). Losing it
+    # just resets the job to catch up from the EARLIEST saved night
+    # again on its next run - idempotent and safe (every position/
+    # price write it repeats is itself an upsert), never a correctness
+    # issue or a 2nd source of truth for any position's own real data
+    # (those stay in the HISTORY-classified signal_scorecard_* tables
+    # above).
+    "signal_scorecard_job_state",
     "aer_plan_cache",
     "bill_check_usage",
     "buyback_summary",

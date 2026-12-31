@@ -318,6 +318,29 @@ def tickers_with_full_row(date):
         conn.close()
 
 
+def distinct_full_row_dates(since_date=None):
+    """TASK 133 PART A1 (Director-directed, owner-approved, 31 Dec
+    2026) - every distinct date that has at least one "full" row,
+    ascending - used by signal_scorecard_job.py's own catch-up loop to
+    find every scan night it hasn't processed yet, starting from the
+    EARLIEST saved night (never just "tonight"). `since_date`
+    (optional) filters to date >= since_date, so a catch-up run only
+    re-reads nights after its own last-processed marker, not the
+    entire history every time."""
+    conn = _conn()
+    try:
+        sql = "SELECT DISTINCT date FROM signal_record WHERE row_type = 'full'"
+        params = []
+        if since_date is not None:
+            sql += " AND date >= ?"
+            params.append(since_date)
+        sql += " ORDER BY date ASC"
+        cur = conn.execute(sql, params)
+        return [r[0] for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
 def save_index_close(date, market, index_ticker, close):
     conn = _conn()
     try:
