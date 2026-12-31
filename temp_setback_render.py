@@ -473,7 +473,7 @@ def _render_standard_cards(filtered, lang):
         row = by_ticker.get(ticker)
         if row and row.get("score_row") and row.get("composite") is not None \
                 and not (row["score_row"] or {}).get("not_rated"):
-            top100_render._render_row(rank, row, lang, finer_industry, top100_render.SORT_RESEARCH)
+            top100_render._render_row(rank, row, lang, finer_industry.get(ticker), top100_render.SORT_RESEARCH)
         else:
             detail = top100_render._not_rated_row_detail(
                 row or {"ticker": ticker, "company_name": entry["company_name"]}, scores, failures)
