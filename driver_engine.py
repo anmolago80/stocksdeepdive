@@ -98,8 +98,21 @@ _THOUSANDS_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?:[^\d]|$))")
 _TIME_UNIT_WORDS = ("days", "day", "weeks", "week", "months", "month",
                      "quarters", "quarter", "years", "year", "yrs", "yr")
 _TIME_UNIT_PATTERN = "|".join(_TIME_UNIT_WORDS)
+# TASK 131 FIX (Director-directed, owner-approved, 31 Dec 2026): a
+# range can join its two numbers with a hyphen/en-dash/em-dash
+# ("12-18 months") OR with the WORD "to"/"or"/"and" ("6 to 12
+# months", "6 or 12 months", "between 6 and 12 months"), spaced or
+# hyphenated ("6-to-12 months"). "between " is an optional prefix on
+# the FIRST number only (harmless to also match/mask when absent).
+# Both branches require the SAME thing at the end - a time unit
+# immediately after the (optional second) number - so "6 to 12 per
+# cent"/"between 6 and 12 stores" still don't match at all (no number
+# in them is ever immediately followed by a real time unit), and a
+# bare "18%"/"18m"/"$18"/"18 per share" still never matches either.
+_TIME_SPAN_JOIN_PATTERN = r"(?:\s*[-\u2013\u2014]\s*|[-\s]+(?:to|or|and)[-\s]+)"
 _TIME_SPAN_RE = re.compile(
-    rf"(?<!\d)-?\d+(?:\.\d+)?(?:\s*[-\u2013\u2014]\s*-?\d+(?:\.\d+)?)?[-\s]+(?:{_TIME_UNIT_PATTERN})\b",
+    rf"(?<!\d)(?:\bbetween\s+)?-?\d+(?:\.\d+)?(?:{_TIME_SPAN_JOIN_PATTERN}-?\d+(?:\.\d+)?)?"
+    rf"[-\s]+(?:{_TIME_UNIT_PATTERN})\b",
     re.IGNORECASE)
 
 

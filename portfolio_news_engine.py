@@ -91,15 +91,35 @@ _TIMEOUT = 10
 _HEADLINE_LINE_PARA_SEP_RE = re.compile(r"[\u2028\u2029\r\n]+")
 _HEADLINE_WHITESPACE_RE = re.compile(r"\s+")
 
+# TASK 131 FIX (Director-directed, owner-approved, 31 Dec 2026) - item
+# 2: logs a repr() before/after line for every headline whose title
+# this function actually changes, so a live hidden-character case
+# (like VALE's own) can be confirmed from the logs rather than
+# guessed at. Capped at _HEADLINE_CHANGE_LOG_CAP lines PER PROCESS
+# (a module-level counter, not per-ticker/per-run) so a feed that
+# returns hundreds of titles with, say, a BOM on every one can never
+# flood the log - this module never restarts mid-scan, so "per
+# process" and "per nightly run" are the same thing in practice.
+_HEADLINE_CHANGE_LOG_CAP = 20
+_headline_change_log_count = 0
 
-def _normalize_headline_title(title):
+
+def _normalize_headline_title(title, log=print, ticker=None, source=None):
     if not title:
         return title
     t = unicodedata.normalize("NFKC", title)
     t = "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
     t = _HEADLINE_LINE_PARA_SEP_RE.sub(" ", t)
     t = _HEADLINE_WHITESPACE_RE.sub(" ", t)
-    return t.strip()
+    result = t.strip()
+    if result != title:
+        global _headline_change_log_count
+        if _headline_change_log_count < _HEADLINE_CHANGE_LOG_CAP:
+            _headline_change_log_count += 1
+            log(f"[portfolio_news_engine] headline title normalized "
+                f"(ticker={ticker!r}, source={source!r}): "
+                f"{title!r} -> {result!r}")
+    return result
 
 
 def is_health_news_v2_live():
@@ -327,7 +347,7 @@ def _fetch_gdelt(query, start_dt, end_dt=None, max_records=120):
             return []
         out = []
         for a in (r.json() or {}).get("articles", []) or []:
-            title = _normalize_headline_title(a.get("title") or "")
+            title = _normalize_headline_title(a.get("title") or "", ticker=query, source="gdelt")
             if not title:
                 continue
             out.append({
@@ -380,7 +400,7 @@ def _fetch_asx_announcements(ticker, count=80):
 
     out = []
     for a in data:
-        headline = _normalize_headline_title(a.get("headline") or "")
+        headline = _normalize_headline_title(a.get("headline") or "", ticker=ticker, source="asx")
         if not headline:
             continue
         title = f"[ASX] {headline}" + (" (price-sensitive)" if a.get("price_sensitive") else "")
@@ -423,7 +443,8 @@ def _fetch_google_news(query, region="AU"):
             return []
         out = []
         for item in root.iter("item"):
-            title = _normalize_headline_title((item.findtext("title") or "").strip())
+            title = _normalize_headline_title((item.findtext("title") or "").strip(),
+                                               ticker=query, source="googlenews")
             if not title:
                 continue
             src = item.find("{*}source")
@@ -475,7 +496,7 @@ def _fetch_newsapi(query, from_dt=None, page_size=80):
             return []
         out = []
         for a in (r.json() or {}).get("articles", []) or []:
-            title = _normalize_headline_title(a.get("title") or "")
+            title = _normalize_headline_title(a.get("title") or "", ticker=query, source="newsapi")
             if not title:
                 continue
             out.append({
@@ -511,7 +532,9 @@ def _fetch_yf_news(ticker):
     for it in raw:
         try:
             content = it.get("content") if isinstance(it.get("content"), dict) else it
-            title = _normalize_headline_title((content.get("title") or it.get("title") or "").strip())
+            title = _normalize_headline_title(
+                (content.get("title") or it.get("title") or "").strip(),
+                ticker=ticker, source="yfinance")
             if not title:
                 continue
             link = ""
