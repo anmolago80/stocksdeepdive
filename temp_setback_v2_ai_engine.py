@@ -286,6 +286,12 @@ _RESPONSE_SCHEMA = {
         "can_absorb_sentence": {"type": "string"},
         "earning_power_sentence": {"type": "string"},
         "precedent_sentence": {"type": "string"},
+        # TASK 135 Step 2B (Director-directed, owner-approved, 31 Dec
+        # 2026) - "market belief vs evidence": what the market price
+        # appears to assume, and what in the given data/headlines
+        # suggests that assumption may be wrong (or "none found").
+        "market_expectation_sentence": {"type": "string"},
+        "evidence_against_sentence": {"type": "string"},
         "verdict": {"type": "string", "enum": list(VERDICT_VALUES)},
         "confidence": {"type": "string", "enum": list(CONFIDENCE_VALUES)},
         "recovery_signals": {"type": "array", "items": _RECOVERY_SIGNAL_SCHEMA},
@@ -295,8 +301,9 @@ _RESPONSE_SCHEMA = {
     "required": [
         "trigger_sentence", "trigger_tags", "scope", "scope_sentence",
         "damage_to_long_term_earnings", "damage_sentence", "can_absorb_sentence",
-        "earning_power_sentence", "precedent_sentence", "verdict", "confidence",
-        "recovery_signals", "permanent_if", "source_ids",
+        "earning_power_sentence", "precedent_sentence",
+        "market_expectation_sentence", "evidence_against_sentence",
+        "verdict", "confidence", "recovery_signals", "permanent_if", "source_ids",
     ],
     # TASK 114's own fix, applied to every nested object in this schema
     # from the start (never regressed here).
@@ -321,7 +328,11 @@ _SYSTEM_PROMPT = (
     "major); (d) whether the business can absorb it (balance sheet, cash "
     "flow, moat, margins); (e) whether long-term earning power has actually "
     "changed, plus a precedent - a similar past episode for this company or "
-    "industry and how it ended, or 'none found' if you don't know one. Then "
+    "industry and how it ended, or 'none found' if you don't know one; (f) "
+    "market_expectation_sentence - what the market price appears to assume "
+    "about this company's future, and evidence_against_sentence - what in "
+    "the given data/headlines suggests that assumption may be wrong, or "
+    "'none found' if nothing does. Then "
     "give an overall verdict (temporary/lasting/unclear), a confidence "
     "(high/medium/low), 2-3 recovery_signals each with an expected timing, "
     "what would turn this permanent (permanent_if), and source_ids for "
@@ -604,7 +615,8 @@ def _validate_output_shape(ai_output):
         return False, f"verdict not one of {VERDICT_VALUES}"
     if ai_output.get("confidence") not in CONFIDENCE_VALUES:
         return False, f"confidence not one of {CONFIDENCE_VALUES}"
-    for field in ("can_absorb_sentence", "earning_power_sentence", "precedent_sentence", "permanent_if"):
+    for field in ("can_absorb_sentence", "earning_power_sentence", "precedent_sentence", "permanent_if",
+                  "market_expectation_sentence", "evidence_against_sentence"):
         if not (ai_output.get(field) or "").strip():
             return False, f"{field} missing or empty"
     signals = ai_output.get("recovery_signals")
@@ -643,7 +655,8 @@ def _validate_no_invented_numbers(ai_output, allowed_numbers, allowed_scaled_val
     texts = [ai_output.get("trigger_sentence", ""), ai_output.get("trigger_other_text", ""),
              ai_output.get("scope_sentence", ""), ai_output.get("damage_sentence", ""),
              ai_output.get("can_absorb_sentence", ""), ai_output.get("earning_power_sentence", ""),
-             ai_output.get("precedent_sentence", ""), ai_output.get("permanent_if", "")]
+             ai_output.get("precedent_sentence", ""), ai_output.get("permanent_if", ""),
+             ai_output.get("market_expectation_sentence", ""), ai_output.get("evidence_against_sentence", "")]
     for s in (ai_output.get("recovery_signals") or []):
         if isinstance(s, dict):
             texts.append(s.get("signal", ""))
@@ -737,7 +750,10 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
         "scope": ai_output["scope"], "damage_to_long_term_earnings": ai_output["damage_to_long_term_earnings"],
         "can_absorb_sentence": ai_output["can_absorb_sentence"],
         "earning_power_sentence": ai_output["earning_power_sentence"],
-        "precedent_sentence": ai_output["precedent_sentence"], "verdict": ai_output["verdict"],
+        "precedent_sentence": ai_output["precedent_sentence"],
+        "market_expectation_sentence": ai_output["market_expectation_sentence"],
+        "evidence_against_sentence": ai_output["evidence_against_sentence"],
+        "verdict": ai_output["verdict"],
         "confidence": ai_output["confidence"], "recovery_signals": ai_output["recovery_signals"],
         "permanent_if": ai_output["permanent_if"], "source_ids": ai_output.get("source_ids") or [],
         "colour": colour, "colour_label": colour_label, "fall_pct": fall_pct, "moat_score": moat_score,

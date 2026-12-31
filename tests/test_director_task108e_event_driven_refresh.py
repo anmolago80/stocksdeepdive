@@ -340,7 +340,8 @@ check(f"[4a] exactly 40 of the 50 due tickers are submitted this run - got {len(
 _step2_line = next((l for l in _log_lines if l.startswith("[temp_setback] Step 2:")), None)
 check(f"[4b] the log line names 50 new, 10 deferred, 0 everything else - got {_step2_line!r}",
       _step2_line == "[temp_setback] Step 2: 50 new, 0 new results, 0 further fall, "
-                      "0 safety net, 10 deferred, 0 skipped (no change)")
+                      "0 safety net, 0 insufficient re-check (0 fingerprint changed, 0 new results, "
+                      "0 price fell, 0 days elapsed), 10 deferred, 0 skipped (no change)")
 tss.clear_batch_state()
 
 

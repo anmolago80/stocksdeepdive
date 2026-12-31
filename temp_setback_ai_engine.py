@@ -141,6 +141,13 @@ _OUTER_WAIT_SAFETY_CUSHION_SECONDS = 30
 # PER_RUN same as before; the rest roll to the next day.
 REFRESH_FURTHER_FALL_PCT = 10.0
 REFRESH_SAFETY_NET_DAYS = 30
+# TASK 135 Step 2D (Director-directed, owner-approved, 31 Dec 2026) -
+# a ticker that has only ever come back insufficient/judged lasting
+# (no good-cause explanation ever saved, so price_at_refresh/period_
+# end_used stay None forever) is re-sent only on a real change - never
+# on REFRESH_SAFETY_NET_DAYS (30 days, the GOOD-cause-on-file safety
+# net, a different meaning entirely) - or every 7 days regardless.
+INSUFFICIENT_RECHECK_DAYS = 7
 RELIST_AFTER_DAYS = 30
 
 
@@ -515,7 +522,13 @@ def _refresh_classification(now=None, log=print):
     now = now or _now()
     today_iso = (now.date() if hasattr(now, "date") else now).isoformat()
     new_today = set(temp_setback_store.new_passer_tickers_on(today_iso))
-    groups = {"new": [], "further_fall": [], "new_results": [], "safety_net": [], "skipped": []}
+    groups = {"new": [], "further_fall": [], "new_results": [], "safety_net": [],
+              "insufficient_resend": [], "skipped": []}
+    # TASK 135 Step 2D (Director-directed, owner-approved, 31 Dec 2026)
+    # - per-reason counts for the Step 2 log line's own new clause
+    # (a ticker only ever lands in exactly one of these, same "first
+    # match wins" rule every other group already follows).
+    insufficient_reasons = {"fingerprint_changed": 0, "new_results": 0, "price_fell": 0, "days_elapsed": 0}
     explanations = {}
     for ticker in temp_setback_store.passed_step1_tickers():
         explanation = temp_setback_store.get_explanation(ticker)
@@ -525,6 +538,63 @@ def _refresh_classification(now=None, log=print):
             continue
 
         last_good_at = (explanation or {}).get("last_good_at")
+        insufficient_checked_at = (explanation or {}).get("insufficient_checked_at")
+
+        # TASK 135 Step 2D: a ticker that has ONLY ever come back
+        # insufficient/judged lasting (never a real good-cause save,
+        # so price_at_refresh/period_end_used below stay None forever)
+        # uses its OWN 4 triggers instead of the existing ones below -
+        # those all read price_at_refresh/period_end_used, which for
+        # THIS ticker would never distinguish "genuinely new" from
+        # "still nothing new" (the exact bug this task fixes: a None
+        # period_end_used always counted as "newer than nothing").
+        if last_good_at is None and insufficient_checked_at:
+            insufficient_period_end = (explanation or {}).get("insufficient_period_end")
+            insufficient_price = (explanation or {}).get("insufficient_price")
+            reason = None
+            # Cheapest checks first (no network fetch) - fingerprint
+            # (the only one that needs a fresh headline fetch) is
+            # checked LAST, so it only ever runs for a ticker none of
+            # the other 3, cheaper triggers already caught.
+            try:
+                latest_period_end = temporary_setback.latest_known_period_end(ticker, as_of=now)
+            except Exception as e:
+                log(f"[temp_setback] {ticker}: latest_known_period_end() failed: {e}")
+                latest_period_end = None
+            if latest_period_end is not None and (
+                    insufficient_period_end is None or latest_period_end > insufficient_period_end):
+                reason = "new_results"
+            if reason is None and insufficient_price:
+                check_result = temp_setback_store.get_check_result(ticker) or {}
+                current_price = (check_result.get("checks") or {}).get("price_fall", {}).get("latest_close")
+                if current_price is not None and insufficient_price > 0:
+                    fall_since_pct = (1 - current_price / insufficient_price) * 100
+                    if fall_since_pct >= REFRESH_FURTHER_FALL_PCT:
+                        reason = "price_fell"
+            if reason is None:
+                checked_dt = datetime.datetime.fromisoformat(insufficient_checked_at)
+                if checked_dt.tzinfo is None:
+                    checked_dt = checked_dt.replace(tzinfo=datetime.timezone.utc)
+                if (now - checked_dt).days >= INSUFFICIENT_RECHECK_DAYS:
+                    reason = "days_elapsed"
+            if reason is None:
+                fingerprint = (explanation or {}).get("insufficient_headline_fingerprint")
+                try:
+                    company_name = (temp_setback_store.get_universe().get(ticker) or {}).get("company_name") or ticker
+                    current_headlines = fetch_company_headlines(ticker, company_name, now=now) or []
+                    current_fingerprint = ",".join(sorted({h["id"] for h in current_headlines}))
+                except Exception as e:
+                    log(f"[temp_setback] {ticker}: headline re-fetch for insufficient re-check failed: {e}")
+                    current_fingerprint = fingerprint
+                if fingerprint is not None and current_fingerprint != fingerprint:
+                    reason = "fingerprint_changed"
+            if reason is not None:
+                insufficient_reasons[reason] += 1
+                groups["insufficient_resend"].append(ticker)
+            else:
+                groups["skipped"].append(ticker)
+            continue
+
         price_at_refresh = (explanation or {}).get("price_at_refresh")
         period_end_used = (explanation or {}).get("period_end_used")
         matched = False
@@ -571,6 +641,12 @@ def _refresh_classification(now=None, log=print):
 
     for key in ("new", "further_fall", "new_results", "safety_net"):
         groups[key] = _oldest_first(groups[key])
+    # insufficient_resend's own last_good_at is always None (by
+    # definition - see above), so it sorts by its OWN last-checked
+    # timestamp instead, same "oldest first" spirit as every other group.
+    groups["insufficient_resend"].sort(
+        key=lambda t: (explanations.get(t) or {}).get("insufficient_checked_at") or "")
+    groups["insufficient_reasons"] = insufficient_reasons
     return groups
 
 
@@ -1060,6 +1136,21 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None,
         log(f"[temp_setback] {ticker}: {reason} - left out")
         temp_setback_store.record_refresh_run(ticker, True, headlines_used=len(ctx["headlines"]),
                                                 cost_usd=cost_usd, model=TEMP_SETBACK_MODEL)
+        # TASK 135 Step 2D (Director-directed, owner-approved, 31 Dec
+        # 2026) - a ticker judged insufficient/lasting never gets a
+        # save_explanation_attempt() row (deliberately, above), so
+        # period_end_used/price_at_refresh stay None forever and
+        # _refresh_classification()'s own "new_results" check (None
+        # counts as "newer than nothing") would otherwise re-send it
+        # every single run. Recorded here instead, on its OWN insuff-
+        # icient-specific columns (never last_good_at, never the good-
+        # cause columns) so a later run can tell "nothing's actually
+        # changed" apart from "no change EVER recorded" - see that
+        # function's own new early branch for how these 4 fields are
+        # then used to decide whether to re-send.
+        headline_fingerprint = ",".join(sorted(ctx.get("allowed_source_ids") or []))
+        temp_setback_store.save_insufficient_attempt(
+            ticker, headline_fingerprint, ctx.get("price"), ctx.get("period_end"))
         return {"ok": True, "judged_lasting": ai_output["judged_lasting"],
                 "insufficient_information": ai_output.get("cause_type") == "insufficient_information",
                 "cost_usd": cost_usd}
@@ -1199,15 +1290,23 @@ def submit_temp_setback_batch(now=None, log=print):
         return None
 
     groups = _refresh_classification(now=now, log=log)
-    # Batch-processing order: a, then c, then b, then d (the Director's
-    # own exact ordering - deliberately NOT the same as the log line's
-    # own a/b/c/d display order below).
-    ordered_due = groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+    insufficient_reasons = groups["insufficient_reasons"]
+    # Batch-processing order: a, then c, then b, then d, then the
+    # insufficient-ticker re-checks last (TASK 135 Step 2D - the least
+    # urgent of the five: a re-check of an already-known-insufficient
+    # ticker, never a genuinely new/changed signal the other four
+    # groups represent).
+    ordered_due = (groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+                   + groups["insufficient_resend"])
     run_tickers = ordered_due[:MAX_COMPANIES_PER_RUN]
     deferred_count = len(ordered_due) - len(run_tickers)
 
     log(f"[temp_setback] Step 2: {len(groups['new'])} new, {len(groups['new_results'])} new results, "
         f"{len(groups['further_fall'])} further fall, {len(groups['safety_net'])} safety net, "
+        f"{len(groups['insufficient_resend'])} insufficient re-check "
+        f"({insufficient_reasons['fingerprint_changed']} fingerprint changed, "
+        f"{insufficient_reasons['new_results']} new results, {insufficient_reasons['price_fell']} price fell, "
+        f"{insufficient_reasons['days_elapsed']} days elapsed), "
         f"{deferred_count} deferred, {len(groups['skipped'])} skipped (no change)")
 
     if not run_tickers:

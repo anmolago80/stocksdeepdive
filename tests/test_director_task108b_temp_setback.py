@@ -254,8 +254,10 @@ store.save_check_result("GGG.AX", {"ticker": "GGG.AX", "overall": "fail", "check
 check("[4b] build_cause_context() returns None for a ticker that didn't pass Step 1",
       ai_engine.build_cause_context("GGG.AX") is None)
 
-# judged_lasting=True -> excluded (no explanation saved), but recorded as a
-# successful attempt.
+# judged_lasting=True -> excluded (no GOOD cause saved), but recorded as a
+# successful attempt - and, per TASK 135 Step 2D, as an insufficient/lasting
+# attempt (so the nightly batch doesn't re-send it every run with no new
+# news) via temp_setback_store.save_insufficient_attempt().
 import json as _json
 
 _lasting_json = _json.dumps({
@@ -265,7 +267,13 @@ _lasting_json = _json.dumps({
 _outcome_lasting = ai_engine._ingest_ai_text("FFF.AX", ctx, _lasting_json, 0.01)
 check("[4c] AI judged_lasting=True is a successful run that EXCLUDES the company",
       _outcome_lasting["ok"] and _outcome_lasting["judged_lasting"] is True)
-check("[4d] ...and saves NO explanation for it", store.get_explanation("FFF.AX") is None)
+_explanation_lasting = store.get_explanation("FFF.AX")
+check("[4d] ...and saves NO GOOD cause for it (last_good_at/cause_type stay None) - "
+      "a row now exists only because TASK 135 Step 2D records the insufficient/lasting "
+      "attempt itself (insufficient_checked_at set) to avoid re-sending it every night",
+      _explanation_lasting is not None and _explanation_lasting["last_good_at"] is None
+      and _explanation_lasting["cause_type"] is None
+      and _explanation_lasting["insufficient_checked_at"] is not None)
 
 _temp_json = _json.dumps({
     "judged_lasting": False, "cause_type": "market_fear", "cause_sentence": "AI disruption fear",

@@ -77,6 +77,7 @@ def _ai_output(sentence):
         "scope": v2ai.SCOPE_VALUES[0], "damage_to_long_term_earnings": v2ai.DAMAGE_VALUES[0],
         "verdict": v2ai.VERDICT_VALUES[0], "confidence": v2ai.CONFIDENCE_VALUES[0],
         "can_absorb_sentence": "x", "earning_power_sentence": "x", "precedent_sentence": "x",
+        "market_expectation_sentence": "x", "evidence_against_sentence": "none found",
         "permanent_if": "x",
         "recovery_signals": [{"signal": "a", "expected_timing": "b"}, {"signal": "c", "expected_timing": "d"}],
         "source_ids": [],

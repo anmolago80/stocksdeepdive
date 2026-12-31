@@ -134,6 +134,8 @@ def _v2_ai_output(expected_timing="Next 6 to 12 months",
         "can_absorb_sentence": "Balance sheet easily absorbs this.",
         "earning_power_sentence": "Core earnings power is intact.",
         "precedent_sentence": "A similar past setback recovered within a year.",
+        "market_expectation_sentence": "The market prices in a lasting earnings hit.",
+        "evidence_against_sentence": "none found",
         "verdict": "temporary", "confidence": "medium",
         "recovery_signals": [
             {"signal": signal, "expected_timing": expected_timing},

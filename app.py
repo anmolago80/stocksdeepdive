@@ -36396,7 +36396,8 @@ def _run_task122_headline_fetch_test(feature):
         import temp_setback_ai_engine as tsae
         import temp_setback_store
         groups = tsae._refresh_classification(now=run_at)
-        ordered_due = groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+        ordered_due = (groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+                       + groups["insufficient_resend"])
         run_tickers = ordered_due[:tsae.MAX_COMPANIES_PER_RUN]
         universe = temp_setback_store.get_universe()
         items = [(t, (universe.get(t) or {}).get("company_name") or t) for t in run_tickers]
@@ -36890,7 +36891,8 @@ def _run_task127_headline_relevance_check():
 def _task126_news_window_due_count():
     import temp_setback_ai_engine as tsae
     groups = tsae._refresh_classification(now=datetime.now(timezone.utc))
-    due = groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+    due = (groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+           + groups["insufficient_resend"])
     return min(len(due), tsae.MAX_COMPANIES_PER_RUN)
 
 
@@ -36938,7 +36940,8 @@ def _run_task126_setback_news_window_test():
 
     run_at = datetime.now(timezone.utc)
     groups = tsae._refresh_classification(now=run_at)
-    ordered_due = groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+    ordered_due = (groups["new"] + groups["further_fall"] + groups["new_results"] + groups["safety_net"]
+                   + groups["insufficient_resend"])
     run_tickers = ordered_due[:tsae.MAX_COMPANIES_PER_RUN]
 
     rows = []

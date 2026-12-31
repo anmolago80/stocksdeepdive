@@ -382,7 +382,8 @@ _step2_line = next((l for l in _log_lines if l.startswith("[temp_setback] Step 2
 check(f"[4d] a 'Step 2: X new, Y new results, Z further fall, W safety net, V deferred, "
       f"U skipped' summary line was logged - got {_step2_line!r}",
       _step2_line == "[temp_setback] Step 2: 0 new, 0 new results, 0 further fall, "
-                      "113 safety net, 73 deferred, 5 skipped (no change)")
+                      "113 safety net, 0 insufficient re-check (0 fingerprint changed, 0 new results, "
+                      "0 price fell, 0 days elapsed), 73 deferred, 5 skipped (no change)")
 
 tss.clear_batch_state()
 

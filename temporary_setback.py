@@ -142,6 +142,13 @@ _QUARTERLY_GAP_MIN_DAYS = 60
 _QUARTERLY_GAP_MAX_DAYS = 120
 MARGIN_INTACT_MIN_RATIO = 0.70
 MARGIN_INTACT_MIN_YEARS = 3
+# TASK 135 Step 2C (Director-directed, owner-approved, 31 Dec 2026) -
+# second pass route for _check_margins_intact(): a real but shallow
+# margin dip is still allowed through when the trailing average margin
+# is itself genuinely strong (>=15%) AND growth is intact - checked
+# only when the stricter 70%-of-average route above has already
+# failed.
+MARGIN_INTACT_DIP_MIN_AVG_PCT = 0.15
 NET_DEBT_TO_EBITDA_MAX = 3.0
 INTEREST_COVERAGE_MIN = 4.0
 
@@ -708,16 +715,34 @@ def _check_margins_intact(as_of_bundle):
         }
     latest_margin = margins[0][1]
     avg_margin = sum(m for _, m in margins) / len(margins)
-    ok = avg_margin > 0 and latest_margin >= MARGIN_INTACT_MIN_RATIO * avg_margin
+    route_a_ok = avg_margin > 0 and latest_margin >= MARGIN_INTACT_MIN_RATIO * avg_margin
+    # TASK 135 Step 2C: route B only needs checking when route A itself
+    # already failed - route A is always at least as permissive for a
+    # case route B would also pass (whenever avg_margin > 0, 0.70*avg
+    # <= avg, so a latest_margin that clears route A's own bar would
+    # have cleared "> 0" too) - this also avoids an unnecessary extra
+    # _check_good_growth() call (its own income-statement read) on the
+    # common case where route A alone already passes.
+    route_b_ok = False
+    if not route_a_ok:
+        route_b_ok = (latest_margin > 0 and avg_margin >= MARGIN_INTACT_DIP_MIN_AVG_PCT
+                      and bool(_check_good_growth(as_of_bundle).get("pass")))
+    ok = route_a_ok or route_b_ok
+    if route_b_ok:
+        detail = (f"margin dip allowed: strong {len(margins)}-yr average "
+                  f"{avg_margin * 100:.1f}%, growth intact")
+    else:
+        detail = (
+            f"latest margin {latest_margin * 100:.1f}% vs "
+            f"{len(margins)}-year average {avg_margin * 100:.1f}%"
+        )
     return {
         "pass": bool(ok),
         "latest_operating_margin_pct": latest_margin * 100,
         "trailing_avg_operating_margin_pct": avg_margin * 100,
         "years_used": len(margins),
-        "detail": (
-            f"latest margin {latest_margin * 100:.1f}% vs "
-            f"{len(margins)}-year average {avg_margin * 100:.1f}%"
-        ),
+        "route_passed": "margin_dip_allowed" if route_b_ok else ("strict" if route_a_ok else None),
+        "detail": detail,
     }
 
 

@@ -352,11 +352,28 @@ check("[3e] near-miss isolation: the other 5 checks still pass", all(
 check("[3f] near_miss() names still_profitable and only still_profitable",
       ts.near_miss(_r_nm_profit) is not None and ts.near_miss(_r_nm_profit)[0] == "still_profitable")
 
-# margins_intact fails alone (older years' margins pushed way up; latest FY/
-# FCF/balance untouched, so still_profitable/sound_finances are unaffected)
+# margins_intact fails alone - FCF/balance untouched and revenue
+# untouched (good_growth stays intact). TASK 135 Step 2C (Director-
+# directed, owner-approved, 31 Dec
+# 2026) added a second pass route to margins_intact (a real but shallow
+# dip still passes when the trailing average is itself >=15% AND
+# good_growth passes) - so simply inflating OLDER years' margins while
+# keeping the latest year at its ORIGINAL 170/1085=15.67% (this test's
+# own fixture before this task) no longer isolates a margins_intact-
+# only failure: with growth untouched (still passing) and a inflated
+# average comfortably >=15%, route B now lets that exact case through.
+# Margins are lowered across the board instead (latest 8.3%, older
+# years at 14.2% each, trailing average 13.0%) so BOTH routes fail:
+# route A (8.3% is below 70% of the 13.0% average = 9.1%) and route B
+# (that 13.0% average is itself below the new 15% floor). Kept just
+# high enough that sound_finances's OWN latest-year-only interest
+# coverage (operating income / interest expense, same ace._latest()
+# single-column read _check_sound_finances() already uses - a lower
+# OI here lowers THAT too) and still_profitable's OI-TTM>0 check both
+# stay comfortably healthy (coverage 90/20=4.5x vs the 4.0x floor).
 _bundle_margin_fail = _healthy_bundle()
 _mi = _bundle_margin_fail["income"].copy()
-_mi.loc["Operating Income"] = [170.0, 400.0, 410.0, 420.0, 430.0]
+_mi.loc["Operating Income"] = [90.0, 142.5, 131.9, 121.9, 113.4]
 _bundle_margin_fail["income"] = _mi
 _r_nm_margin = _with_bundle(_bundle_margin_fail)
 check("[3g] near-miss isolation: margins_intact fails alone (latest margin far below "

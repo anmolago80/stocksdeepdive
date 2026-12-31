@@ -192,6 +192,16 @@ def _conn():
         # would make every ticker look "changed" on every run.
         "ALTER TABLE temp_setback_explanations ADD COLUMN price_at_refresh REAL",
         "ALTER TABLE temp_setback_explanations ADD COLUMN period_end_used TEXT",
+        # TASK 135 Step 2D (Director-directed, owner-approved, 31 Dec
+        # 2026) - a ticker judged insufficient/lasting never gets a
+        # save_explanation_attempt() row at all (so price_at_refresh/
+        # period_end_used above never apply to it) - these 4 columns
+        # are its own separate "last insufficient check" record, so a
+        # later run can tell real change from "still nothing new".
+        "ALTER TABLE temp_setback_explanations ADD COLUMN insufficient_checked_at TEXT",
+        "ALTER TABLE temp_setback_explanations ADD COLUMN insufficient_headline_fingerprint TEXT",
+        "ALTER TABLE temp_setback_explanations ADD COLUMN insufficient_price REAL",
+        "ALTER TABLE temp_setback_explanations ADD COLUMN insufficient_period_end TEXT",
     ):
         try:
             conn.execute(_col_sql)
@@ -218,6 +228,8 @@ def _conn():
             can_absorb_sentence TEXT,
             earning_power_sentence TEXT,
             precedent_sentence TEXT,
+            market_expectation_sentence TEXT,
+            evidence_against_sentence TEXT,
             verdict TEXT,
             confidence TEXT,
             recovery_signals_json TEXT,
@@ -236,6 +248,19 @@ def _conn():
             period_end_used TEXT
         )"""
     )
+    # TASK 135 Step 2B (Director-directed, owner-approved, 31 Dec
+    # 2026) - "market belief vs evidence": temp_setback_v2_explanations
+    # is already live in production, so these two new columns (already
+    # in the CREATE TABLE above for a fresh DB) need the same guarded
+    # ALTER the checks/explanations tables use above.
+    for _v2_col_sql in (
+        "ALTER TABLE temp_setback_v2_explanations ADD COLUMN market_expectation_sentence TEXT",
+        "ALTER TABLE temp_setback_v2_explanations ADD COLUMN evidence_against_sentence TEXT",
+    ):
+        try:
+            conn.execute(_v2_col_sql)
+        except sqlite3.OperationalError:
+            pass
     conn.execute(
         """CREATE TABLE IF NOT EXISTS temp_setback_v2_headlines (
             ticker TEXT PRIMARY KEY,
@@ -637,26 +662,73 @@ def save_explanation_attempt(ticker, ok, good_fields=None, error=None):
         conn.close()
 
 
+def save_insufficient_attempt(ticker, headline_fingerprint, price, period_end):
+    """TASK 135 Step 2D (Director-directed, owner-approved, 31 Dec
+    2026) - records a ticker judged insufficient_information/judged_
+    lasting WITHOUT touching last_good_at or any of the good-cause
+    columns (save_explanation_attempt() above is never called for
+    this outcome - see _ingest_ai_text()'s own docstring for why: a
+    company must never show stale cause text from a since-revised
+    "lasting"/insufficient judgement). Own 4 columns only, so
+    _refresh_classification() can later tell "nothing's actually
+    changed since the last insufficient check" apart from "no check
+    EVER recorded" (period_end_used/price_at_refresh stay None
+    forever for a ticker that only ever lands here - that was the
+    root cause of the re-send-every-night bug this task fixes).
+    `headline_fingerprint`: the sorted, comma-joined source_ids this
+    attempt's own ctx used (ctx["allowed_source_ids"] - already the
+    exact "which headlines were actually used" set, so no separate
+    fingerprint computation is needed)."""
+    now_iso = _now_iso()
+    conn = _conn()
+    try:
+        conn.execute(
+            "INSERT INTO temp_setback_explanations "
+            "(ticker, last_attempt_at, last_attempt_ok, last_attempt_error, "
+            "insufficient_checked_at, insufficient_headline_fingerprint, "
+            "insufficient_price, insufficient_period_end) "
+            "VALUES (?, ?, 1, NULL, ?, ?, ?, ?) "
+            "ON CONFLICT(ticker) DO UPDATE SET "
+            "last_attempt_at = excluded.last_attempt_at, last_attempt_ok = 1, last_attempt_error = NULL, "
+            "insufficient_checked_at = excluded.insufficient_checked_at, "
+            "insufficient_headline_fingerprint = excluded.insufficient_headline_fingerprint, "
+            "insufficient_price = excluded.insufficient_price, "
+            "insufficient_period_end = excluded.insufficient_period_end",
+            (ticker, now_iso, now_iso, headline_fingerprint, price, period_end),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def get_explanation(ticker):
     """{"cause_type", "cause_sentence", "why_temporary", "what_would_make_
     permanent", "source_ids", "cost_usd", "last_good_at", "last_attempt_at",
     "last_attempt_ok", "last_attempt_error", "price_at_refresh",
-    "period_end_used"} or None if never attempted. The last two are None
-    for a ticker that predates TASK 108E's own columns, or that has only
-    ever FAILED (never had a good_fields save)."""
+    "period_end_used", "insufficient_checked_at",
+    "insufficient_headline_fingerprint", "insufficient_price",
+    "insufficient_period_end"} or None if never attempted at all (NOT
+    even an insufficient/lasting one - see save_insufficient_attempt()
+    above). The price_at_refresh/period_end_used pair is None for a
+    ticker that predates TASK 108E's own columns, has only ever FAILED
+    (never had a good_fields save), or has only ever been insufficient/
+    lasting (TASK 135 Step 2D's own insufficient_* columns are that
+    case's real reference point instead)."""
     conn = _conn()
     try:
         cur = conn.execute(
             "SELECT cause_type, cause_sentence, why_temporary, what_would_make_permanent, "
             "source_ids_json, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error, "
-            "price_at_refresh, period_end_used "
+            "price_at_refresh, period_end_used, insufficient_checked_at, "
+            "insufficient_headline_fingerprint, insufficient_price, insufficient_period_end "
             "FROM temp_setback_explanations WHERE ticker = ?", (ticker,))
         row = cur.fetchone()
         if not row:
             return None
         (cause_type, cause_sentence, why_temporary, what_would_make_permanent,
          source_ids_json, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error,
-         price_at_refresh, period_end_used) = row
+         price_at_refresh, period_end_used, insufficient_checked_at,
+         insufficient_headline_fingerprint, insufficient_price, insufficient_period_end) = row
         return {
             "cause_type": cause_type, "cause_sentence": cause_sentence, "why_temporary": why_temporary,
             "what_would_make_permanent": what_would_make_permanent,
@@ -664,6 +736,9 @@ def get_explanation(ticker):
             "cost_usd": cost_usd, "last_good_at": last_good_at, "last_attempt_at": last_attempt_at,
             "last_attempt_ok": bool(last_attempt_ok), "last_attempt_error": last_attempt_error,
             "price_at_refresh": price_at_refresh, "period_end_used": period_end_used,
+            "insufficient_checked_at": insufficient_checked_at,
+            "insufficient_headline_fingerprint": insufficient_headline_fingerprint,
+            "insufficient_price": insufficient_price, "insufficient_period_end": insufficient_period_end,
         }
     finally:
         conn.close()
@@ -817,7 +892,8 @@ def get_v2_headlines(ticker):
 
 _V2_EXPLANATION_COLUMNS = (
     "trigger_sentence", "trigger_tags_json", "scope", "damage_to_long_term_earnings",
-    "can_absorb_sentence", "earning_power_sentence", "precedent_sentence", "verdict",
+    "can_absorb_sentence", "earning_power_sentence", "precedent_sentence",
+    "market_expectation_sentence", "evidence_against_sentence", "verdict",
     "confidence", "recovery_signals_json", "permanent_if", "source_ids_json",
     "colour", "colour_label", "fall_pct", "moat_score", "cost_usd",
 )
@@ -842,18 +918,20 @@ def save_v2_explanation_attempt(ticker, ok, good_fields=None, error=None):
             conn.execute(
                 "INSERT INTO temp_setback_v2_explanations "
                 "(ticker, trigger_sentence, trigger_tags_json, scope, damage_to_long_term_earnings, "
-                "can_absorb_sentence, earning_power_sentence, precedent_sentence, verdict, confidence, "
+                "can_absorb_sentence, earning_power_sentence, precedent_sentence, "
+                "market_expectation_sentence, evidence_against_sentence, verdict, confidence, "
                 "recovery_signals_json, permanent_if, source_ids_json, colour, colour_label, fall_pct, "
                 "moat_score, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error, "
                 "price_at_refresh, period_end_used) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?) "
                 "ON CONFLICT(ticker) DO UPDATE SET "
                 f"{set_clause}, last_good_at = excluded.last_good_at, "
                 "last_attempt_at = excluded.last_attempt_at, last_attempt_ok = 1, last_attempt_error = NULL, "
                 "price_at_refresh = excluded.price_at_refresh, period_end_used = excluded.period_end_used",
                 (ticker, gf.get("trigger_sentence"), json.dumps(gf.get("trigger_tags") or []),
                  gf.get("scope"), gf.get("damage_to_long_term_earnings"), gf.get("can_absorb_sentence"),
-                 gf.get("earning_power_sentence"), gf.get("precedent_sentence"), gf.get("verdict"),
+                 gf.get("earning_power_sentence"), gf.get("precedent_sentence"),
+                 gf.get("market_expectation_sentence"), gf.get("evidence_against_sentence"), gf.get("verdict"),
                  gf.get("confidence"), json.dumps(gf.get("recovery_signals") or []), gf.get("permanent_if"),
                  json.dumps(gf.get("source_ids") or []), gf.get("colour"), gf.get("colour_label"),
                  gf.get("fall_pct"), gf.get("moat_score"), gf.get("cost_usd"), now, now,
@@ -879,7 +957,8 @@ def get_v2_explanation(ticker):
     try:
         cur = conn.execute(
             "SELECT trigger_sentence, trigger_tags_json, scope, damage_to_long_term_earnings, "
-            "can_absorb_sentence, earning_power_sentence, precedent_sentence, verdict, confidence, "
+            "can_absorb_sentence, earning_power_sentence, precedent_sentence, "
+            "market_expectation_sentence, evidence_against_sentence, verdict, confidence, "
             "recovery_signals_json, permanent_if, source_ids_json, colour, colour_label, fall_pct, "
             "moat_score, cost_usd, last_good_at, last_attempt_at, last_attempt_ok, last_attempt_error, "
             "price_at_refresh, period_end_used "
@@ -888,13 +967,15 @@ def get_v2_explanation(ticker):
         if not row:
             return None
         (trigger_sentence, trigger_tags_json, scope, damage, can_absorb, earning_power, precedent,
-         verdict, confidence, recovery_signals_json, permanent_if, source_ids_json, colour,
-         colour_label, fall_pct, moat_score, cost_usd, last_good_at, last_attempt_at, last_attempt_ok,
-         last_attempt_error, price_at_refresh, period_end_used) = row
+         market_expectation, evidence_against, verdict, confidence, recovery_signals_json, permanent_if,
+         source_ids_json, colour, colour_label, fall_pct, moat_score, cost_usd, last_good_at,
+         last_attempt_at, last_attempt_ok, last_attempt_error, price_at_refresh, period_end_used) = row
         return {
             "trigger_sentence": trigger_sentence, "trigger_tags": json.loads(trigger_tags_json or "[]"),
             "scope": scope, "damage_to_long_term_earnings": damage, "can_absorb_sentence": can_absorb,
-            "earning_power_sentence": earning_power, "precedent_sentence": precedent, "verdict": verdict,
+            "earning_power_sentence": earning_power, "precedent_sentence": precedent,
+            "market_expectation_sentence": market_expectation,
+            "evidence_against_sentence": evidence_against, "verdict": verdict,
             "confidence": confidence, "recovery_signals": json.loads(recovery_signals_json or "[]"),
             "permanent_if": permanent_if, "source_ids": json.loads(source_ids_json or "[]"),
             "colour": colour, "colour_label": colour_label, "fall_pct": fall_pct, "moat_score": moat_score,

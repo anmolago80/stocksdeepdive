@@ -175,6 +175,21 @@ def _v2_in_top200(ticker):
         return False
 
 
+def _market_vs_evidence_text(market_expectation, evidence_against):
+    """TASK 135 Step 2B - combines the two "market belief vs evidence"
+    sentences under the one label the Director's spec asks for. "" for
+    a V2 row saved before this task (both absent) - same empty-string-
+    for-missing-value convention v2_full_analysis_html()'s own rows
+    list already uses for every other field."""
+    market_expectation = market_expectation or ""
+    evidence_against = evidence_against or ""
+    if not market_expectation:
+        return ""
+    if evidence_against:
+        return f"{market_expectation} \u2014 {evidence_against}"
+    return market_expectation
+
+
 def v2_card_html(ticker, lang, company_name=None):
     """TASK 115B (Part B item 6) - the V2 card: colour badge + label,
     line 1 (fall · trigger · damage), line 2 (company vs industry/
@@ -202,6 +217,21 @@ def v2_card_html(ticker, lang, company_name=None):
     if colour in ("amber",):
         line3 += f" \u00b7 {_t('temp_setback.v2.watch_label', lang)}"
 
+    # TASK 135 Step 2B (Director-directed, owner-approved, 31 Dec
+    # 2026) - "market belief vs evidence": absent (empty string via
+    # .get()) for a V2 row saved before this task - line4 simply
+    # doesn't render for those, exactly as the Director's own "old
+    # answers display fine" requirement expects.
+    market_expectation = explanation.get("market_expectation_sentence") or ""
+    evidence_against = explanation.get("evidence_against_sentence") or ""
+    line4 = ""
+    if market_expectation:
+        line4 = f"{_t('temp_setback.v2.market_vs_evidence_label', lang)}: {market_expectation}"
+        if evidence_against:
+            line4 += f" \u2014 {evidence_against}"
+    line4_html = (f"<div style='margin-top:2px;color:#8aa0b8;'>{html.escape(line4)}</div>"
+                  if line4 else "")
+
     badge = (
         f"<span style='margin-left:6px;color:#fbbf24;font-size:10.5px;'>"
         f"\u2b50 {html.escape(_t('temp_setback.v2.also_in_top200', lang))}</span>"
@@ -214,6 +244,7 @@ def v2_card_html(ticker, lang, company_name=None):
         f"<div>{_v2_colour_badge_html(colour, colour_label)}{badge}</div>"
         f"<div style='margin-top:4px;'>{html.escape(line1)}</div>"
         f"<div style='margin-top:2px;color:#8aa0b8;'>{html.escape(line3)}</div>"
+        f"{line4_html}"
         "</div>"
     )
 
@@ -243,6 +274,12 @@ def v2_full_analysis_html(ticker, lang):
         (_t("temp_setback.v2.can_absorb_label", lang), explanation.get("can_absorb_sentence")),
         (_t("temp_setback.v2.earning_power_label", lang), explanation.get("earning_power_sentence")),
         (_t("temp_setback.v2.precedent_label", lang), explanation.get("precedent_sentence")),
+        # TASK 135 Step 2B: absent (None via .get()) for a V2 row saved
+        # before this task - renders as an empty string, same as every
+        # other field in this list already does for a missing value.
+        (_t("temp_setback.v2.market_vs_evidence_label", lang),
+         _market_vs_evidence_text(explanation.get("market_expectation_sentence"),
+                                   explanation.get("evidence_against_sentence"))),
         (_t("temp_setback.v2.permanent_if_label", lang), explanation.get("permanent_if")),
     ]
     body = "".join(
@@ -363,45 +400,84 @@ def passed_entries(lang):
     return entries
 
 
-def _entry_card_html(entry, lang):
-    checks_passed = ", ".join(
-        name.replace("_", " ") for name in
-        ("price_fall", "still_profitable", "good_growth", "margins_intact", "sound_finances", "enough_history")
-        if (entry["checks"].get(name) or {}).get("pass")
-    )
-    fall_text = f"{entry['price_fall_pct']:.1f}%" if entry["price_fall_pct"] is not None else "-"
-    mos_text = f"{entry['mos_pct']:.0f}%" if entry.get("mos_pct") is not None else "-"
-    quality_text = f"{entry['quality']:.0f}" if entry.get("quality") is not None else "-"
-    cause_block = (
-        f"<div><b>{html.escape(_t('temp_setback.cause_label', lang))}:</b> "
-        f"{html.escape(entry['cause_label'])} \u2014 {html.escape(entry['cause_sentence'] or '')}</div>"
-        f"<div><b>{html.escape(_t('temp_setback.why_temporary_label', lang))}:</b> "
-        f"{html.escape(entry['why_temporary'] or '')}</div>"
-        f"<div><b>{html.escape(_t('temp_setback.what_would_make_permanent_label', lang))}:</b> "
-        f"{html.escape(entry['what_would_make_permanent'] or '')}</div>"
-    ) if entry["cause_type"] else f"<div>{html.escape(_t('temp_setback.ai_pending', lang))}</div>"
-    return (
-        "<div style='border:1px solid #2a3f63;border-radius:10px;padding:10px 14px;"
-        "margin-bottom:8px;background:#111b2e;font-size:13px;color:#c6d3e6;'>"
-        "<div style='display:flex;justify-content:space-between;align-items:center;'>"
-        f"<div><b style='color:#e6edf5;font-size:15px;'>{html.escape(entry['ticker'])}</b> "
-        f"<span style='color:#8aa0b8;'>{html.escape(entry['company_name'])}</span></div>"
-        f"<a href='/deep-dive?ticker={html.escape(entry['ticker'])}' target='_self' "
-        f"style='color:#2dd4bf;font-weight:700;text-decoration:none;'>"
-        f"{html.escape(_t('temp_setback.deep_dive_link_label', lang))}</a>"
-        "</div>"
-        f"<div style='margin-top:4px;color:#8aa0b8;'>"
-        f"{html.escape(_t('temp_setback.appears_on_label', lang))}: {html.escape(entry['source_tabs_display'])}"
-        "</div>"
-        f"<div style='margin-top:4px;'>{html.escape(_t('temp_setback.price_fall_label', lang))}: {fall_text} "
-        f"&nbsp;\u00b7&nbsp; {html.escape(_t('temp_setback.mos_label', lang))}: {mos_text} "
-        f"&nbsp;\u00b7&nbsp; {html.escape(_t('temp_setback.quality_label', lang))}: {quality_text}"
-        "</div>"
-        f"<div style='margin-top:4px;color:#8aa0b8;'>"
-        f"{html.escape(_t('temp_setback.checks_passed_label', lang))}: {html.escape(checks_passed)}</div>"
-        f"<div style='margin-top:6px;'>{cause_block}</div>"
-        "</div>"
-    )
+def _render_standard_cards(filtered, lang):
+    """TASK 135 Step 2A (Director-directed, owner-approved, 31 Dec
+    2026) - replaces this tab's own short _entry_card_html() (removed)
+    with the SAME card every other Top 200 tab uses, so a company in
+    this tab looks identical to its card on top_200/quality_on_sale/
+    near_cutoff (every one of which already renders via top100_render.
+    _render_row() for a RATED company - see that function's own
+    docstring/near_cutoff's own comment: "the SAME _render_row() every
+    other tab uses") - with the setback box (card_box_html) inside,
+    same as every other tab's card, since _render_row() already embeds
+    it (as does the NOT RATED fallback below). The "Checks passed"
+    line _entry_card_html() used to show is gone - this card has no
+    such line.
+
+    top100_render.py imports THIS module at its own top level (for
+    card_box_html), so the reverse import here is deliberately lazy
+    (same pattern this file's own _is_owner() already uses for ai_gate/
+    paywall_engine) - safe, since by the time this function actually
+    runs, both modules have already finished their own top-level
+    load.
+
+    Dispatch per entry: a RATED company (current Top 200 pool/ASX
+    extension member, or - same enrichment fallback quality_on_sale/
+    near_cutoff's own non-pool candidates use - any other ticker, fed
+    through top100_engine._build_best_by_ticker() + _enrich_rows())
+    gets the full _render_row() card. Everything else (never scored,
+    NOT RATED, or a lookup failure) gets the SAME compact card the
+    site's own public "Not rated" section uses (_not_rated_row_html()/
+    _not_rated_row_detail()) - also with the setback box embedded.
+    This never changes any Top 200 rule/score/ranking/selection: it
+    only decides which of the site's own EXISTING card-rendering
+    functions draws each already-selected setback-tab company.
+
+    JUDGMENT CALL (flagged for Director review, since the setback
+    universe also admits Rising-Stars-only candidates - temp_setback_
+    engine.assessed_universe()'s own "rising_stars" source - who have
+    no pool/extension membership at all): such a candidate, if unrated,
+    renders via this SAME generic NOT RATED card rather than the
+    Rising Stars tab's own bespoke waiting-row card. This keeps every
+    unrated company in this tab visually consistent with ONE standard
+    "not yet rated" treatment (the one already used site-wide for any
+    ticker outside the current pool/extension) rather than a third,
+    source-dependent variant - "identical to the other tabs" is read
+    here as "the standard pool-or-not-rated card", the shape 3 of the
+    4 source tabs already use."""
+    import streamlit as st
+    import top100_render
+
+    scores = top100_render.top100_store.latest_scores_for_model(
+        top100_render.top100_engine.MODEL_TOP100, top100_render.top100_engine.RUBRIC_VERSION)
+    failures = top100_render.top100_store.score_failures_for_model(
+        top100_render.top100_engine.MODEL_TOP100, top100_render.top100_engine.RUBRIC_VERSION)
+
+    by_ticker = {r["ticker"]: r for r in
+                 top100_render._enriched_pool() + top100_render._enriched_asx_extension()}
+    missing = [e["ticker"] for e in filtered if e["ticker"] not in by_ticker]
+    if missing:
+        try:
+            best_by_ticker, _ = top100_render.top100_engine._build_best_by_ticker()
+            extra_rows = [best_by_ticker[t] for t in missing if t in best_by_ticker]
+            if extra_rows:
+                for r in top100_render._enrich_rows(extra_rows, scores, failures):
+                    by_ticker[r["ticker"]] = r
+        except Exception as e:
+            print(f"[temp_setback] render: failed to enrich non-pool/extension "
+                  f"entries ({missing}): {e}")
+
+    finer_industry = top100_render._finer_industry_by_ticker()
+    for rank, entry in enumerate(filtered, start=1):
+        ticker = entry["ticker"]
+        row = by_ticker.get(ticker)
+        if row and row.get("score_row") and row.get("composite") is not None \
+                and not (row["score_row"] or {}).get("not_rated"):
+            top100_render._render_row(rank, row, lang, finer_industry, top100_render.SORT_RESEARCH)
+        else:
+            detail = top100_render._not_rated_row_detail(
+                row or {"ticker": ticker, "company_name": entry["company_name"]}, scores, failures)
+            st.markdown(top100_render._not_rated_row_html(detail, lang), unsafe_allow_html=True)
 
 
 def v2_passed_entries():
@@ -488,5 +564,5 @@ def render_tab(lang="en"):
     if not filtered:
         st.caption(_t("temp_setback.empty", lang))
     else:
-        st.markdown("".join(_entry_card_html(e, lang) for e in filtered), unsafe_allow_html=True)
+        _render_standard_cards(filtered, lang)
     st.caption(_t("temp_setback.disclaimer", lang))
