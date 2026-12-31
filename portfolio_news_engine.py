@@ -56,6 +56,8 @@ import requests
 import yfinance as yf
 
 import asx_announcements
+import asx_code_status_store
+import owner_alerts_store
 
 REFETCH_STALE_HOURS = 6
 _UA = {"User-Agent": "StocksDeepDive/1.0 (+https://stocksdeepdive.com)"}
@@ -380,12 +382,32 @@ def _fetch_asx_announcements(ticker, count=80):
     `count` is kept in the signature for call-site compatibility but is
     no longer used - the replacement endpoint is windowed by `period`
     (asx_announcements.fetch's own default, "M6" = 6 months) rather than
-    a row-count cap."""
+    a row-count cap.
+
+    TASK 136 (Director-directed, owner-approved, 31 Dec 2026): a code
+    ASX itself reports as retired (asx_announcements.AsxCodeNotInUse)
+    is "not listed on ASX" - a real, stable fact about the ticker, not
+    a fetch failure, so it's never logged as an error and never
+    retried for 30 days (asx_code_status_store's own cache, shared
+    with insider_engine.refresh_asx() - checked FIRST, before any
+    network call this run)."""
     if not ticker.upper().endswith(".AX"):
         return []
     code = ticker.split(".")[0].upper()
+    if not asx_code_status_store.should_recheck(ticker):
+        return []
     try:
         data = asx_announcements.fetch(code, period="M6")
+    except asx_announcements.AsxCodeNotInUse as e:
+        asx_code_status_store.set_not_in_use(ticker, past_companies=e.past_companies)
+        owner_alerts_store.add_alert(
+            "asx_code_not_in_use",
+            f"{ticker}: ASX code {e.code} is not in use"
+            + (f" (previously: {', '.join(e.past_companies)})" if e.past_companies else ""),
+            priority=owner_alerts_store.PRIORITY_NORMAL,
+            dedup_key=f"asx_code_not_in_use:{ticker.upper()}",
+        )
+        return []
     except asx_announcements.AsxFetchError as e:
         # A detected failure (WAF rejection page, non-200, unrecognized
         # page shape) must never be silently read as "no ASX news" - so

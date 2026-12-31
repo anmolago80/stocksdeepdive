@@ -48,7 +48,9 @@ from datetime import datetime, timezone, timedelta
 import requests
 
 import asx_announcements
+import asx_code_status_store
 import insider_store
+import owner_alerts_store
 
 _SEC_UA = {"User-Agent": "StocksDeepDive research contact rationalcompounder@stocksdeepdive.com"}
 _TIMEOUT = 10
@@ -339,12 +341,33 @@ def refresh_asx(ticker, log=print):
     but NO filings are touched - the prior stored data is left exactly
     as-is, never wiped out by a failed fetch. A genuine empty result
     (data == [], no exception) is the only case that legitimately means
-    "this company has no announcements right now"."""
+    "this company has no announcements right now".
+
+    TASK 136 (Director-directed, owner-approved, 31 Dec 2026): a code
+    ASX itself reports as retired (asx_announcements.AsxCodeNotInUse)
+    is "not listed on ASX" - a real, stable fact about the ticker, not
+    a fetch failure, so it's never logged as an error and never
+    retried for 30 days (asx_code_status_store's own cache, checked
+    FIRST, before any network call this run - a code already known
+    not-in-use within the last 30 days costs nothing here at all)."""
     if not ticker.upper().endswith(".AX"):
         return
     code = ticker.split(".")[0].upper()
+    if not asx_code_status_store.should_recheck(ticker):
+        return
     try:
-        data = asx_announcements.fetch(code, period="M6")
+        data = asx_announcements.fetch(code, period="M6", log=log)
+    except asx_announcements.AsxCodeNotInUse as e:
+        asx_code_status_store.set_not_in_use(ticker, past_companies=e.past_companies)
+        owner_alerts_store.add_alert(
+            "asx_code_not_in_use",
+            f"{ticker}: ASX code {e.code} is not in use"
+            + (f" (previously: {', '.join(e.past_companies)})" if e.past_companies else ""),
+            priority=owner_alerts_store.PRIORITY_NORMAL,
+            dedup_key=f"asx_code_not_in_use:{ticker.upper()}",
+        )
+        insider_store.mark_fetched(ticker)
+        return
     except asx_announcements.AsxFetchError as e:
         log(f"[insider_engine] {ticker}: ASX announcements fetch failed: {e}")
         insider_store.mark_fetched(ticker)
