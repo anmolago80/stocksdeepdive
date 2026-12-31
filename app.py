@@ -2221,14 +2221,40 @@ def _render_admin_bell():
     1440px and 390px, clean and red (see test_director_task129_part_c_
     bell_vertical_align.py)."""
     import dependency_check_store
-    _red = dependency_check_store.is_red()
+    import owner_alerts_store
+    _dep_red = dependency_check_store.is_red()
+    _alerts_red = owner_alerts_store.has_unread_high_priority()
+    _red = _dep_red or _alerts_red
     st.markdown(_ADMIN_BELL_BADGE_CSS_ON if _red else _ADMIN_BELL_BADGE_CSS_OFF,
                 unsafe_allow_html=True)
     with st.popover("🔔", key="admin_bell"):
-        if _red:
+        if _dep_red:
             st.markdown(f"**{dependency_check_store.red_reason()}**")
             _render_dependency_updates_admin_panel()
-        else:
+        # TASK 133 PART B6 (Director-directed, owner-approved, 31 Dec
+        # 2026) - the watchdog's own alerts (nightly brief + results-
+        # day thesis checks for the owner's own holdings), extending
+        # this SAME owner-only bell rather than a new per-user
+        # notification system - see owner_alerts_store.py's own
+        # docstring for why. "Opening the popover marks entries read"
+        # (the Director's own wording) has no reliable Python-side
+        # trigger in Streamlit (a popover's own body runs on every
+        # script rerun, open or not - same as st.expander) - the
+        # closest honest equivalent is this explicit button.
+        _recent_alerts = owner_alerts_store.recent_alerts(limit=20)
+        if _recent_alerts:
+            st.markdown("**Watchdog alerts**")
+            if st.button("Mark all read", key="admin_bell_mark_read"):
+                owner_alerts_store.mark_all_read()
+                st.rerun()
+            for a in _recent_alerts:
+                _icon = "🔴" if a["priority"] == owner_alerts_store.PRIORITY_HIGH else "⚪"
+                _unread = " (new)" if not a["read_at"] else ""
+                if a.get("link"):
+                    st.markdown(f"{_icon} [{a['text']}]({a['link']}){_unread}")
+                else:
+                    st.markdown(f"{_icon} {a['text']}{_unread}")
+        if not _dep_red and not _recent_alerts:
             st.caption("Nothing to flag right now.")
 
 
@@ -25298,6 +25324,74 @@ def _render_manage_holding(email, portfolio, h):
             _last_brief = portfolio_watchdog_engine.get_last_notified(email, portfolio, h["ticker"])
             if _last_brief:
                 st.caption(f"Last AI watchdog brief: {_last_brief[:10]}.")
+
+            # TASK 133 PART B1/B3/B4 (Director-directed, owner-approved,
+            # 31 Dec 2026) - "Thesis points" section: off (default,
+            # WATCHDOG_THESIS_LIVE unset), visible only to the SITE
+            # owner; on, visible to every user with the AI watchdog
+            # turned on, for their OWN holdings only (never watchlist
+            # items - this function only ever renders a real holding
+            # row, see _render_portfolio_holdings_tab()'s own caller).
+            # Nested inside the SAME "Edit {ticker}" expander (never
+            # its own st.expander - Streamlit disallows nested
+            # expanders) rather than its own separate collapsed
+            # section, as the Director's own wording asked for.
+            if portfolio_watchdog_engine.WATCHDOG_THESIS_LIVE or ai_gate.is_owner(email):
+                st.markdown("**Thesis points**")
+                _tp_points = portfolio_watchdog_engine.thesis_points_for_holding(email, portfolio, h)
+                _tp_check = portfolio_watchdog_engine.latest_thesis_check(h["ticker"])
+                _tp_check_by_label = {}
+                if _tp_check:
+                    st.caption(
+                        f"Last results-day check: {_tp_check['report_date']} "
+                        f"(checked {_tp_check['checked_at'][:10]})"
+                    )
+                    _tp_check_by_label = {p.get("label"): p for p in _tp_check["points"]}
+                if not _tp_points:
+                    st.caption("No thesis points yet - add one below.")
+                with st.form(f"pf_thesis_form_{_wkey}"):
+                    _tp_edited = []
+                    for _i, _p in enumerate(_tp_points):
+                        _status_info = _tp_check_by_label.get(_p["label"])
+                        _label_text = _p["label"]
+                        if _status_info:
+                            _icon = _THESIS_STATUS_ICONS.get(_status_info.get("status"), "")
+                            _label_text = (f"{_p['label']} - {_icon} {_status_info.get('status')}: "
+                                           f"{_status_info.get('reason')}")
+                        _tp_text = st.text_area(
+                            _label_text, value=_p["text"], height=70,
+                            key=f"pf_thesis_text_{_wkey}_{_i}",
+                        )
+                        _tp_keep = st.checkbox(
+                            "Keep this point", value=True, key=f"pf_thesis_keep_{_wkey}_{_i}",
+                        )
+                        _tp_edited.append({"key": _p.get("key") or f"point_{_i}",
+                                            "label": _p["label"], "text": _tp_text, "_keep": _tp_keep})
+                    st.caption("Add a new point:")
+                    _tp_new_label = st.text_input("Label", key=f"pf_thesis_new_label_{_wkey}")
+                    _tp_new_text = st.text_area("Text", height=70, key=f"pf_thesis_new_text_{_wkey}")
+                    _tpc1, _tpc2 = st.columns(2)
+                    with _tpc1:
+                        _tp_save = st.form_submit_button("Save", type="primary")
+                    with _tpc2:
+                        _tp_reset = st.form_submit_button("Reset to research")
+                    if _tp_save:
+                        _tp_final = [
+                            {"key": p["key"], "label": p["label"], "text": p["text"].strip()}
+                            for p in _tp_edited if p["_keep"] and p["text"].strip()
+                        ]
+                        if _tp_new_label.strip() and _tp_new_text.strip():
+                            _tp_final.append({
+                                "key": _tp_new_label.strip().lower().replace(" ", "_"),
+                                "label": _tp_new_label.strip(), "text": _tp_new_text.strip(),
+                            })
+                        portfolio_watchdog_engine.save_thesis_edit(email, portfolio, h["ticker"], _tp_final)
+                        st.toast(f"Saved thesis points for {h['ticker']}.", icon="✅")
+                        st.rerun()
+                    if _tp_reset:
+                        portfolio_watchdog_engine.delete_thesis_edit(email, portfolio, h["ticker"])
+                        st.toast(f"Reset {h['ticker']}'s thesis points to research.", icon="↩️")
+                        st.rerun()
     with _mc2:
         _confirm_key = f"pf_confirm_delete_{_wkey}"
         if not st.session_state.get(_confirm_key):
@@ -37494,6 +37588,58 @@ def _render_cyclical_gems_admin_test_panel():
             st.markdown("---")
 
 
+_THESIS_STATUS_ICONS = {"broken": "🔴", "weakening": "🟡", "holding": "🟢"}
+
+
+def _render_watchdog_thesis_admin_test_panel():
+    """TASK 133 PART B8 (Director-directed, owner-approved, 31 Dec
+    2026) - renamed from "Portfolio watchdog - results-day thesis
+    check" to "Thesis check test". Runs the SAME real pipeline
+    run_results_day_thesis_checks() uses nightly
+    (portfolio_watchdog_engine.run_admin_thesis_check_test()), for ONE
+    ticker on demand, using its latest stored results event EVEN IF
+    already checked - a real Opus call, full price, counted against
+    WATCHDOG_RESULTS_MONTHLY_CAP_USD and the owner's own ai_gate
+    quota. Creates NO alert and writes NO check record (see that
+    engine function's own docstring - it's a thin, side-effect-free
+    wrapper around check_thesis_points_against_results(), which never
+    had side effects of its own). No gate of its own - called only
+    from inside page_admin_dashboard(), after that function's own
+    owner check."""
+    if not _is_owner_for_temporary_setback_admin():
+        return
+    import portfolio_watchdog_engine as pwe
+
+    st.markdown("### Thesis check test")
+    st.caption(
+        "Owner-only, on demand - finds the latest stored results event for one ticker "
+        "(even if already checked), builds its Company Potential thesis points, and runs "
+        "a REAL Opus comparison (full price, counted against the "
+        f"${pwe.WATCHDOG_RESULTS_MONTHLY_CAP_USD:.2f}/month cap - this month so far: "
+        f"${pwe.cost_this_month_usd():.4f}). Creates no alert and writes no check record."
+    )
+    _wdt_ticker = st.text_input("Ticker", value="", key="admin_wdt_ticker_input").strip().upper()
+    if st.button("Run thesis check", key="admin_wdt_run_btn", disabled=not _wdt_ticker):
+        if not _is_owner_for_temporary_setback_admin():
+            st.error("This action isn't available.")
+        else:
+            with st.spinner(f"Running the results-day thesis check for {_wdt_ticker}..."):
+                st.session_state["_wdt_admin_result"] = pwe.run_admin_thesis_check_test(_wdt_ticker)
+
+    _wdt_result = st.session_state.get("_wdt_admin_result")
+    if _wdt_result:
+        if not _wdt_result["ok"]:
+            st.error(f"{_wdt_result['error']} (cost so far: ${_wdt_result.get('cost_usd') or 0:.4f})")
+        else:
+            event = _wdt_result["event"]
+            st.caption(f"Results event: {event.get('report_date')} - "
+                       f"{len(_wdt_result['points'])} thesis point(s) checked - "
+                       f"cost ${_wdt_result['cost_usd']:.4f}")
+            for p in _wdt_result["points"]:
+                icon = _THESIS_STATUS_ICONS.get(p.get("status"), "❔")
+                st.write(f"{icon} **{p.get('label')}** ({p.get('status')}): {p.get('reason')}")
+
+
 def _render_resubmit_pause_panel():
     """Resubmission pause toggle (3 Oct 2026, owner-directed) - owner-
     only. Flips top100_engine.set_resubmit_paused(), which holds back
@@ -41420,6 +41566,13 @@ def page_admin_dashboard():
         # Director-directed, item 9) - see _render_cyclical_gems_admin_
         # test_panel()'s own docstring. Saves nothing live.
         _render_cyclical_gems_admin_test_panel()
+
+        # --- PORTFOLIO WATCHDOG - RESULTS-DAY THESIS CHECK admin test
+        # (TASK 121E, Director-directed, owner-approved, 30 Dec 2026) -
+        # see _render_watchdog_thesis_admin_test_panel()'s own
+        # docstring. A REAL Opus call, counted against the same $2/
+        # month cap/ai_gate quota the real nightly run uses.
+        _render_watchdog_thesis_admin_test_panel()
 
         # --- INCREMENTAL OPERATING MARGIN admin test (TASK 104, Director-
         # directed, 18 Dec 2026, standing admin-test-before-public rule) -

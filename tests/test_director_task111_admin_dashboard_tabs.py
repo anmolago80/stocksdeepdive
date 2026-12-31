@@ -218,6 +218,16 @@ _known_later_new_keys = {
     # "Headline relevance check" admin panel's own widget key -
     # legitimate NEW key= value, same reasoning as every addition above.
     'key="_t127_hrc_button"',
+    # TASK 121E (Director-directed, owner-approved, 30 Dec 2026): the
+    # new "Portfolio watchdog - results-day thesis check" admin
+    # panel's own widget keys - legitimate NEW key= values, same
+    # reasoning as every addition above.
+    'key="admin_wdt_ticker_input"', 'key="admin_wdt_run_btn"',
+    # TASK 133 PART B6 (Director-directed, owner-approved, 31 Dec
+    # 2026): the admin bell's own new "Mark all read" button -
+    # legitimate NEW key= value, same reasoning as every addition
+    # above.
+    'key="admin_bell_mark_read"',
 }
 check("[4b] the only NEW key= are the tab selector's own ('admin_dashboard_tab') "
       "plus any known later addition - "
