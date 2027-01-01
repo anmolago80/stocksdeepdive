@@ -48,6 +48,10 @@ HEADLINE_WINDOW_DAYS = 30
 MAX_RUN_NOW_TICKERS = 5
 MAX_COMPANIES_PER_RUN = 25
 MAX_HEADLINE_FETCH_WORKERS = 8
+# TASK 140 FIX (Director-directed, owner-approved, 1 Jan 2027): kept,
+# unused by _fetch_headlines_parallel()'s own new per-ticker-deadline
+# design below (same reasoning as V1's own identical HEADLINE_FETCH_
+# TIMEOUT_SECONDS comment) - only so nothing else importing it breaks.
 HEADLINE_FETCH_TIMEOUT_SECONDS = 20
 
 # Part B item 2: "same refresh triggers as TASK 108E" - re-exported from
@@ -120,7 +124,7 @@ def estimate_admin_run_batch_cost_usd(num_companies):
     return per_call * max(0, int(num_companies or 0))
 
 
-def fetch_company_headlines(ticker, company_name, now=None, log=print):
+def fetch_company_headlines(ticker, company_name, now=None, deadline=None, log=print):
     """Same free fetchers as V1's own temp_setback_ai_engine.fetch_
     company_headlines() - for the REAL nightly batch only, never the
     as-of test below (which needs date-bounded search, see fetch_
@@ -150,29 +154,47 @@ def fetch_company_headlines(ticker, company_name, now=None, log=print):
     ai_engine.py), is completely unchanged - this is the ONLY call
     site switched.
 
+    TASK 140 FIX (Director-directed, owner-approved, 1 Jan 2027):
+    `deadline` - an optional time.monotonic() timestamp, same meaning
+    and same PER_TICKER_HEADLINE_BUDGET_SECONDS origin as V1's own
+    fetch_company_headlines()'s own `deadline` argument - omitted (the
+    as-of-context/run-now admin paths, one ticker at a time) means no
+    deadline, every stage always runs, exactly as V1's own docstring
+    says for its identical parameter.
+
     Returns just the headline list - see fetch_company_headlines_
     with_stats() below for the (headlines, stats) pair the parallel
     batch path uses for its own per-run source-stats logging. Never
     raises; an empty result (every source failed, or nothing survived
     the relevance filter) stays an empty list - same "never drop a
     ticker" contract as before this task."""
-    headlines, _stats = fetch_company_headlines_with_stats(ticker, company_name, now=now, log=log)
+    headlines, _stats = fetch_company_headlines_with_stats(
+        ticker, company_name, now=now, deadline=deadline, log=log)
     return headlines
 
 
-def fetch_company_headlines_with_stats(ticker, company_name, now=None, log=print):
+def fetch_company_headlines_with_stats(ticker, company_name, now=None, deadline=None, log=print):
     """TASK 140 - (headlines, stats) pair fetch_company_headlines()
     above discards the stats half of; _fetch_headlines_parallel()
     below calls THIS directly so it can aggregate every ticker's own
     per-source {"calls", "timeouts", "seconds"} bucket into one per-
     run summary line (tsae.log_source_stats_summary(), reused
-    unchanged from V1 - no second copy of that logging logic)."""
+    unchanged from V1 - no second copy of that logging logic).
+
+    TASK 140 FIX: `deadline` is passed straight through to pne.fast_
+    headlines(deadline=...) - once past it, GDELT/NewsAPI (the only
+    slow, globally-throttled stages) are skipped rather than run, same
+    as V1's own identical call. Fast sources (yfinance/ASX/Google
+    News) always run regardless - they're individually capped at
+    FAST_SOURCE_TIMEOUT_SECONDS already, never a reason by themselves
+    to blow a per-ticker budget."""
     import portfolio_news_engine as pne
 
     now = now or _now()
     start_dt = now - datetime.timedelta(days=HEADLINE_WINDOW_DAYS)
     try:
-        raw, stats = pne.fast_headlines(ticker, company_name, start_dt, end_dt=now, log=log)
+        raw, stats = pne.fast_headlines(ticker, company_name, start_dt, end_dt=now,
+                                         deadline=deadline, log=log)
     except Exception as e:
         log(f"[temp_setback_v2] {ticker}: headline fetch raised ({e}) - using zero headlines")
         raw, stats = [], {}
@@ -267,49 +289,82 @@ def fetch_company_headlines_as_of(ticker, company_name, as_of_date, window_days=
 
 
 def _fetch_headlines_parallel(tickers_with_names, now=None, log=print):
-    """Same TASK 114 parallel-fetch shape as temp_setback_ai_engine.py's
-    own _fetch_headlines_parallel() - real nightly path only.
+    """{ticker: headlines} for every (ticker, company_name) pair in
+    `tickers_with_names` - same TASK 122 shape V1's own temp_setback_
+    ai_engine._fetch_headlines_parallel() uses (real nightly path only).
 
-    TASK 140 (Director-directed, owner-approved, 1 Jan 2027) item 3:
-    submits fetch_company_headlines_with_stats() (not the plain
-    fetch_company_headlines()) so every ticker's own per-source
-    {"calls", "timeouts", "seconds"} bucket can be aggregated across
-    the whole run and logged as ONE per-run summary line per source -
-    reuses temp_setback_ai_engine.py's own _merge_source_stats()/
-    log_source_stats_summary() unchanged (no second copy of that
-    aggregation/logging logic), just with tag="temp_setback_v2" so
-    the log lines read as this module's own, never confused with V1's."""
+    TASK 140 FIX (Director-directed, owner-approved, 1 Jan 2027): the
+    original TASK 140 fix (af20cb2) only brought over fast_headlines()
+    itself - this function was left on the OLD round-based design (8
+    tickers/round, a hard 20s cut, no per-ticker deadline), so a round
+    with 5+ thin-news tickers (each needing GDELT, globally throttled
+    at 5s/call) could still blow the 20s round budget and drop whole
+    tickers. Rebuilt on V1's own identical fix: every ticker is
+    submitted to ONE pool of MAX_HEADLINE_FETCH_WORKERS workers (not
+    discrete rounds); each ticker's own deadline (tsae.PER_TICKER_
+    HEADLINE_BUDGET_SECONDS from time.monotonic()) is computed INSIDE
+    the worker, only once a thread actually starts running it - never
+    once up front before every ticker is even submitted, which would
+    silently starve a later wave's ticker of its own full budget (see
+    V1's own _worker()'s docstring/comment for why). A ticker is NEVER
+    dropped from the returned dict any more: the outer wait (sized
+    from tsae._OUTER_WAIT_SAFETY_CUSHION_SECONDS, same formula as V1's
+    own) is a safety net only, not a per-ticker drop timeout - even a
+    ticker still running past it gets an empty-list result rather than
+    being left out.
+
+    Returns (results, agg_stats) - agg_stats aggregates every per-
+    source {"calls", "timeouts", "seconds"} bucket across every ticker
+    fetched this run, for the caller's own per-run summary log (see
+    tsae.log_source_stats_summary(), reused unchanged from V1 - no
+    second copy of that aggregation/logging logic), same split as
+    V1's own _fetch_headlines_parallel()/its caller."""
     results = {}
-    timed_out = []
     agg_stats = {}
+    zero_headline_count = 0
     items = list(tickers_with_names)
-    for start in range(0, len(items), MAX_HEADLINE_FETCH_WORKERS):
-        round_items = items[start:start + MAX_HEADLINE_FETCH_WORKERS]
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_HEADLINE_FETCH_WORKERS)
-        try:
-            future_to_ticker = {
-                pool.submit(fetch_company_headlines_with_stats, ticker, name, now, log): ticker
-                for ticker, name in round_items
-            }
-            done, not_done = concurrent.futures.wait(future_to_ticker, timeout=HEADLINE_FETCH_TIMEOUT_SECONDS)
-            for future in done:
-                ticker = future_to_ticker[future]
-                try:
-                    headlines, stats = future.result()
-                    results[ticker] = headlines
-                    tsae._merge_source_stats(agg_stats, stats)
-                except Exception as e:
-                    timed_out.append(ticker)
-                    log(f"[temp_setback_v2] {ticker}: headline fetch failed ({e}) - skipped, will retry next day")
-            for future in not_done:
-                ticker = future_to_ticker[future]
-                timed_out.append(ticker)
-                log(f"[temp_setback_v2] {ticker}: headline fetch exceeded "
-                    f"{HEADLINE_FETCH_TIMEOUT_SECONDS}s - skipped, will retry next day")
-        finally:
-            pool.shutdown(wait=False)
-    tsae.log_source_stats_summary(agg_stats, log=log, tag="temp_setback_v2")
-    return results, timed_out
+    if not items:
+        return results, agg_stats
+
+    def _worker(ticker, name):
+        deadline = time.monotonic() + tsae.PER_TICKER_HEADLINE_BUDGET_SECONDS
+        return fetch_company_headlines_with_stats(ticker, name, now, deadline, log)
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_HEADLINE_FETCH_WORKERS)
+    try:
+        future_to_ticker = {
+            pool.submit(_worker, ticker, name): ticker
+            for ticker, name in items
+        }
+        waves = -(-len(items) // MAX_HEADLINE_FETCH_WORKERS)  # ceil division
+        outer_timeout = waves * (tsae.PER_TICKER_HEADLINE_BUDGET_SECONDS
+                                  + tsae._OUTER_WAIT_SAFETY_CUSHION_SECONDS)
+        done, not_done = concurrent.futures.wait(future_to_ticker, timeout=outer_timeout)
+        for future in done:
+            ticker = future_to_ticker[future]
+            try:
+                headlines, stats = future.result()
+            except Exception as e:
+                log(f"[temp_setback_v2] {ticker}: headline fetch failed ({e}) - using zero headlines")
+                headlines, stats = [], {}
+            results[ticker] = headlines
+            if not headlines:
+                zero_headline_count += 1
+            tsae._merge_source_stats(agg_stats, stats)
+        for future in not_done:
+            ticker = future_to_ticker[future]
+            log(f"[temp_setback_v2] {ticker}: headline fetch still running after the "
+                f"{outer_timeout:.0f}s outer safety wait - using zero headlines this run "
+                "(the thread itself is left running in the background, never killed)")
+            results[ticker] = []
+            zero_headline_count += 1
+    finally:
+        pool.shutdown(wait=False)
+
+    if zero_headline_count:
+        log(f"[temp_setback_v2] {zero_headline_count} of {len(items)} ticker(s) ended up with "
+            "zero headlines this run - still submitted (the AI judges from the six checks alone)")
+    return results, agg_stats
 
 
 # ----------------------------------------------------------------------
@@ -909,20 +964,20 @@ def submit_temp_setback_v2_batch(now=None, log=print):
 
     universe = temp_setback_store.get_universe()
     tickers_with_names = [(t, (universe.get(t) or {}).get("company_name") or t) for t in run_tickers]
-    headlines_by_ticker, timed_out_tickers = _fetch_headlines_parallel(tickers_with_names, now=now, log=log)
+    # TASK 140 FIX (Director-directed, owner-approved, 1 Jan 2027): a
+    # ticker is never dropped by _fetch_headlines_parallel() any more
+    # (same TASK 122 guarantee V1's own identical call site relies on)
+    # - every run_tickers entry is always a key in headlines_by_ticker,
+    # so there is no "timed out, skip it" branch here any more either.
+    headlines_by_ticker, source_stats = _fetch_headlines_parallel(tickers_with_names, now=now, log=log)
+    tsae.log_source_stats_summary(source_stats, log=log, tag="temp_setback_v2")
 
     contexts_by_id = {}
     for i, ticker in enumerate(run_tickers):
-        if ticker in timed_out_tickers:
-            continue
         ctx = build_v2_context(ticker, now=now, headlines=headlines_by_ticker.get(ticker),
                                 industry_classified=industry_classified)
         if ctx is not None:
             contexts_by_id[f"tsv2-{i}"] = ctx
-
-    if timed_out_tickers:
-        log(f"[temp_setback_v2] {len(timed_out_tickers)} of {len(run_tickers)} batch-targeted "
-            f"ticker(s) dropped this run due to a headline timeout: {', '.join(timed_out_tickers)}")
 
     if not contexts_by_id:
         log("[temp_setback_v2] nothing due for a V2 refresh this tick")

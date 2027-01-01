@@ -37,6 +37,7 @@ import os
 import socket as _socket
 import sys
 import tempfile
+import threading
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -61,6 +62,7 @@ def check(label, condition):
 import inspect
 
 import portfolio_news_engine as pne
+import temp_setback_ai_engine as tsae
 import temp_setback_v2_ai_engine as v2ai
 
 
@@ -197,47 +199,155 @@ check("[4b] the root-query builder is ONLY used by the old sequential path, conf
 
 
 print("=" * 70)
-print("PART 5: 25-ticker timing test through _fetch_headlines_parallel()")
+print("PART 5: 25-ticker timing test, 8 thin tickers through the REAL")
+print("GDELT throttle, per-ticker deadline (TASK 140 FIX)")
 print("=" * 70)
 
+import time as _time
+
 _reset_pne_global_state()
-_tickers_25 = [(f"T{i}", f"Ticker {i}") for i in range(25)]
+# TIC00.."TIC24" - 5-char roots (never the 2-char "T0" style that fails
+# _is_relevant()'s own `len(root) >= 3` floor and gets every headline
+# wrongly dropped by the relevance filter regardless of this fix).
+_THIN_TICKERS = {f"TIC{i:02d}" for i in range(8)}  # one full worker-wave's worth
+_tickers_25 = [(f"TIC{i:02d}", f"TIC{i:02d} Co") for i in range(25)]
 
 
-def _fake_yf(ticker):
-    # Most tickers: fast, plenty of headlines (skips GDELT/NewsAPI).
-    # A few: thin (need GDELT). One: hangs past FAST_SOURCE_TIMEOUT_SECONDS.
-    if ticker == "T0":
-        import time
-        time.sleep(8.0)  # past FAST_SOURCE_TIMEOUT_SECONDS (6s) - should be cut off
-        return [_mk("late", 1)]
-    if ticker in ("T1", "T2"):
-        return [_mk(f"{ticker} thin headline", 1)]
-    import time
-    time.sleep(0.1 + (hash(ticker) % 20) / 10.0)  # 0.1-2.0s, realistic fast-source delay
+def _fake_yf_25(ticker):
+    if ticker in _THIN_TICKERS:
+        return [_mk(f"{ticker} thin fast-source headline", 1)]
+    _time.sleep(0.1 + (hash(ticker) % 20) / 10.0)  # 0.1-2.0s, realistic fast-source delay
     return [_mk(f"{ticker} headline {i}", i) for i in range(6)]
 
 
-with mock.patch.object(pne, "_fetch_yf_news", side_effect=_fake_yf), \
+def _fake_gdelt_25(query, *a, **k):
+    # Only the 8 thin tickers' own name ("TIC00 Co".."TIC07 Co") ever
+    # reach here (rich tickers already have >=5 from yfinance alone) -
+    # returns 4 more so 1 (yf) + 4 (gdelt) = 5, meeting MIN_HEADLINES_
+    # BEFORE_SLOW_SOURCES and stopping before NewsAPI is ever reached.
+    return [_mk(f"{query} gdelt headline {i}", i) for i in range(4)]
+
+
+with mock.patch.object(pne, "_fetch_yf_news", side_effect=_fake_yf_25), \
      mock.patch.object(pne, "_fetch_google_news", side_effect=lambda q, region="US": []), \
-     mock.patch.object(pne, "_fetch_gdelt", side_effect=lambda q, *a, **k: []), \
-     mock.patch.object(pne, "_fetch_newsapi", side_effect=lambda *a, **k: []), \
-     mock.patch.object(pne, "_fetch_asx_announcements", side_effect=lambda t: []), \
-     mock.patch.object(pne, "_newsapi_budget_available", return_value=True):
+     mock.patch.object(pne, "_fetch_gdelt", side_effect=_fake_gdelt_25), \
+     mock.patch.object(pne, "_fetch_newsapi",
+                        side_effect=lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("NewsAPI should never be reached - GDELT already brought thin tickers to 5"))), \
+     mock.patch.object(pne, "_fetch_asx_announcements", side_effect=lambda t: []):
     _logged = []
-    _results, _timed_out = v2ai._fetch_headlines_parallel(_tickers_25, now=NOW, log=lambda m: _logged.append(m))
+    _t0 = _time.monotonic()
+    _results, _agg_stats = v2ai._fetch_headlines_parallel(_tickers_25, now=NOW, log=lambda m: _logged.append(m))
+    _elapsed = _time.monotonic() - _t0
 
 check("[5a] all 25 tickers are present in the result dict (none dropped)",
       len(_results) == 25 and set(_results.keys()) == {t for t, _ in _tickers_25})
-check("[5b] the run finished well inside the per-round timeout (no ticker silently missing)",
-      len(_timed_out) == 0 or "T0" not in set(_results.keys()) - set(
-          t for t in _results if _results[t]))
-check("[5c] T0 (hanging source) still got a result - zero or the fallback, never crashed the run",
-      "T0" in _results)
-check("[5d] a per-run source-stats summary line was logged, same format as V1's",
+check("[5b] every one of the 8 thin tickers still has its own fast-source headline "
+      "(the real, serialized GDELT throttle never starved or dropped it)",
+      all(any(h["title"] == f"{t} thin fast-source headline" for h in _results[t]) for t in _THIN_TICKERS))
+_thin_got_gdelt = [t for t in _THIN_TICKERS if any("gdelt headline" in h["title"] for h in _results[t])]
+# Not every one of the 8 is guaranteed to get GDELT's own extra
+# headlines - fast_headlines()'s own per-source GDELT stage has its
+# OWN internal timeout (FAST_SOURCE_TIMEOUT_SECONDS + GDELT_MIN_
+# INTERVAL_SECONDS + 10 = 21s, pre-existing, untouched by this task),
+# and a ticker queued late enough behind the real, serialized 5s/call
+# throttle (backlog of 4+ ahead of it) can legitimately exceed that
+# and time out waiting for ITS OWN turn - this is correct, expected
+# behaviour, not a bug this fix needs to prevent. What this fix DOES
+# guarantee (and [5b] above already proves) is that such a ticker is
+# NEVER dropped - it still keeps its own fast-source headline.
+check(f"[5c] at least some of the 8 thin tickers got GDELT's own extra headlines "
+      f"(GDELT was genuinely reached, not universally skipped - {len(_thin_got_gdelt)}/8 succeeded, "
+      "the rest legitimately timed out waiting for the real serialized throttle)",
+      len(_thin_got_gdelt) >= 1)
+_GDELT_WORST_CASE = len(_THIN_TICKERS) * pne.GDELT_MIN_INTERVAL_SECONDS  # ~40s, fully serialized
+check(f"[5d] the whole 25-ticker run finished in a bounded time (measured {_elapsed:.1f}s, "
+      f"stated bound 90s - comfortably above the ~{_GDELT_WORST_CASE:.0f}s worst-case serialized "
+      "GDELT wait for 8 thin tickers, nowhere near the OLD design's per-round drop)",
+      _elapsed < 90)
+check("[5e] agg_stats actually aggregated real per-source call counts (yfinance + gdelt)",
+      _agg_stats.get("yfinance", {}).get("calls", 0) > 0 and _agg_stats.get("gdelt", {}).get("calls", 0) == 8)
+tsae.log_source_stats_summary(_agg_stats, log=lambda m: _logged.append(m), tag="temp_setback_v2")
+check("[5f] log_source_stats_summary(agg_stats, tag='temp_setback_v2') - the caller's own "
+      "post-call logging (same split as V1's own caller) - produces the same format as V1's",
       any("headline source" in m and "calls" in m and "timeouts" in m for m in _logged))
-check("[5e] the summary uses the V2 tag, never confused with V1's own log lines",
+check("[5g] the summary uses the V2 tag, never confused with V1's own log lines",
       any(m.startswith("[temp_setback_v2]") and "headline source" in m for m in _logged))
+check("[5h] _fetch_headlines_parallel() no longer logs the old, misleading "
+      "\"dropped due to a headline timeout\" wording anywhere",
+      not any("dropped" in m and "timeout" in m for m in _logged))
+
+
+print("=" * 70)
+print("PART 5b: a ticker whose every source hangs still completes with []")
+print("=" * 70)
+
+_reset_pne_global_state()
+
+
+def _hang_yf(ticker):
+    _time.sleep(8.0)  # past FAST_SOURCE_TIMEOUT_SECONDS (6s) - must be cut off there
+    return [_mk("too late", 1)]
+
+
+def _hang_google(q, region="US"):
+    _time.sleep(8.0)
+    return [_mk("also too late", 2)]
+
+
+with mock.patch.object(pne, "_fetch_yf_news", side_effect=_hang_yf), \
+     mock.patch.object(pne, "_fetch_google_news", side_effect=_hang_google), \
+     mock.patch.object(pne, "_fetch_gdelt", side_effect=lambda *a, **k: []), \
+     mock.patch.object(pne, "_fetch_newsapi", side_effect=lambda *a, **k: []), \
+     mock.patch.object(pne, "_fetch_asx_announcements", side_effect=lambda t: []):
+    _t0b = _time.monotonic()
+    _hang_results, _hang_stats = v2ai._fetch_headlines_parallel(
+        [("HANG", "Hang Co")], now=NOW, log=lambda *a, **k: None)
+    _elapsed_b = _time.monotonic() - _t0b
+
+check("[5h2] the all-sources-hang ticker is still present in the result dict",
+      "HANG" in _hang_results)
+check("[5i2] it ended up with an empty list, never crashed the run",
+      _hang_results["HANG"] == [])
+check("[5j2] the run completed well within its own per-ticker budget, not the full outer safety wait",
+      _elapsed_b < tsae.PER_TICKER_HEADLINE_BUDGET_SECONDS + tsae._OUTER_WAIT_SAFETY_CUSHION_SECONDS)
+
+
+print("=" * 70)
+print("PART 5c: deadline starts when the WORKER starts, not at submission -")
+print("a 4th-wave ticker (25 tickers, 8 workers) still gets its own full budget")
+print("=" * 70)
+
+_reset_pne_global_state()
+_call_log = []
+_call_lock = threading.Lock()
+_PER_TICKER_SLEEP = 0.2
+
+
+def _fake_fetch_with_stats(ticker, name, now=None, deadline=None, log=print):
+    start = _time.monotonic()
+    _time.sleep(_PER_TICKER_SLEEP)  # simulated fast-source stage
+    with _call_lock:
+        _call_log.append({"ticker": ticker, "start": start, "deadline": deadline})
+    return [_mk(f"{ticker} h", 1)], {}
+
+
+_tickers_4waves = [(f"W{i}", f"Wave Co {i}") for i in range(25)]
+with mock.patch.object(v2ai, "fetch_company_headlines_with_stats", side_effect=_fake_fetch_with_stats):
+    v2ai._fetch_headlines_parallel(_tickers_4waves, now=NOW, log=lambda *a, **k: None)
+
+check("[5k] all 25 tickers (4 waves of 8, 8, 8, 1) were actually called",
+      len(_call_log) == 25)
+_last_call = max(_call_log, key=lambda c: c["start"])
+_budget_remaining = _last_call["deadline"] - _last_call["start"]
+check(f"[5l] the last-starting ticker ({_last_call['ticker']}) still got its own "
+      f"~{tsae.PER_TICKER_HEADLINE_BUDGET_SECONDS}s budget from ITS OWN start "
+      f"(got {_budget_remaining:.2f}s), not a budget already eaten by earlier waves",
+      _budget_remaining > tsae.PER_TICKER_HEADLINE_BUDGET_SECONDS * 0.9)
+_min_remaining = min(c["deadline"] - c["start"] for c in _call_log)
+check("[5m] EVERY ticker (not just the last) got close to its own full budget "
+      f"from its own start (min across all 25 = {_min_remaining:.2f}s)",
+      _min_remaining > tsae.PER_TICKER_HEADLINE_BUDGET_SECONDS * 0.9)
 
 
 print("=" * 70)
@@ -247,10 +357,17 @@ print("=" * 70)
 _v2_parallel_src = inspect.getsource(v2ai._fetch_headlines_parallel)
 check("[6a] _fetch_headlines_parallel() calls tsae._merge_source_stats() (V1's own, reused)",
       "tsae._merge_source_stats(" in _v2_parallel_src)
-check("[6b] _fetch_headlines_parallel() calls tsae.log_source_stats_summary() (V1's own, reused)",
-      "tsae.log_source_stats_summary(" in _v2_parallel_src)
+# TASK 140 FIX: same split as V1's own design - _fetch_headlines_
+# parallel() only AGGREGATES per-source stats and returns them; the
+# CALLER (submit_temp_setback_v2_batch(), the real nightly batch
+# submit, matching V1's own submit_temp_setback_batch()'s identical
+# split) does the actual per-run logging.
+_v2_submit_src = inspect.getsource(v2ai.submit_temp_setback_v2_batch)
+check("[6b] submit_temp_setback_v2_batch() (the caller) logs tsae.log_source_stats_summary() "
+      "(V1's own, reused - same split as V1's own caller)",
+      "tsae.log_source_stats_summary(" in _v2_submit_src)
 check("[6c] the reused logger is called with tag='temp_setback_v2' (never bare, never V1's own tag)",
-      'tag="temp_setback_v2"' in _v2_parallel_src)
+      'tag="temp_setback_v2"' in _v2_submit_src)
 
 
 print("=" * 70)
