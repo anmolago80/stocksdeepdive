@@ -104,6 +104,12 @@ _RECORD_FIELDS = (
     "estimate_revision_90d_pct", "estimate_revision_direction",
     "industry_label", "industry_tailwind_headwind",
     "missing_reason_json",
+    # TASK 141 (Director-directed, owner-approved, 1 Jan 2027) -
+    # "pool" | "tab_entry" | "fallback" | None (None means missing_
+    # reason["price"] is set instead) - where THIS row's own price/
+    # currency actually came from, see signal_record_engine.build_
+    # signal_row()'s own docstring.
+    "price_source",
 )
 
 # Which of the above are booleans (stored as 0/1/NULL) vs free-form -
@@ -127,7 +133,7 @@ def _conn():
             {", ".join(f"{f} TEXT" if f.endswith("_json") or f in
                        ("currency", "temp_setback_colour", "temp_setback_verdict",
                         "cyclical_gems_colour", "moat_label", "estimate_revision_direction",
-                        "industry_label", "industry_tailwind_headwind")
+                        "industry_label", "industry_tailwind_headwind", "price_source")
                        else f"{f} REAL" if f in
                        ("price", "near_cutoff_gap", "risk_reward_business_risk",
                         "risk_reward_upside_pct", "value_score", "quality_score",
@@ -139,6 +145,14 @@ def _conn():
         )"""
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_signal_record_ticker ON signal_record(ticker)")
+    # TASK 141 (Director-directed, owner-approved, 1 Jan 2027) - guarded
+    # ALTER, same pattern fx_decision_store.py/temp_setback_store.py
+    # already use (sqlite has no "ADD COLUMN IF NOT EXISTS"; a no-op
+    # once the column is already there on an already-deployed DB).
+    try:
+        conn.execute("ALTER TABLE signal_record ADD COLUMN price_source TEXT")
+    except sqlite3.OperationalError:
+        pass
     conn.execute(
         """CREATE TABLE IF NOT EXISTS signal_record_index_close (
             date TEXT NOT NULL,
