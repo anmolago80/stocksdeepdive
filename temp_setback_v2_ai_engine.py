@@ -30,6 +30,7 @@ import ai_gate
 import ai_usage_store
 import driver_engine
 import owner_alerts_store
+import temp_setback_ai_engine as tsae
 import temp_setback_store
 import temp_setback_v2_engine as v2e
 import temporary_setback
@@ -125,20 +126,65 @@ def fetch_company_headlines(ticker, company_name, now=None, log=print):
     as-of test below (which needs date-bounded search, see fetch_
     company_headlines_as_of()).
 
-    TASK 127 PART B (Director-directed, 30 Dec 2026): via portfolio_
-    news_engine.fetch_all_feeds_relevance_filtered() (the "<ROOT>
-    stock" query + a title-relevance filter), never the plain _fetch_
-    all_feeds() V1 and the portfolio news page still use - see that
-    function's own module-level comment for the full rationale."""
+    TASK 140 (Director-directed, owner-approved, 1 Jan 2027): back
+    onto the FAST strategy (portfolio_news_engine.fast_headlines() -
+    fast sources in parallel, GDELT/NewsAPI only as a conditional,
+    globally-throttled/capped last resort) that TASK 122 built for V1
+    (and this module used too, until TASK 127 moved it back onto the
+    old sequential fetch_all_feeds_relevance_filtered() path when
+    adding the relevance filter - see that call site's own docstring
+    at the time for why). Root cause this re-fixes: live logs, 1 Jan
+    01:46-01:47 UTC - "25 of 25 batch-targeted ticker(s) dropped this
+    run due to a headline timeout" - fetch_all_feeds_relevance_
+    filtered() runs up to 8 fetchers ONE AFTER ANOTHER per ticker,
+    each with its own ~10s timeout, inside _fetch_headlines_
+    parallel()'s own 20s per-round budget; V1's OWN identical-shaped
+    fetch that same night had 0 timeouts (fast sources ~0.1-0.2s avg).
+    TASK 127's own relevance filter (the VALE fix - a same-named
+    unrelated entity's story dropped by title) still applies here,
+    exactly as V1's own fetch_company_headlines_with_stats() already
+    applies it below fast_headlines() - that function itself has no
+    notion of relevance, only speed/source selection, so this is a
+    separate step, never folded into it. fetch_all_feeds_relevance_
+    filtered() itself, and every other caller of it (cyclical_gems_
+    ai_engine.py), is completely unchanged - this is the ONLY call
+    site switched.
+
+    Returns just the headline list - see fetch_company_headlines_
+    with_stats() below for the (headlines, stats) pair the parallel
+    batch path uses for its own per-run source-stats logging. Never
+    raises; an empty result (every source failed, or nothing survived
+    the relevance filter) stays an empty list - same "never drop a
+    ticker" contract as before this task."""
+    headlines, _stats = fetch_company_headlines_with_stats(ticker, company_name, now=now, log=log)
+    return headlines
+
+
+def fetch_company_headlines_with_stats(ticker, company_name, now=None, log=print):
+    """TASK 140 - (headlines, stats) pair fetch_company_headlines()
+    above discards the stats half of; _fetch_headlines_parallel()
+    below calls THIS directly so it can aggregate every ticker's own
+    per-source {"calls", "timeouts", "seconds"} bucket into one per-
+    run summary line (tsae.log_source_stats_summary(), reused
+    unchanged from V1 - no second copy of that logging logic)."""
     import portfolio_news_engine as pne
 
     now = now or _now()
     start_dt = now - datetime.timedelta(days=HEADLINE_WINDOW_DAYS)
     try:
-        raw = pne.fetch_all_feeds_relevance_filtered(ticker, company_name, start_dt, log=log)
-    except Exception:
-        raw = []
-    return _dedupe_headlines(raw, start_dt)
+        raw, stats = pne.fast_headlines(ticker, company_name, start_dt, end_dt=now, log=log)
+    except Exception as e:
+        log(f"[temp_setback_v2] {ticker}: headline fetch raised ({e}) - using zero headlines")
+        raw, stats = [], {}
+    # TASK 127 PART B's own relevance filter - kept exactly as before
+    # this task, just applied to fast_headlines()'s own raw items
+    # instead of fetch_all_feeds_relevance_filtered()'s own (which
+    # already filtered internally); relevant_headlines() itself never
+    # raises and simply returns fewer items, same contract either way.
+    fetched_count = len(raw)
+    raw = pne.relevant_headlines(raw, company_name, ticker)
+    log(f"[temp_setback_v2] {ticker}: headlines fetched {fetched_count}, kept {len(raw)}")
+    return _dedupe_headlines(raw, start_dt), stats
 
 
 def _dedupe_headlines(raw, start_dt):
@@ -222,23 +268,36 @@ def fetch_company_headlines_as_of(ticker, company_name, as_of_date, window_days=
 
 def _fetch_headlines_parallel(tickers_with_names, now=None, log=print):
     """Same TASK 114 parallel-fetch shape as temp_setback_ai_engine.py's
-    own _fetch_headlines_parallel() - real nightly path only."""
+    own _fetch_headlines_parallel() - real nightly path only.
+
+    TASK 140 (Director-directed, owner-approved, 1 Jan 2027) item 3:
+    submits fetch_company_headlines_with_stats() (not the plain
+    fetch_company_headlines()) so every ticker's own per-source
+    {"calls", "timeouts", "seconds"} bucket can be aggregated across
+    the whole run and logged as ONE per-run summary line per source -
+    reuses temp_setback_ai_engine.py's own _merge_source_stats()/
+    log_source_stats_summary() unchanged (no second copy of that
+    aggregation/logging logic), just with tag="temp_setback_v2" so
+    the log lines read as this module's own, never confused with V1's."""
     results = {}
     timed_out = []
+    agg_stats = {}
     items = list(tickers_with_names)
     for start in range(0, len(items), MAX_HEADLINE_FETCH_WORKERS):
         round_items = items[start:start + MAX_HEADLINE_FETCH_WORKERS]
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_HEADLINE_FETCH_WORKERS)
         try:
             future_to_ticker = {
-                pool.submit(fetch_company_headlines, ticker, name, now): ticker
+                pool.submit(fetch_company_headlines_with_stats, ticker, name, now, log): ticker
                 for ticker, name in round_items
             }
             done, not_done = concurrent.futures.wait(future_to_ticker, timeout=HEADLINE_FETCH_TIMEOUT_SECONDS)
             for future in done:
                 ticker = future_to_ticker[future]
                 try:
-                    results[ticker] = future.result()
+                    headlines, stats = future.result()
+                    results[ticker] = headlines
+                    tsae._merge_source_stats(agg_stats, stats)
                 except Exception as e:
                     timed_out.append(ticker)
                     log(f"[temp_setback_v2] {ticker}: headline fetch failed ({e}) - skipped, will retry next day")
@@ -249,6 +308,7 @@ def _fetch_headlines_parallel(tickers_with_names, now=None, log=print):
                     f"{HEADLINE_FETCH_TIMEOUT_SECONDS}s - skipped, will retry next day")
         finally:
             pool.shutdown(wait=False)
+    tsae.log_source_stats_summary(agg_stats, log=log, tag="temp_setback_v2")
     return results, timed_out
 
 
