@@ -37561,7 +37561,15 @@ def _render_temp_setback_v2_admin_test_panel():
         st.session_state["_tsv2_pending"] = True
 
     if st.session_state.get("_tsv2_pending"):
-        _tsv2_tickers = [t.strip() for t in _tsv2_tickers_raw.split(",") if t.strip()]
+        # TASK 141 item 7 (Director-directed, owner-approved, 1 Jan
+        # 2027) - uppercase + dedupe (order-preserving) before any
+        # lookup/AI call: temp_setback_store.get_check_result() does
+        # an exact-case match, so a lowercase entry like "cprt" used
+        # to silently miss its own saved Step 1 result ("no saved
+        # Step 1 result on file for this ticker") even though "CPRT"
+        # itself has one.
+        _tsv2_tickers = list(dict.fromkeys(
+            t.strip().upper() for t in _tsv2_tickers_raw.split(",") if t.strip()))
         _tsv2_est_cost = temp_setback_v2_ai_engine.estimate_admin_run_cost_usd(len(_tsv2_tickers))
         st.warning(
             f"{len(_tsv2_tickers)} ticker(s) - worst-case cost estimate: ${_tsv2_est_cost:.2f} at Opus's "
@@ -37739,7 +37747,10 @@ def _render_temp_setback_v2_run_now_admin_test_panel():
         st.session_state["_tsv2n_pending"] = True
 
     if st.session_state.get("_tsv2n_pending"):
-        _tsv2n_tickers = [t.strip() for t in _tsv2n_tickers_raw.split(",") if t.strip()][
+        # TASK 141 item 7 - same uppercase + dedupe fix as the "test
+        # as of date" panel above, same reason.
+        _tsv2n_tickers = list(dict.fromkeys(
+            t.strip().upper() for t in _tsv2n_tickers_raw.split(",") if t.strip()))[
             :temp_setback_v2_ai_engine.MAX_RUN_NOW_TICKERS]
         _tsv2n_est_cost = temp_setback_v2_ai_engine.estimate_admin_run_cost_usd(len(_tsv2n_tickers))
         st.warning(

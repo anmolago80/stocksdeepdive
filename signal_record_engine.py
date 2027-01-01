@@ -68,6 +68,15 @@ MAX_ESTIMATE_REVISION_FETCH_WORKERS = 12
 ESTIMATE_REVISION_BATCH_DEADLINE_SECONDS = 300
 ESTIMATE_REVISION_FLAT_BAND_PCT = 1.0
 
+# TASK 141 (Director-directed, owner-approved, 1 Jan 2027) item 2 -
+# the bounded live-price fallback for tickers shown ONLY via a tab
+# with no usable price of its own (Quality on sale/Near the cut-off/
+# Rising Stars, when that tab's own candidate carries no price field
+# either) - same bounded-worker/shared-deadline shape as the estimate
+# revision fetch above, never a per-ticker unbounded budget.
+MAX_PRICE_FALLBACK_FETCH_WORKERS = 12
+PRICE_FALLBACK_BATCH_DEADLINE_SECONDS = 300
+
 # TASK 121A A1: EU country names peer_context.market_for() returns
 # that top100_render.py's own tab-building collapses into one
 # "Europe" tab - kept here as its own constant (not imported from
@@ -150,24 +159,37 @@ def build_nightly_lookups(log=print):
 
     try:
         qos = top100_engine.quality_on_sale_candidates(log=log)
-        quality_on_sale = {c["ticker"]: True for c in (qos.get("candidates") or [])}
+        qos_candidates = qos.get("candidates") or []
+        quality_on_sale = {c["ticker"]: True for c in qos_candidates}
+        # TASK 141 item 1 (Director-directed, owner-approved, 1 Jan
+        # 2027): the FULL candidate dict, kept alongside (never
+        # replacing) quality_on_sale above - build_signal_row() reads
+        # this for a ticker shown ONLY via this tab (no pool_rows
+        # entry at all), whose price would otherwise always be None.
+        # Never refetched - these are the SAME already-computed
+        # candidates quality_on_sale above was built from.
+        quality_on_sale_rows = {c["ticker"]: c for c in qos_candidates}
     except Exception as e:
         log(f"[signal_record_engine] quality_on_sale_candidates() failed: {e}")
-        quality_on_sale = {}
+        quality_on_sale, quality_on_sale_rows = {}, {}
 
     try:
         nc = top100_engine.near_cutoff_candidates(log=log)
-        near_cutoff = {c["ticker"]: c.get("gap_to_cutoff") for c in (nc.get("candidates") or [])}
+        nc_candidates = nc.get("candidates") or []
+        near_cutoff = {c["ticker"]: c.get("gap_to_cutoff") for c in nc_candidates}
+        near_cutoff_rows = {c["ticker"]: c for c in nc_candidates}
     except Exception as e:
         log(f"[signal_record_engine] near_cutoff_candidates() failed: {e}")
-        near_cutoff = {}
+        near_cutoff, near_cutoff_rows = {}, {}
 
     try:
         saved_run = rising_stars_store.get_saved_run()
-        rising_stars = {r["ticker"]: r["rank"] for r in ((saved_run or {}).get("rows") or [])}
+        rs_rows = (saved_run or {}).get("rows") or []
+        rising_stars = {r["ticker"]: r["rank"] for r in rs_rows}
+        rising_stars_rows = {r["ticker"]: r for r in rs_rows}
     except Exception as e:
         log(f"[signal_record_engine] rising_stars saved run read failed: {e}")
-        rising_stars = {}
+        rising_stars, rising_stars_rows = {}, {}
 
     tickers = set(pool_rows) | set(rising_stars)
     temp_setback = {t: temp_setback_store.get_check_result(t) for t in tickers}
@@ -210,6 +232,8 @@ def build_nightly_lookups(log=print):
         "temp_setback_v2": temp_setback_v2, "cyclical_gems": cyclical_gems,
         "quality_moat": quality_moat, "dims": dims, "industry": industry,
         "industry_explanation": industry_explanation, "support": support,
+        "quality_on_sale_rows": quality_on_sale_rows, "near_cutoff_rows": near_cutoff_rows,
+        "rising_stars_rows": rising_stars_rows,
     }
 
 
@@ -227,7 +251,104 @@ def tonight_shown_tickers(lookups):
     return shown
 
 
-def build_signal_row(ticker, lookups, estimate_revisions=None):
+def _tab_entry_price(ticker, lookups):
+    """TASK 141 item 1 (Director-directed, owner-approved, 1 Jan
+    2027) - price/currency from that ticker's OWN tab entry (the
+    Quality on sale/Near the cut-off candidate dict, or the Rising
+    Stars saved-run row), if it has them. Of the three, only Quality
+    on sale's own candidate carries a price field today ("current_
+    price", from drop_chip_store's own 3-year-peak tracking - see
+    top100_engine.quality_on_sale_candidates()'s own candidate
+    construction); Near the cut-off/Rising Stars candidates carry no
+    price field at all as of this task - checked here anyway (in that
+    priority order) so a future field addition to either is picked up
+    for free, with no change needed here. Currency is resolved via
+    fcf_valuation_engine.trading_currency_for() (the ONE shared,
+    pure/no-network currency-decision helper top100_engine.py's own
+    rows already use - reused, not re-derived) since none of these
+    three candidate dicts carries its own currency field. Returns
+    (price, currency) or None - never raises, never refetches."""
+    for rows_key, price_key in (
+        ("quality_on_sale_rows", "current_price"),
+        ("near_cutoff_rows", "price"),
+        ("rising_stars_rows", "price"),
+    ):
+        entry = (lookups.get(rows_key) or {}).get(ticker)
+        if entry and entry.get(price_key) is not None:
+            import fcf_valuation_engine
+            return float(entry[price_key]), fcf_valuation_engine.trading_currency_for(ticker)
+    return None
+
+
+def tickers_needing_price_fallback(tickers, lookups):
+    """TASK 141 item 2 - which of `tickers` will need the bounded
+    live-price fallback (no usable price from pool_rows and no usable
+    price from any tab entry either) - computed BEFORE build_signal_
+    row() so the caller can run exactly ONE parallel fetch for this
+    set, never a per-ticker network call inside that pure function."""
+    needing = []
+    for ticker in tickers:
+        row = lookups["pool_rows"].get(ticker) or {}
+        if row.get("price") is not None:
+            continue
+        if _tab_entry_price(ticker, lookups) is not None:
+            continue
+        needing.append(ticker)
+    return needing
+
+
+def _fetch_one_fallback_price(ticker, log=print):
+    try:
+        import fundamentals_data
+        price = fundamentals_data.get_live_price(ticker)
+    except Exception as e:
+        log(f"[signal_record] fallback price lookup failed for {ticker}: {e}")
+        price = None
+    if price is None:
+        return None
+    import fcf_valuation_engine
+    return float(price), fcf_valuation_engine.trading_currency_for(ticker)
+
+
+def fetch_fallback_prices_parallel(tickers, log=print):
+    """TASK 141 item 2 - one bounded-parallel live-price fetch for the
+    WHOLE set of tickers tickers_needing_price_fallback() names (same
+    bounded-worker/shared-deadline architecture as fetch_estimate_
+    revisions_parallel() below - never a per-ticker unbounded budget).
+    Reuses fundamentals_data.get_live_price() (signal_record_job.py's
+    own existing ex-member price-only branch already calls this exact
+    function for the same purpose) for price, fcf_valuation_engine.
+    trading_currency_for() for currency - no second copy of either.
+    Returns {ticker: (price, currency)_or_None}."""
+    tickers = list(dict.fromkeys(t for t in (tickers or []) if t))
+    if not tickers:
+        return {}
+    deadline = time.monotonic() + PRICE_FALLBACK_BATCH_DEADLINE_SECONDS
+    results = {}
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_PRICE_FALLBACK_FETCH_WORKERS)
+    try:
+        futures = {}
+        for ticker in tickers:
+            if time.monotonic() > deadline:
+                log(f"[signal_record] fallback price batch deadline reached - "
+                    f"{len(tickers) - len(futures)} ticker(s) left with no result")
+                break
+            futures[pool.submit(_fetch_one_fallback_price, ticker, log)] = ticker
+        for future in concurrent.futures.as_completed(futures):
+            ticker = futures[future]
+            try:
+                results[ticker] = future.result()
+            except Exception as e:
+                log(f"[signal_record] fallback price worker failed for {ticker}: {e}")
+                results[ticker] = None
+    finally:
+        pool.shutdown(wait=False)
+    for ticker in tickers:
+        results.setdefault(ticker, None)
+    return results
+
+
+def build_signal_row(ticker, lookups, estimate_revisions=None, price_fallback=None):
     """Pure function: one ticker's `fields` dict for signal_record_
     store.save_signal_record() (row_type="full"). Every field this
     module can't determine (a tab's own job hasn't run yet tonight, or
@@ -237,9 +358,43 @@ def build_signal_row(ticker, lookups, estimate_revisions=None):
     instruction. `estimate_revisions` (PART A3): {ticker: revision_
     dict_or_None} from fetch_estimate_revisions_parallel() - optional,
     since that fetch is a real network call the caller makes ONCE for
-    the whole batch, never inside this pure function."""
+    the whole batch, never inside this pure function.
+
+    TASK 141 (Director-directed, owner-approved, 1 Jan 2027):
+    `price_fallback` - {ticker: (price, currency)_or_None} from
+    fetch_fallback_prices_parallel() above, same "caller fetches once
+    for the whole batch" split as `estimate_revisions`. Price/currency
+    now come from the first of three sources that has them - pool_
+    rows (a real Top 200/ASX-extension member - UNCHANGED, still
+    today's real pool price), this ticker's own tab entry (_tab_
+    entry_price() above - Quality on sale/Near the cut-off/Rising
+    Stars, whichever applies), or `price_fallback`. Root cause this
+    fixes: a ticker shown ONLY via one of those three tabs (never a
+    pool member) used to always get price=None here - signal_
+    scorecard_job.create_new_positions() then skips it forever (its
+    own "retry on a later night" comment can never actually succeed,
+    since every later night hits the exact same gap). "price_source"
+    names which of the three actually supplied it ("pool"/"tab_entry"/
+    "fallback"), or is None when all three failed (missing_reason
+    ["price"] is then set instead - never a guessed price)."""
     row = lookups["pool_rows"].get(ticker) or {}
     missing_reason = {}
+
+    price, currency, price_source = row.get("price"), row.get("currency"), None
+    if price is not None:
+        price_source = "pool"
+    else:
+        tab_price = _tab_entry_price(ticker, lookups)
+        if tab_price is not None:
+            price, currency = tab_price
+            price_source = "tab_entry"
+        else:
+            fallback_hit = (price_fallback or {}).get(ticker)
+            if fallback_hit is not None:
+                price, currency = fallback_hit
+                price_source = "fallback"
+            else:
+                missing_reason["price"] = "no price available from the pool, this ticker's own tab entry, or the live fallback"
 
     revision = (estimate_revisions or {}).get(ticker)
     if revision is None:
@@ -309,8 +464,9 @@ def build_signal_row(ticker, lookups, estimate_revisions=None):
         rr_upside_pct = None
 
     return {
-        "currency": row.get("currency"),
-        "price": row.get("price"),
+        "currency": currency,
+        "price": price,
+        "price_source": price_source,
         "top200_member": top200_member,
         "top200_rank": top200_rank,
         "top20_tabs": lookups["top20_tabs"].get(ticker) or [],

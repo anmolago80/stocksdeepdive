@@ -114,15 +114,29 @@ def run_nightly_signal_record(date, log=print):
     log(f"[signal_record] fetching estimate revisions for {len(shown)} ticker(s) (PART A3)")
     estimate_revisions = sre.fetch_estimate_revisions_parallel(shown, log=log)
 
+    # TASK 141 (Director-directed, owner-approved, 1 Jan 2027) item 2
+    # - ONE bounded parallel live-price fetch for the whole set of
+    # tickers whose pool_rows entry AND own tab entry both lack a
+    # price, computed BEFORE the per-ticker loop below (never inside
+    # build_signal_row() itself - that stays a pure function).
+    needing_fallback = sre.tickers_needing_price_fallback(shown, lookups)
+    price_fallback = sre.fetch_fallback_prices_parallel(needing_fallback, log=log) if needing_fallback else {}
+
     missing_tabs = set()
+    price_source_counts = {"pool": 0, "tab_entry": 0, "fallback": 0, "none": 0}
     for ticker in shown:
-        fields = sre.build_signal_row(ticker, lookups, estimate_revisions=estimate_revisions)
+        fields = sre.build_signal_row(ticker, lookups, estimate_revisions=estimate_revisions,
+                                       price_fallback=price_fallback)
         market = sre.market_for_ticker(ticker)
         srs.save_signal_record(date, ticker, market, "full", fields)
         srs.mark_full_row_tonight(ticker, date)
         if fields.get("missing_reason"):
             missing_tabs.update(fields["missing_reason"].keys())
+        price_source_counts[fields.get("price_source") or "none"] += 1
     log(f"[signal_record] {len(shown)} full row(s) saved for {date}")
+    log(f"[signal_record] price source: pool {price_source_counts['pool']}, "
+        f"tab entry {price_source_counts['tab_entry']}, fallback {price_source_counts['fallback']}, "
+        f"none {price_source_counts['none']}")
 
     # A2: ex-members still inside their own 12-month follow-up window,
     # that aren't ALSO getting a full row tonight (a returning member
