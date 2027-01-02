@@ -272,7 +272,13 @@ def build_cycle_context(ticker, result=None, now=None, headlines=None, as_of=Non
     }
     system_prompt = _SYSTEM_PROMPT
     user_prompt = _user_prompt(ctx)
-    ctx["allowed_numbers"] = driver_engine.allowed_numbers_from_prompt(system_prompt, user_prompt)
+    # TASK 142 PART B (Director-directed, owner-approved, 2 Jan 2027):
+    # same unit-aware check TASK 139 already gave V1/V2 - a scaled/
+    # unit figure from a headline ("$1.75 billion") must be allowed
+    # at its real magnitude, never rejected for having no bare-number
+    # match at that scale.
+    ctx["allowed_numbers"], ctx["allowed_scaled_values"] = driver_engine.allowed_numbers_and_scaled(
+        system_prompt, user_prompt)
     ctx["allowed_source_ids"] = sorted({h["id"] for h in headlines})
     return ctx
 
@@ -372,7 +378,7 @@ def _validate_output_shape(ai_output):
     return True, None
 
 
-def _validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
+def _validate_no_invented_numbers(ai_output, allowed_numbers, allowed_scaled_values=None, tolerance=0.01):
     """TASK 131 PART A (Director-directed, owner-approved, 30 Dec
     2026): watch_signals is explicitly prompted as "2-3 short strings,
     each naming a signal and rough timing" (see the prompt-building
@@ -380,26 +386,24 @@ def _validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
     recovery_signals.expected_timing, so a number immediately followed
     by a time unit ("within 6-12 months") is masked out before the
     plain-number scan, via the SAME shared driver_engine._TIME_SPAN_RE
-    (see that regex's own docstring)."""
-    allowed = list(allowed_numbers or [])
+    (see that regex's own docstring) - kept here (gems-specific), then
+    delegated to the shared driver_engine.find_invented_number_in_
+    texts() for the actual scaled-then-bare number scan itself (TASK
+    142 PART B, Director-directed, owner-approved, 2 Jan 2027 - was
+    this function's own hand-rolled, sign-sensitive, non-unit-aware
+    loop; no second copy of that logic any more, and gems now gets
+    the same unit-aware/sign-insensitive check V1/V2/industries get)."""
     texts = [ai_output.get("what_turns_the_cycle", ""), ai_output.get("peer_comparison", ""),
              ai_output.get("what_would_be_structural", "")] + list(ai_output.get("watch_signals") or [])
+    masked_texts = []
     for text in texts:
         text = text or ""
         masked = text
         for match in driver_engine._TIME_SPAN_RE.finditer(text):
             start, end = match.span()
             masked = masked[:start] + " " * (end - start) + masked[end:]
-        for match in driver_engine._NUMBER_RE.findall(driver_engine._strip_thousands_commas(masked)):
-            n = float(match)
-            if 0 <= n <= 3 and n == int(n):
-                continue
-            if not any(abs(n - a) <= max(tolerance * abs(a), tolerance) for a in allowed):
-                # TASK 124 PART F: the containing sentence, not just the
-                # bare number, so a rejection can be judged without
-                # re-running the batch to find it.
-                return False, f'{match} (in: "{(text or "").strip()}")'
-    return True, None
+        masked_texts.append(masked)
+    return driver_engine.find_invented_number_in_texts(masked_texts, allowed_numbers, allowed_scaled_values, tolerance)
 
 
 def _validate_source_ids(ai_output, allowed_source_ids):
@@ -410,11 +414,11 @@ def _validate_source_ids(ai_output, allowed_source_ids):
     return True, None
 
 
-def validate_cycle_output(ai_output, allowed_numbers, allowed_source_ids):
+def validate_cycle_output(ai_output, allowed_numbers, allowed_source_ids, allowed_scaled_values=None):
     ok, reason = _validate_output_shape(ai_output)
     if not ok:
         return False, reason
-    ok, reason = _validate_no_invented_numbers(ai_output, allowed_numbers)
+    ok, reason = _validate_no_invented_numbers(ai_output, allowed_numbers, allowed_scaled_values)
     if not ok:
         return False, f"invented number: {reason}"
     ok, reason = _validate_source_ids(ai_output, allowed_source_ids)
@@ -461,12 +465,14 @@ def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, result=None, now=None, mode
         log(f"[cyclical_gems] {ticker}: AI output not valid JSON: {error}")
         return False, None, "bad_json"
 
-    ok, reason = validate_cycle_output(ai_output, ctx.get("allowed_numbers"), ctx.get("allowed_source_ids"))
+    ok, reason = validate_cycle_output(ai_output, ctx.get("allowed_numbers"), ctx.get("allowed_source_ids"),
+                                        ctx.get("allowed_scaled_values"))
     if not ok:
         store.save_explanation_attempt(ticker, False, error=reason, now=now_iso)
         store.record_refresh_run(ticker, False, error=reason, cost_usd=cost_usd,
                                   model=model, batch_id=batch_id, now=now_iso)
-        log(f"[cyclical_gems] {ticker}: AI output rejected: {reason}")
+        log(f"[cyclical_gems] {ticker}: AI output rejected: {reason}"
+            f"{driver_engine.closest_headline_match(reason, ctx.get('headlines'))}")
         return False, None, reason
 
     store.save_headlines(ticker, ctx.get("headlines") or [])
@@ -552,7 +558,8 @@ def run_company_refresh(ticker, result, as_of=None, now=None, log=print):
         else:
             error = f"bad JSON: {e}"
         return {"ok": False, "ai_output": None, "error": error, "cost_usd": cost_usd}
-    ok, reason = validate_cycle_output(ai_output, ctx.get("allowed_numbers"), ctx.get("allowed_source_ids"))
+    ok, reason = validate_cycle_output(ai_output, ctx.get("allowed_numbers"), ctx.get("allowed_source_ids"),
+                                        ctx.get("allowed_scaled_values"))
     if not ok:
         # TASK 131 PART A (Director-directed, owner-approved, 30 Dec
         # 2026): the rejected ai_output/allowed-sets are retained here
@@ -624,17 +631,33 @@ def _refresh_classification(now=None, log=print):
 
 
 def run_nightly_ai_job(now=None, log=print):
-    """Polls any in-flight batch, else submits a new one for whatever
-    the top-20 due-for-refresh classification above names, capped at
-    MAX_COMPANIES_PER_RUN (the top-20 cap itself) and the $2/month cap.
-    No-op entirely (no calls of any kind) when CYCLICAL_GEMS_AI_LIVE is
-    unset - the Director's own "AI off -> no calls" test."""
+    """Phase 1 (poll/ingest any in-flight batch) then phase 2 (submit a
+    new batch if one is due and none is in flight) - same two-phase
+    shape as temp_setback_ai_engine.run_nightly_ai_job()/temp_setback_
+    v2_ai_engine.run_nightly_ai_job()/industries_ai_engine.run_
+    nightly_ai_job(), capped at MAX_COMPANIES_PER_RUN (the top-20 cap
+    itself) and the $2/month cap. No-op entirely (no calls of any
+    kind) when CYCLICAL_GEMS_AI_LIVE is unset - the Director's own
+    "AI off -> no calls" test.
+
+    TASK 142 PART A FIX (Director-directed, owner-approved, 2 Jan
+    2027): the OLD code returned immediately after polling whenever
+    `poll_and_ingest_batch()` returned anything at all (even a just-
+    finished, just-cleared batch) - root cause of "no 2 Jan batch
+    submitted" even though Step 1 had 12 companies due that day: the
+    scheduler runs this once per day, so gems alternated collect-day/
+    submit-day forever, never both in the same run. submit_batch()
+    already has its OWN "a batch is already in flight" guard (store.
+    get_batch_state() is not None) - calling it unconditionally here
+    is safe, it simply no-ops by itself when the poll above found a
+    batch still running. Returns {"polled": ..., "submitted": ...} -
+    BOTH may now be non-None in the same call (a batch finished AND a
+    new one was submitted this run), where before they were always
+    mutually exclusive."""
     now = now or _now()
     polled = poll_and_ingest_batch(log=log, now=now)
-    if polled is not None:
-        return {"polled": polled, "submitted": None}
     submitted = submit_batch(now=now, log=log)
-    return {"polled": None, "submitted": submitted}
+    return {"polled": polled, "submitted": submitted}
 
 
 def _save_batch_state_or_cancel(client, batch, contexts, log):

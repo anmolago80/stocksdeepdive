@@ -18,7 +18,6 @@ engine.py's own submit/poll) is completely untouched by this module.
 import concurrent.futures
 import datetime
 import json
-import re
 import time
 
 import ai_client
@@ -1105,47 +1104,14 @@ def validate_cause_output(ai_output, allowed_numbers, allowed_source_ids, allowe
     return True, None
 
 
-_REASON_NUMBER_RE = re.compile(
-    rf"^invented number: (-?\d+(?:\.\d+)?)\s*({driver_engine.SCALE_WORD_PATTERN})?\s*\(in:",
-    re.IGNORECASE)
-
-
 def _closest_headline_match(reason, headlines):
-    """TASK 139 PART B item 3 (Director-directed, owner-approved, 31
-    Dec 2026): for an "invented number: ..." rejection (the only kind
-    with an actual number to look for - a shape/source-id rejection
-    returns "" here, unchanged), finds whichever headline's own title
-    contains a number (bare or scale-suffixed, e.g. "$1.75 billion")
-    numerically closest to the rejected figure, so a future rejection
-    like CPRT's real 31 Dec 2026 "invented number: 1.75" can be
-    diagnosed straight from the log line - no batch re-run needed to
-    find which headline (if any) the AI was likely drawing from.
-    Diagnostic only: never affects accept/reject, never changes
-    `reason` itself. Returns " - closest headline match: [<id>]
-    <title>" or " - closest headline match: none found" (when the
-    reason IS an invented-number rejection but no headline title
-    contains any number at all), or "" for any other rejection kind."""
-    m = _REASON_NUMBER_RE.match(reason or "")
-    if not m:
-        return ""
-    raw_n = float(m.group(1))
-    scale_word = m.group(2)
-    target = raw_n * driver_engine.SCALE_SUFFIXES[scale_word.lower()] if scale_word else raw_n
-    best_headline, best_diff = None, None
-    for h in headlines or []:
-        title = h.get("title") or ""
-        candidates = [float(sm.group(1)) * driver_engine.SCALE_SUFFIXES[sm.group(2).lower()]
-                      for sm in driver_engine.SCALED_NUMBER_RE.finditer(title)]
-        masked_title = driver_engine.mask_scaled_numbers(title)
-        candidates += [float(bm) for bm in
-                       driver_engine._NUMBER_RE.findall(driver_engine._strip_thousands_commas(masked_title))]
-        for c in candidates:
-            diff = abs(c - target)
-            if best_diff is None or diff < best_diff:
-                best_diff, best_headline = diff, h
-    if best_headline is None:
-        return " - closest headline match: none found"
-    return f" - closest headline match: [{best_headline.get('id')}] {best_headline.get('title')}"
+    """TASK 142 PART B (Director-directed, owner-approved, 2 Jan
+    2027): the real implementation moved to driver_engine.closest_
+    headline_match() (cyclical_gems_ai_engine.py/industries_ai_
+    engine.py now reuse it too) - kept here as a thin wrapper so
+    every existing caller/test that references this name directly
+    keeps working, never a second copy of the logic."""
+    return driver_engine.closest_headline_match(reason, headlines)
 
 
 def _ingest_ai_text(ticker, ctx, raw_text, cost_usd, now=None, stop_reason=None, log=print):

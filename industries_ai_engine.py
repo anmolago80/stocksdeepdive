@@ -998,7 +998,8 @@ def _ingest_ai_text(industry_key, ctx, raw_text, cost_usd, now=None, stop_reason
 
     ok, reason = validate_explanation(ai_output, ctx["allowed_numbers"], ctx["allowed_source_ids"])
     if not ok:
-        log(f"[industries] {industry_key} rejected: {reason}")
+        log(f"[industries] {industry_key} rejected: {reason}"
+            f"{driver_engine.closest_headline_match(reason, ctx.get('headlines'))}")
         industries_store.save_explanation_attempt(industry_key, False, error=reason)
         industries_store.record_refresh_run(industry_key, False, error=reason,
                                               headlines_used=len(ctx["headlines"]), cost_usd=cost_usd,

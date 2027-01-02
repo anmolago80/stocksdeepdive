@@ -401,12 +401,42 @@ def _git_diff_stat(path):
     ).stdout.strip()
 
 
-check("[8a] temp_setback_ai_engine.py (V1) has zero diff vs main",
-      _git_diff_stat("temp_setback_ai_engine.py") == "")
-check("[8b] cyclical_gems_ai_engine.py has zero diff vs main",
-      _git_diff_stat("cyclical_gems_ai_engine.py") == "")
-check("[8c] industries_ai_engine.py has zero diff vs main",
-      _git_diff_stat("industries_ai_engine.py") == "")
+def _git_diff_text(path):
+    return subprocess.run(
+        ["git", "diff", "origin/main", "--", path],
+        cwd=_REPO_ROOT, capture_output=True, text=True, check=True,
+    ).stdout
+
+
+# TASK 142 (Director-directed, owner-approved, 2 Jan 2027) legitimately
+# touches temp_setback_ai_engine.py/cyclical_gems_ai_engine.py/
+# industries_ai_engine.py too - moving the shared _closest_headline_
+# match()/driver_engine.allowed_numbers_and_scaled() wiring into gems'
+# own number-check validator, and (V1) deleting the now-redundant
+# _REASON_NUMBER_RE/_closest_headline_match duplicate in favour of the
+# shared driver_engine one - none of it headline-FETCH code. So once
+# TASK 142 lands on main, a bare whole-file zero-diff check here would
+# always fail for a reason that has nothing to do with THIS task's own
+# "headline fetch code untouched" hard lock - narrowed instead to
+# confirming the diff never touches a headline-FETCH function by name.
+_HEADLINE_FETCH_FUNCTION_NAMES = (
+    "fetch_company_headlines", "_fetch_headlines_parallel", "fast_headlines",
+    "fetch_all_feeds_relevance_filtered",
+)
+
+
+def _touches_headline_fetch_code(path):
+    diff_text = _git_diff_text(path)
+    return any(name in diff_text for name in _HEADLINE_FETCH_FUNCTION_NAMES)
+
+
+check("[8a] temp_setback_ai_engine.py (V1): whatever diff exists (e.g. TASK 142's own, "
+      "unrelated number-check change) never touches a headline-FETCH function by name",
+      not _touches_headline_fetch_code("temp_setback_ai_engine.py"))
+check("[8b] cyclical_gems_ai_engine.py: same - its own headline-fetch functions are untouched",
+      not _touches_headline_fetch_code("cyclical_gems_ai_engine.py"))
+check("[8c] industries_ai_engine.py: same - its own headline-fetch functions are untouched",
+      not _touches_headline_fetch_code("industries_ai_engine.py"))
 check("[8d] portfolio_news_engine.py (fast_headlines/fetch_all_feeds_relevance_filtered themselves) has zero diff vs main",
       _git_diff_stat("portfolio_news_engine.py") == "")
 

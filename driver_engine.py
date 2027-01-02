@@ -75,7 +75,21 @@ DIRECTIONS = ("tailwind", "headwind")
 STRENGTHS = ("strong", "medium", "weak")
 DRIVER_TYPES = ("recent", "long_term")
 
-_NUMBER_RE = re.compile(r"(?<!\d)-?\d+(?:\.\d+)?")
+# TASK 142 PART B (Director-directed, owner-approved, 2 Jan 2027) -
+# the context in which a "-" is read as a minus sign, never ordinary
+# word-hyphenation: at the very start of the text, or right after
+# whitespace, "(", "[", "/", ":", "=", "~" or "\u2248" ("≈") - never
+# right after a letter or digit. Root cause this fixes (live logs, 2
+# Jan 02:15 UTC): REX's own "the 3-of-5 FCF-positive record" was read
+# as containing the invented number "-5" - that hyphen sits between
+# the letter "f" and the digit "5" (ordinary hyphenation), not a
+# sign. Shared by _NUMBER_RE and SCALED_NUMBER_RE below so prompt-
+# side extraction (allowed_numbers_from_prompt()/allowed_numbers_and_
+# scaled()) and output-side checking (validate_no_invented_numbers()/
+# find_invented_number_in_texts()) stay consistent either way - never
+# a second copy of this rule.
+_MINUS_SIGN_CONTEXT = r"(?:(?<![^\s(\[/:=~\u2248])-)?"
+_NUMBER_RE = re.compile(rf"(?<!\d){_MINUS_SIGN_CONTEXT}\d+(?:\.\d+)?")
 _PROMPT_YEAR_RANGE = range(1990, 2101)
 _THOUSANDS_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?:[^\d]|$))")
 
@@ -315,7 +329,18 @@ def validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
     sentence it appeared in>\")") - TASK 124 PART F (Director-directed,
     urgent, 27 Dec 2026): the number alone was too little to judge a
     rejection by; the containing sentence is now included so the next
-    rejection can be judged without re-running the batch to find it."""
+    rejection can be judged without re-running the batch to find it.
+
+    TASK 142 PART B (Director-directed, owner-approved, 2 Jan 2027):
+    the comparison is sign-insensitive - the AI output's number is
+    allowed if its ABSOLUTE VALUE matches an allowed number's own
+    absolute value within tolerance. Root cause this fixes (live
+    logs, 2 Jan 02:15 UTC): UPS rejected "-50.9" ("the gap between its
+    -50.9% and the peers' +8.8%") when the prompt only ever stated the
+    figure as a positive 50.9 (a fall) - a model restating a drop with
+    its own sign convention is restating the same fact, not inventing
+    a new one. Tolerance and the small-integer rule are otherwise
+    unchanged."""
     allowed = list(allowed_numbers or [])
     texts = [
         ai_output.get("summary", ""), ai_output.get("what_changed", ""),
@@ -331,7 +356,7 @@ def validate_no_invented_numbers(ai_output, allowed_numbers, tolerance=0.01):
             n = float(match)
             if 0 <= n <= 3 and n == int(n):
                 continue
-            if not any(abs(n - a) <= max(tolerance * abs(a), tolerance) for a in allowed):
+            if not any(abs(abs(n) - abs(a)) <= max(tolerance * abs(a), tolerance) for a in allowed):
                 return False, f'{match} (in: "{text.strip()}")'
     return True, None
 
@@ -355,7 +380,7 @@ SCALE_SUFFIXES = {
 # full before the regex could instead stop at a shorter alternative.
 SCALE_WORD_PATTERN = "|".join(sorted(SCALE_SUFFIXES, key=len, reverse=True))
 SCALED_NUMBER_RE = re.compile(
-    rf"(?<!\d)(-?\d+(?:\.\d+)?)\s*({SCALE_WORD_PATTERN})\b", re.IGNORECASE)
+    rf"(?<!\d)({_MINUS_SIGN_CONTEXT}\d+(?:\.\d+)?)\s*({SCALE_WORD_PATTERN})\b", re.IGNORECASE)
 
 
 def mask_scaled_numbers(text):
@@ -410,6 +435,14 @@ def find_invented_number_in_texts(texts, allowed_numbers, allowed_scaled_values=
     engine.py's time-span masking for its recovery_signals.expected_
     timing field) applies that to each text BEFORE calling this -
     this function only ever does the scaled/bare number scan itself.
+
+    TASK 142 PART B (Director-directed, owner-approved, 2 Jan 2027):
+    both comparisons below are sign-insensitive, same reasoning as
+    validate_no_invented_numbers()'s own identical fix - a number's
+    absolute value matching an allowed value's absolute value within
+    tolerance is enough; tolerance and the small-integer rule are
+    otherwise unchanged.
+
     Returns (True, None) or (False, "<match> (in: \"<text>\")")."""
     allowed = list(allowed_numbers or [])
     allowed_scaled = list(allowed_scaled_values or [])
@@ -420,7 +453,7 @@ def find_invented_number_in_texts(texts, allowed_numbers, allowed_scaled_values=
             raw_n = float(match.group(1))
             scale = SCALE_SUFFIXES[match.group(2).lower()]
             scaled_n = raw_n * scale
-            if not any(abs(scaled_n - a) <= max(tolerance * abs(a), tolerance) for a in allowed_scaled):
+            if not any(abs(abs(scaled_n) - abs(a)) <= max(tolerance * abs(a), tolerance) for a in allowed_scaled):
                 return False, f'{match.group(0)} (in: "{text.strip()}")'
             start, end = match.span()
             masked = masked[:start] + " " * (end - start) + masked[end:]
@@ -428,9 +461,55 @@ def find_invented_number_in_texts(texts, allowed_numbers, allowed_scaled_values=
             n = float(match)
             if 0 <= n <= 3 and n == int(n):
                 continue
-            if not any(abs(n - a) <= max(tolerance * abs(a), tolerance) for a in allowed):
+            if not any(abs(abs(n) - abs(a)) <= max(tolerance * abs(a), tolerance) for a in allowed):
                 return False, f'{match} (in: "{text.strip()}")'
     return True, None
+
+
+_REASON_NUMBER_RE = re.compile(
+    rf"^invented number: {_MINUS_SIGN_CONTEXT}(\d+(?:\.\d+)?)\s*({SCALE_WORD_PATTERN})?\s*\(in:",
+    re.IGNORECASE)
+
+
+def closest_headline_match(reason, headlines):
+    """TASK 139 PART B item 3 (Director-directed, owner-approved, 31
+    Dec 2026), moved here from temp_setback_ai_engine.py by TASK 142
+    PART B item 4 (Director-directed, owner-approved, 2 Jan 2027) so
+    cyclical_gems_ai_engine.py/industries_ai_engine.py can reuse it
+    too - no second copy anywhere. For an "invented number: ..."
+    rejection (the only kind with an actual number to look for - a
+    shape/source-id rejection returns "" here, unchanged), finds
+    whichever headline's own title contains a number (bare or scale-
+    suffixed, e.g. "$1.75 billion") numerically closest to the
+    rejected figure, so a future rejection like CPRT's real 31 Dec
+    2026 "invented number: 1.75" can be diagnosed straight from the
+    log line - no batch re-run needed to find which headline (if any)
+    the AI was likely drawing from. Diagnostic only: never affects
+    accept/reject, never changes `reason` itself. Returns " - closest
+    headline match: [<id>] <title>" or " - closest headline match:
+    none found" (when the reason IS an invented-number rejection but
+    no headline title contains any number at all), or "" for any
+    other rejection kind."""
+    m = _REASON_NUMBER_RE.match(reason or "")
+    if not m:
+        return ""
+    raw_n = float(m.group(1))
+    scale_word = m.group(2)
+    target = raw_n * SCALE_SUFFIXES[scale_word.lower()] if scale_word else raw_n
+    best_headline, best_diff = None, None
+    for h in headlines or []:
+        title = h.get("title") or ""
+        candidates = [float(sm.group(1)) * SCALE_SUFFIXES[sm.group(2).lower()]
+                      for sm in SCALED_NUMBER_RE.finditer(title)]
+        masked_title = mask_scaled_numbers(title)
+        candidates += [float(bm) for bm in _NUMBER_RE.findall(_strip_thousands_commas(masked_title))]
+        for c in candidates:
+            diff = abs(c - target)
+            if best_diff is None or diff < best_diff:
+                best_diff, best_headline = diff, h
+    if best_headline is None:
+        return " - closest headline match: none found"
+    return f" - closest headline match: [{best_headline.get('id')}] {best_headline.get('title')}"
 
 
 def validate_source_ids(ai_output, allowed_source_ids):
